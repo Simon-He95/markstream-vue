@@ -1,6 +1,6 @@
 import type { HtmlBlockNode, MarkdownToken } from '../../types'
 import { VOID_HTML_TAGS } from '../../htmlTags'
-import { findTagCloseIndexOutsideQuotes, parseTagAttrs } from '../../htmlTagUtils'
+import { escapeTagForRegExp, findTagCloseIndexOutsideQuotes, parseTagAttrs } from '../../htmlTagUtils'
 import { getCachedRegex } from '../regex-cache'
 
 const NON_ELEMENT_HTML_BLOCK_START_RE = /^\s*(?:<!--|<!|<\?)/
@@ -13,8 +13,8 @@ const TRAILING_UNCLOSED_TAG_RE = /<[^>]*$/
 // and skip comments, CDATA, and raw-text elements, so it uses a separate scanner.
 function findMatchingCloseTagEnd(rawHtml: string, tag: string, startIndex: number) {
   const lowerTag = tag.toLowerCase()
-  const openTagRe = getCachedRegex(String.raw`^<\s*${lowerTag}(?=\s|>|/)`, 'i')
-  const closeTagRe = getCachedRegex(String.raw`^<\s*\/\s*${lowerTag}(?=\s|>)`, 'i')
+  const openTagRe = getCachedRegex(String.raw`^<\s*${escapeTagForRegExp(lowerTag)}(?=\s|>|/)`, 'i')
+  const closeTagRe = getCachedRegex(String.raw`^<\s*\/\s*${escapeTagForRegExp(lowerTag)}(?=\s|>)`, 'i')
 
   let depth = 0
   let index = Math.max(0, startIndex)

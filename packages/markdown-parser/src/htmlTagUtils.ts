@@ -1,5 +1,17 @@
+// Tag names are interpolated into RegExp source all over the HTML pipeline, and
+// some of those sites run once per html block (or per token inside the block),
+// so the common case - a real tag name with no metacharacters - must not
+// allocate. `escapeTagForRegExp` is called with author-controlled text as well
+// (a tag-like run in an `html_block`), which is why escaping cannot be skipped
+// entirely.
+const REGEXP_METACHARACTER_RE = /[.*+?^${}()|[\]\\]/
+// Derived from the same source so the check and the replacement cannot drift.
+const REGEXP_METACHARACTER_ESCAPE_RE = new RegExp(REGEXP_METACHARACTER_RE.source, 'g')
+
 export function escapeTagForRegExp(tag: string) {
-  return tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (!REGEXP_METACHARACTER_RE.test(tag))
+    return tag
+  return tag.replace(REGEXP_METACHARACTER_ESCAPE_RE, '\\$&')
 }
 
 export function findTagCloseIndexOutsideQuotes(input: string, start = 0) {

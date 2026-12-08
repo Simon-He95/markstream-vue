@@ -1,4 +1,5 @@
 import { normalizeCustomHtmlTags } from '../../customHtmlTags'
+import { escapeTagForRegExp } from '../../htmlTagUtils'
 import { isInsideOpenMarkdownFenceBeforeOffset } from './boundary-state'
 
 // Streaming commits call the close-tag blank-line normalization on every append
@@ -10,7 +11,7 @@ function getClosingTagBlankLineRe(tag: string): RegExp {
   let re = closingTagBlankLineReCache.get(tag)
   if (!re) {
     re = new RegExp(
-      String.raw`(^[\t ]*<\s*\/\s*${tag}\s*>[\t ]*)(\r?\n)(?![\t ]*\r?\n|$)`,
+      String.raw`(^[\t ]*<\s*\/\s*${escapeTagForRegExp(tag)}\s*>[\t ]*)(\r?\n)(?![\t ]*\r?\n|$)`,
       'gim',
     )
     if (closingTagBlankLineReCache.size >= 64)
@@ -319,7 +320,7 @@ function ensureBlankLineBeforeInlineMultilineCustomHtmlBlocks(markdown: string, 
         continue
       }
 
-      const sameLineCloseRe = new RegExp(String.raw`<\s*\/\s*${tagName}\s*>`, 'i')
+      const sameLineCloseRe = new RegExp(String.raw`<\s*\/\s*${escapeTagForRegExp(tagName)}\s*>`, 'i')
       const selfClosing = /\/\s*>$/.test(tagSlice)
       const closesOnSameLine = sameLineCloseRe.test(line.slice(i + closeIdxRel + 1))
       const closesLater = sameLineCloseRe.test(markdown.slice(lineStart + i + closeIdxRel + 1))
@@ -591,7 +592,7 @@ function ensureBlankLineAfterCustomHtmlCloseBeforeBlockMarkerSameLine(markdown: 
     // Note: this is intentionally conservative and only targets constructs that
     // require line-start to be recognized by markdown-it.
     const blockMarkerLookahead = '(?=[\\t ]*(?:#{1,6}[\\t ]+|>|(?:[*+-]|\\d+[.)])[\\t ]+|(?:`{3,}|~{3,})|\\||\\$\\$|:{3,}|\\[\\^[^\\]]+\\]:|(?:-{3,}|\\*{3,}|_{3,})))'
-    return new RegExp(String.raw`(<\s*\/\s*${tag}\s*>)${blockMarkerLookahead}`, 'gi')
+    return new RegExp(String.raw`(<\s*\/\s*${escapeTagForRegExp(tag)}\s*>)${blockMarkerLookahead}`, 'gi')
   })
 
   let inFence = false
@@ -855,7 +856,7 @@ function ensureBlankLineBeforeCustomHtmlBlocks(markdown: string, tags: string[])
     const gt = trimmed.indexOf('>', i)
     if (gt !== -1) {
       const after = trimmed.slice(gt + 1)
-      const closeRe = new RegExp(`<\\s*\\/\\s*${name}\\s*>`, 'i')
+      const closeRe = new RegExp(`<\\s*\\/\\s*${escapeTagForRegExp(name)}\\s*>`, 'i')
       if (closeRe.test(after))
         return { type: 'open' as const, name, complete: true as const }
     }

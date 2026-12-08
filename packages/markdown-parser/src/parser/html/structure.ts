@@ -180,6 +180,16 @@ function parseSiblingHtmlBlockChildren(
   return children.flat()
 }
 
+// An unclosed wrapper swallows everything after it, so its children are the
+// parse of the rest of the document; each of those children can again be an
+// unclosed wrapper, which made the pass re-parse the whole tail per level
+// (400 one-line blocks in 7 KB nested 400 deep and took ~1.1 s). Closed
+// wrappers cannot grow this way - their inner text is bounded by their own
+// close tag - so the bound only applies to unclosed ones. Eight levels of an
+// unfinished wrapper is well past anything a streamed message produces.
+const MAX_UNCLOSED_HTML_CHILD_DEPTH = 8
+let htmlChildStructureDepth = 0
+
 export function structureGenericHtmlBlockChildren(
   nodes: ParsedNode[],
   context: HtmlStructureContext,
@@ -206,6 +216,8 @@ export function structureGenericHtmlBlockChildren(
     const exact = findNextHtmlBlockFromSource(raw, tag, 0)
     const closeStart = exact?.closeStart ?? -1
     const hasClose = exact?.closed === true && closeStart >= openEnd + 1
+    if (!hasClose && htmlChildStructureDepth >= MAX_UNCLOSED_HTML_CHILD_DEPTH)
+      return node
     const innerRaw = hasClose
       ? raw.slice(openEnd + 1, closeStart)
       : raw.slice(openEnd + 1)
@@ -223,9 +235,16 @@ export function structureGenericHtmlBlockChildren(
       && typeof options.postTransformNodes !== 'function'
       && (context.markdownIt as unknown as Record<string, unknown>).__markstreamHasCustomParserExtensions === false
       && isCacheStableLinkValidator(options.validateLink)
-    const children = siblingHtmlBlocks
-      ? parseSiblingHtmlBlockChildren(siblingHtmlBlocks, context, childOptions, final, useSiblingCache)
-      : parseDetailsFragmentChildren(innerRaw, context, childOptions)
+    let children: ParsedNode[]
+    htmlChildStructureDepth++
+    try {
+      children = siblingHtmlBlocks
+        ? parseSiblingHtmlBlockChildren(siblingHtmlBlocks, context, childOptions, final, useSiblingCache)
+        : parseDetailsFragmentChildren(innerRaw, context, childOptions)
+    }
+    finally {
+      htmlChildStructureDepth--
+    }
     if (!shouldStructureGenericHtmlBlockChildren(children))
       return node
 
@@ -620,6 +639,12 @@ export function mergeSplitTopLevelHtmlBlocks(
       continue
     sourceHtmlCursor = exact.end
 
+    // An unclosed block whose range runs to the end of the source provably
+    // swallows every following node. Deciding that once keeps this pass linear:
+    // re-searching the remaining tail per node made 400 unclosed one-line
+    // blocks (7 KB) cost ~1.1 s.
+    const swallowsTail = !exact.closed && exact.end === source.length
+
     const currentContent = String(node.content ?? nodeRaw)
     const currentRaw = String(node.raw ?? currentContent)
     const currentRawEnd = nodePos + currentRaw.length
@@ -651,7 +676,10 @@ export function mergeSplitTopLevelHtmlBlocks(
     if (!needsExpansion)
       continue
 
-    let tailCursor = findApproximateConsumedPrefixEnd(exact.raw, currentRaw)
+    // The prefix walk only exists to place the following nodes inside
+    // `exact.raw`. When the block swallows the tail, their recorded positions
+    // do that directly, so the walk is pure overhead.
+    let tailCursor = swallowsTail ? 0 : findApproximateConsumedPrefixEnd(exact.raw, currentRaw)
     if (tailCursor === -1)
       tailCursor = 0
 
@@ -664,7 +692,12 @@ export function mergeSplitTopLevelHtmlBlocks(
       const nextRaw = getMergeableNodeRaw(merged[j])
       if (!nextRaw)
         break
-      const nextPos = exact.raw.indexOf(nextRaw, tailCursor)
+      const nextRange = swallowsTail ? context.getInternalNodeSourceRange(merged[j]) : undefined
+      // Inside the swallowed tail the node's recorded position answers the
+      // question the literal search would ask, without scanning the tail.
+      const nextPos = nextRange && nextRange.start >= exact.start && nextRange.end <= exact.end
+        ? Math.max(tailCursor, nextRange.start - exact.start)
+        : exact.raw.indexOf(nextRaw, tailCursor)
       if (nextPos === -1) {
         if (canFindNodeRawAfterSourceIndex(source, exact.end, nextRaw))
           break

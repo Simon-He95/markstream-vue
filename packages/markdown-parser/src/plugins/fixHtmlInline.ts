@@ -929,6 +929,161 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
     attachCustomHtmlSourceMeta(toks, customTagSet)
   })
 
+  // Tokens inside an unclosed tag are folded into its opener. Rebuilding the
+  // accumulated content and re-running the close search over it for every token
+  // is quadratic: 400 unclosed one-line blocks (7 KB) measured ~1.1 s, and a
+  // growing 3 KB message cost ~10 s of total render time. The content is joined
+  // lazily instead, and the close search continues from the last token boundary.
+  interface OpenHtmlTag {
+    tag: string
+    index: number
+    token: MarkdownToken & { content?: string, loading?: boolean, children?: MarkdownToken[] }
+    /** Content the opener had when it was pushed; appends live in `parts`. */
+    base: string
+    /** Appended chunks, each already prefixed with the joining newline. */
+    parts: string[]
+    /** Offset just past the opener's first `>`, or -1 while unknown. */
+    openEnd: number
+    /** Absolute offset through which `tag` tokens were counted. */
+    scannedTo: number
+    /** Nesting depth of `tag` at `scannedTo`. */
+    depth: number
+    /** Text after `scannedTo` that has no complete token yet. */
+    pending: string
+    /** Depth-0 close found in the opener itself; acted on at the next append. */
+    deferredClose: { start: number, end: number } | null
+    /** Recompute from the whole content when the increment cannot be trusted. */
+    fullRescan: boolean
+  }
+
+  const closeTokenReCache = new Map<string, RegExp>()
+  const getCloseTokenRe = (tag: string) => {
+    let re = closeTokenReCache.get(tag)
+    if (!re) {
+      re = new RegExp(String.raw`<\s*(\/?)\s*${escapeTagForRegExp(tag)}(?=[\s>/])[^>]*>`, 'gi')
+      closeTokenReCache.set(tag, re)
+    }
+    re.lastIndex = 0
+    return re
+  }
+
+  const materializeOpenTag = (entry: OpenHtmlTag) => {
+    if (entry.parts.length) {
+      entry.base += entry.parts.join('')
+      entry.parts.length = 0
+      entry.token.content = entry.base
+    }
+    return entry.base
+  }
+
+  // Continue the close search from `entry.pending`, which starts at
+  // `entry.scannedTo`. Equivalent to rescanning the accumulated content from
+  // `openEnd + 1`, but it only walks text that was not consumed yet.
+  const scanPendingForClose = (entry: OpenHtmlTag) => {
+    const tokenRe = getCloseTokenRe(entry.tag)
+    let match: RegExpExecArray | null
+    let consumedTo = -1
+
+    while ((match = tokenRe.exec(entry.pending)) !== null) {
+      const raw = match[0] ?? ''
+      const closing = !!match[1]
+      const selfClosing = !closing && /\/\s*>$/.test(raw)
+
+      if (closing) {
+        if (entry.depth === 0) {
+          const start = entry.scannedTo + match.index
+          return { start, end: start + raw.length }
+        }
+        entry.depth--
+      }
+      else if (!selfClosing) {
+        entry.depth++
+      }
+      consumedTo = match.index + raw.length
+    }
+
+    if (consumedTo >= 0) {
+      entry.scannedTo += consumedTo
+      entry.pending = entry.pending.slice(consumedTo)
+    }
+
+    // Text before the last `<` can never start a token, so drop it, and drop the
+    // whole buffer when it holds no `<` at all - otherwise plain prose after an
+    // unclosed tag would make every append re-scan the accumulated text (1600
+    // paragraphs scanned 39.7M characters before this trim).
+    const lastLt = entry.pending.lastIndexOf('<')
+    if (lastLt === -1) {
+      entry.scannedTo += entry.pending.length
+      entry.pending = ''
+    }
+    else if (lastLt > 0) {
+      entry.scannedTo += lastLt
+      entry.pending = entry.pending.slice(lastLt)
+    }
+
+    return null
+  }
+
+  const createOpenHtmlTag = (tag: string, index: number, token: OpenHtmlTag['token'], content: string): OpenHtmlTag => {
+    const openEnd = findTagCloseIndexOutsideQuotes(content)
+    const entry: OpenHtmlTag = {
+      tag,
+      index,
+      token,
+      base: content,
+      parts: [],
+      openEnd,
+      scannedTo: openEnd === -1 ? 0 : openEnd + 1,
+      depth: 0,
+      pending: '',
+      deferredClose: null,
+      fullRescan: openEnd === -1,
+    }
+
+    if (!entry.fullRescan && entry.scannedTo < content.length) {
+      // Nested opens/closes inside the opener itself still move the depth. A
+      // depth-0 close in there is only acted on once another token arrives,
+      // which is what the previous per-append implementation did.
+      entry.pending = content.slice(entry.scannedTo)
+      const found = scanPendingForClose(entry)
+      if (found)
+        entry.deferredClose = found
+    }
+
+    return entry
+  }
+
+  const appendOpenTagChunk = (entry: OpenHtmlTag, chunk: string): { start: number, end: number } | null => {
+    entry.parts.push(`\n${chunk}`)
+
+    if (entry.deferredClose) {
+      const close = entry.deferredClose
+      entry.deferredClose = null
+      materializeOpenTag(entry)
+      return close
+    }
+
+    if (entry.fullRescan) {
+      // The opener never revealed a `>`, so the search window has to be
+      // re-derived. Rare (an html_block carrier always has a complete tag) and
+      // kept exactly as the previous implementation behaved.
+      const content = materializeOpenTag(entry)
+      const openEnd = findTagCloseIndexOutsideQuotes(content)
+      if (openEnd === -1)
+        return null
+      entry.openEnd = openEnd
+      entry.scannedTo = openEnd + 1
+      entry.depth = 0
+      entry.pending = content.slice(entry.scannedTo)
+      const found = scanPendingForClose(entry)
+      entry.fullRescan = false
+      return found
+    }
+
+    entry.pending += `\n${chunk}`
+    return scanPendingForClose(entry)
+  }
+
   // Fix certain single-token inline HTML cases by expanding into [openTag, text, closeTag]
   // This helps downstream inline parsers (e.g., <a>text</a>) to recognize inner text reliably.
   md.core.ruler.push('fix_html_inline_tokens', (state: unknown) => {
@@ -941,7 +1096,7 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
     } = getRuleContext(state)
 
     // 有一些很特殊的场景，比如 html_block 开始 <thinking>，但是后面跟着很多段落,如果没匹配到</thinking>，中间的都应该合并为html_block的 content
-    const tagStack: [string, number][] = []
+    const tagStack: OpenHtmlTag[] = []
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i] as MarkdownToken & { content?: string, children: MarkdownToken[] }
 
@@ -949,8 +1104,8 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
       // everything (including other html_block tokens) into the opener until
       // the matching closing tag arrives.
       if (tagStack.length > 0) {
-        const [openTag, openIndex] = tagStack[tagStack.length - 1]
-        if (i !== openIndex) {
+        const entry = tagStack[tagStack.length - 1]!
+        if (i !== entry.index) {
           // Remove structural paragraph wrappers that can appear in stream mode.
           if (t.type === 'paragraph_open' || t.type === 'paragraph_close') {
             toks.splice(i, 1)
@@ -961,24 +1116,20 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
           const chunk = String((t as MarkdownToken).content ?? (t as MarkdownToken).raw ?? '')
 
           if (chunk) {
-            const openToken = toks[openIndex] as MarkdownToken & { content?: string, loading?: boolean, children?: MarkdownToken[] }
-            const mergedContent = `${String(openToken.content || '')}\n${chunk}`
-            const openEnd = findTagCloseIndexOutsideQuotes(mergedContent)
-            const closeRange = openEnd === -1
-              ? null
-              : findMatchingCloseRangeInHtml(mergedContent, openTag, openEnd + 1)
+            const closeRange = appendOpenTagChunk(entry, chunk)
             if (closeRange) {
+              const mergedContent = materializeOpenTag(entry)
               const before = mergedContent.slice(0, closeRange.end)
               const after = mergedContent.slice(closeRange.end)
 
-              openToken.content = before
-              openToken.loading = false
+              entry.token.content = before
+              entry.token.loading = false
 
               // Remove current token after merging.
               toks.splice(i, 1)
               // Close the stack before reinserting trailing content.
               tagStack.pop()
-              const appendedTrailing = appendTrailingInlineContent(openToken, after)
+              const appendedTrailing = appendTrailingInlineContent(entry.token, after)
               const replacement = appendedTrailing
                 ? []
                 : createTrailingContentTokens(after, getTrailingContentTextMode(toks, i, 'paragraph'))
@@ -988,9 +1139,8 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
               continue
             }
 
-            openToken.content = mergedContent
-            if (openToken.loading !== false)
-              openToken.loading = true
+            if (entry.token.loading !== false)
+              entry.token.loading = true
           }
 
           // Remove current token after merging.
@@ -1029,16 +1179,16 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
             // compiler unescaped).
             const selfClosingRe = new RegExp(`^\\s*<\\s*${escapeTagForRegExp(tag)}\\b[^>]*\\/\\s*>`, 'i')
             if (!selfClosingRe.test(rawContent) && getTrailingCustomTagDepthInHtml(rawContent, tag) > 0)
-              tagStack.push([tag, i])
+              tagStack.push(createOpenHtmlTag(tag, i, t as unknown as OpenHtmlTag['token'], rawContent))
           }
         }
         else {
           // 结束标签：如果匹配到栈顶，则把 closing token 也合并进 opener 并删除自己
-          if (tagStack.length > 0 && tag && tagStack[tagStack.length - 1][0] === tag) {
-            const [, openIndex] = tagStack[tagStack.length - 1]
-            const openToken = toks[openIndex] as MarkdownToken & { content?: string, loading?: boolean }
-            openToken.content = `${String(openToken.content || '')}\n${rawContent}`
-            openToken.loading = false
+          if (tagStack.length > 0 && tag && tagStack[tagStack.length - 1]!.tag === tag) {
+            const entry = tagStack[tagStack.length - 1]!
+            entry.parts.push(`\n${rawContent}`)
+            materializeOpenTag(entry)
+            entry.token.loading = false
             tagStack.pop()
 
             // Remove current closing html_block token so it doesn't become a stray node.
@@ -1057,16 +1207,19 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
           continue
         }
         const content = t.content || ''
-        const CLOSING_TAG_REGEX = new RegExp(`<\\s*\\/\\s*${escapeTagForRegExp(tagStack[tagStack.length - 1][0])}\\s*>`, 'i')
+        const entry = tagStack[tagStack.length - 1]!
+        const CLOSING_TAG_REGEX = new RegExp(`<\\s*\\/\\s*${escapeTagForRegExp(entry.tag)}\\s*>`, 'i')
         const isClosingTag = CLOSING_TAG_REGEX.test(content)
 
         if (content) {
           // 插入到栈顶标签对应的 html_block 中
-          const [, openIndex] = tagStack[tagStack.length - 1]
-          const openToken = toks[openIndex] as MarkdownToken & { content?: string, loading: boolean }
-          openToken.content = `${openToken.content || ''}\n${content}`
-          if (openToken.loading !== false)
-            openToken.loading = !isClosingTag
+          entry.parts.push(`\n${content}`)
+          materializeOpenTag(entry)
+          // This path appends raw text without feeding the incremental close
+          // scan, so the next append has to re-derive its window.
+          entry.fullRescan = true
+          if (entry.token.loading !== false)
+            entry.token.loading = !isClosingTag
         }
         if (isClosingTag) {
           tagStack.pop()
@@ -1079,6 +1232,11 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
         continue
       }
     }
+
+    // Tags still open at the end never found their close, but their accumulated
+    // content is what the renderer sees, so join it once here.
+    for (const entry of tagStack)
+      materializeOpenTag(entry)
 
     // Some custom tags (e.g. <thinking>) can be tokenized by markdown-it into
     // multiple top-level inline tokens, with the closing tag arriving in a

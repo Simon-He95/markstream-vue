@@ -1023,7 +1023,11 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
             // If the html_block already contains its own closing tag, do NOT
             // push it onto the stack; otherwise we'd incorrectly merge the
             // following blocks into this html_block.
-            const selfClosingRe = new RegExp(`^\\s*<\\s*${tag}\\b[^>]*\\/\\s*>`, 'i')
+            // Only `closeRe` below is reachable with a tag that markdown-it did
+            // not validate; `tag` here always comes from an opening tag, so
+            // escaping it is defensive (a tag name must never reach the RegExp
+            // compiler unescaped).
+            const selfClosingRe = new RegExp(`^\\s*<\\s*${escapeTagForRegExp(tag)}\\b[^>]*\\/\\s*>`, 'i')
             if (!selfClosingRe.test(rawContent) && getTrailingCustomTagDepthInHtml(rawContent, tag) > 0)
               tagStack.push([tag, i])
           }
@@ -1053,7 +1057,7 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
           continue
         }
         const content = t.content || ''
-        const CLOSING_TAG_REGEX = new RegExp(`<\\s*\\/\\s*${tagStack[tagStack.length - 1][0]}\\s*>`, 'i')
+        const CLOSING_TAG_REGEX = new RegExp(`<\\s*\\/\\s*${escapeTagForRegExp(tagStack[tagStack.length - 1][0])}\\s*>`, 'i')
         const isClosingTag = CLOSING_TAG_REGEX.test(content)
 
         if (content) {
@@ -1086,7 +1090,7 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
       const getOpenRe = (tag: string) => {
         let r = openReCache.get(tag)
         if (!r) {
-          r = new RegExp(`<\\s*${tag}\\b`, 'i')
+          r = new RegExp(`<\\s*${escapeTagForRegExp(tag)}\\b`, 'i')
           openReCache.set(tag, r)
         }
         return r
@@ -1094,7 +1098,7 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
       const getCloseRe = (tag: string) => {
         let r = closeReCache.get(tag)
         if (!r) {
-          r = new RegExp(`<\\s*\\/\\s*${tag}\\s*>`, 'i')
+          r = new RegExp(`<\\s*\\/\\s*${escapeTagForRegExp(tag)}\\s*>`, 'i')
           closeReCache.set(tag, r)
         }
         return r
@@ -1337,7 +1341,10 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
         }
 
         const raw = String(t.content ?? '')
-        const closeRe = new RegExp(`<\\/\\s*${tag}\\s*>`, 'i')
+        // `tag` here can be any `<...` run in the block: an html_block that
+        // starts with a closing tag takes its name from the following text.
+        // Escaping is what keeps author-controlled text out of the compiler.
+        const closeRe = new RegExp(`<\\/\\s*${escapeTagForRegExp(tag)}\\s*>`, 'i')
         const closeMatch = closeRe.exec(raw)
         const endTagIndex = closeMatch ? closeMatch.index : -1
         const closeLen = closeMatch ? closeMatch[0].length : 0

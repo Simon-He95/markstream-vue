@@ -1,3 +1,24 @@
+## [2.0.34](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.33...markstream-vue@2.0.34) (2026-12-08)
+
+
+### Bug Fixes
+
+* **parser:** escape tag names before building `RegExp` in `fixHtmlInline` ([5965755](https://github.com/Simon-He95/markstream-vue/commit/5965755484342860a83a19f35171a0dabd3b3e42)), closes [GHSA-2vh6-855j-9hg8](https://github.com/Simon-He95/markstream-vue/security/advisories/GHSA-2vh6-855j-9hg8)
+
+
+### Performance Improvements
+
+* **parser:** make unclosed html blocks linear ([aaaf79b](https://github.com/Simon-He95/markstream-vue/commit/aaaf79b02c679e41b6c41bb6685d506fc7566f19)), closes [#866](https://github.com/Simon-He95/markstream-vue/issues/866)
+
+
+### Notes
+
+* `stream-markdown-parser` ships as `1.2.33`; every renderer package ships as `2.0.34` and depends on it.
+* A tag name taken from markdown is no longer compiled into a regular expression unescaped. Previously a ~50-byte message such as `</div>\n<(a+)+b\n</aaaa…` froze the parse for seconds (doubling per extra character) and `</div>\n<(\n` threw `SyntaxError` out of `parseMarkdownToStructure`. This happened during parsing, so `htmlPolicy="safe"` / `"escape"` could not prevent it.
+* Unclosed html blocks no longer rescan the whole document per token, and no longer recurse once per nesting level. 7.5 KB of unclosed blocks now parses in ~11 ms instead of 1.2 s, and ~13 KB no longer overflows the stack. Markdown inside an unclosed block is parsed as structured children up to 8 chained unclosed wrappers; beyond that the block renders as raw HTML (all text is preserved, `htmlPolicy` still applies).
+
+
+
 ## [2.0.33](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.32...markstream-vue@2.0.33) (2026-11-26)
 
 

@@ -1,3 +1,14 @@
+## [2.0.35](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.34...markstream-vue@2.0.35) (2026-12-09)
+
+
+### Notes
+
+* `stream-diffs` ships as `0.0.7`, which upgrades `@pierre/diffs` to `1.7.3`. That release carries [pierrecomputer/pierre#1349](https://github.com/pierrecomputer/pierre/pull/1349), the fix for [pierrecomputer/pierre#1348](https://github.com/pierrecomputer/pierre/issues/1348): after a live edit retokenized a line, Markdown headings kept their colour but lost `font-weight`, a checked task marker lost its underline, and `**bold**` / `*italic*` / `~~strike~~` lost their styling.
+* The workspace pins `@pierre/diffs` `^1.7.3` at the root too, so pnpm resolves a single instance. A split resolution previously broke the Solid playground dispose path (`cancelLocalThemeRender is not a function`).
+* Every renderer package ships as `2.0.35`; `stream-markdown-parser` stays on `1.2.33`. `peerDependencies.stream-diffs` remains `>=0.0.5` — that range already admits `0.0.7`, so no consumer is forced to upgrade.
+
+
+
 ## [2.0.34](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.33...markstream-vue@2.0.34) (2026-12-08)
 
 

@@ -17,8 +17,10 @@ import PreCodeBlock from '../PreCodeNode/PreCodeBlock.vue'
 import CodeBlockShell from './CodeBlockShell.vue'
 import HtmlPreviewFrame from './HtmlPreviewFrame.vue'
 import {
-  getStreamDiffsRuntime,
   isCodeBlockRuntimeReady,
+} from './runtime'
+import {
+  getStreamDiffsRuntime,
 } from './streamDiffs'
 import {
   getStreamDiffsWorkerPool,

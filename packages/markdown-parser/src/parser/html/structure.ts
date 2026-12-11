@@ -324,6 +324,15 @@ function buildDetailsPrefixChildren(
   ]
 }
 
+export interface DetailsBlockBoundaryRecord {
+  preEnd: number
+  postEnd: number
+  cursor: number
+  closed: boolean
+  rawEnd: number
+  endsWithNewline: boolean
+}
+
 export function combineStructuredDetailsHtmlBlocks(
   nodes: ParsedNode[],
   source: string,
@@ -331,6 +340,7 @@ export function combineStructuredDetailsHtmlBlocks(
   options: ParseContext,
   final: boolean,
   sourceCursor = 0,
+  boundariesOut?: DetailsBlockBoundaryRecord[],
 ): [ParsedNode[], number] {
   const merged: ParsedNode[] = []
   let cursor = sourceCursor
@@ -347,6 +357,19 @@ export function combineStructuredDetailsHtmlBlocks(
 
     if (!isDetailsOpenHtmlBlock(node)) {
       merged.push(node)
+      if (boundariesOut) {
+        const nodeLoading = (node as { loading?: boolean }).loading === true
+        const range = context.getInternalNodeSourceRange(node)
+        const boundaryCursor = Math.max(cursor, range?.end ?? cursor)
+        boundariesOut.push({
+          preEnd: i + 1,
+          postEnd: merged.length,
+          cursor: boundaryCursor,
+          closed: !nodeLoading,
+          rawEnd: boundaryCursor,
+          endsWithNewline: true,
+        })
+      }
       continue
     }
 
@@ -354,6 +377,16 @@ export function combineStructuredDetailsHtmlBlocks(
     const openStart = nodePos !== -1 ? nodePos : source.indexOf(openRaw, Math.max(0, cursor - openRaw.length))
     if (openStart === -1) {
       merged.push(node)
+      if (boundariesOut) {
+        boundariesOut.push({
+          preEnd: i + 1,
+          postEnd: merged.length,
+          cursor,
+          closed: false,
+          rawEnd: source.length,
+          endsWithNewline: false,
+        })
+      }
       continue
     }
 
@@ -393,6 +426,16 @@ export function combineStructuredDetailsHtmlBlocks(
       cursor = cachedDetails.closeSliceEnd
       if (closeIndex !== -1)
         i = closeIndex
+      if (boundariesOut) {
+        boundariesOut.push({
+          preEnd: i + 1,
+          postEnd: merged.length,
+          cursor,
+          closed: true,
+          rawEnd: cachedDetails.closeSliceEnd,
+          endsWithNewline: cachedDetails.mergedRaw.endsWith('\n'),
+        })
+      }
       continue
     }
 
@@ -446,6 +489,16 @@ export function combineStructuredDetailsHtmlBlocks(
       && cachedDetails.middleSource === middleSource) {
       merged.push(cachedDetails.node)
       cursor = explicitClose ? closeSliceEnd : source.length
+      if (boundariesOut) {
+        boundariesOut.push({
+          preEnd: (closeIndex !== -1 ? closeIndex : i) + 1,
+          postEnd: merged.length,
+          cursor,
+          closed: explicitClose,
+          rawEnd: explicitClose ? closeSliceEnd : source.length,
+          endsWithNewline: mergedRaw.endsWith('\n'),
+        })
+      }
       if (closeIndex === -1 && !selfContained)
         break
       if (closeIndex !== -1)
@@ -539,6 +592,16 @@ export function combineStructuredDetailsHtmlBlocks(
     merged.push(detailsNode)
 
     cursor = explicitClose ? closeSliceEnd : source.length
+    if (boundariesOut) {
+      boundariesOut.push({
+        preEnd: (closeIndex !== -1 ? closeIndex : i) + 1,
+        postEnd: merged.length,
+        cursor,
+        closed: explicitClose,
+        rawEnd: explicitClose ? closeSliceEnd : source.length,
+        endsWithNewline: mergedRaw.endsWith('\n'),
+      })
+    }
     if (closeIndex === -1 && !selfContained)
       break
     if (closeIndex !== -1)

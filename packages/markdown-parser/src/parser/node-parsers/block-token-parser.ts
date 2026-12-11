@@ -206,6 +206,7 @@ function stripWrapperNewlines(s: string) {
 // The `.openAny`/`.closeAny` variants are non-anchored so callers can reuse a
 // single compiled RegExp with `lastIndex` per candidate `<` position instead
 // of allocating a fresh RegExp and slicing the remaining source per site.
+const TAG_REGEX_ENTRY_CACHE_LIMIT = 64
 const tagRegexEntryCache = new Map<string, TagRegexEntry>()
 
 interface TagRegexEntry {
@@ -217,8 +218,11 @@ interface TagRegexEntry {
 
 function getTagRegexEntry(tag: string): TagRegexEntry {
   let entry = tagRegexEntryCache.get(tag)
-  if (entry)
+  if (entry) {
+    tagRegexEntryCache.delete(tag)
+    tagRegexEntryCache.set(tag, entry)
     return entry
+  }
 
   const escaped = escapeTagForRegExp(tag)
   entry = {
@@ -226,6 +230,11 @@ function getTagRegexEntry(tag: string): TagRegexEntry {
     search: new RegExp(`<\\s*${escaped}(?=\\s|>|/)`, 'gi'),
     openAny: new RegExp(`<\\s*${escaped}(?=\\s|>|/)`, 'gi'),
     closeAny: new RegExp(`<\\s*\\/\\s*${escaped}(?=\\s|>)`, 'gi'),
+  }
+  if (tagRegexEntryCache.size >= TAG_REGEX_ENTRY_CACHE_LIMIT) {
+    const oldestKey = tagRegexEntryCache.keys().next().value
+    if (oldestKey !== undefined)
+      tagRegexEntryCache.delete(oldestKey)
   }
   tagRegexEntryCache.set(tag, entry)
   return entry
@@ -293,6 +302,14 @@ function findMatchingCloseTagRange(
   return null
 }
 
+function detachSubString(str: string, sourceLength: number): string {
+  if (str.length < 13 || sourceLength <= 4096 || str.length * 2 >= sourceLength)
+    return str
+  const copy = str[0] + str.slice(1)
+  copy.indexOf('\0')
+  return copy
+}
+
 function findNextCustomHtmlBlockFromSource(
   source: string,
   tag: string,
@@ -318,7 +335,7 @@ function findNextCustomHtmlBlockFromSource(
   // Self-closing custom tags: treat as a complete block
   if (/\/\s*>\s*$/.test(openSlice.slice(0, openEndRel + 1))) {
     const end = openEnd + 1
-    return { raw: source.slice(openStart, end), start: openStart, end }
+    return { raw: detachSubString(source.slice(openStart, end), source.length), start: openStart, end }
   }
 
   let depth = 1
@@ -337,7 +354,7 @@ function findNextCustomHtmlBlockFromSource(
     const lt = source.indexOf('<', i)
     if (lt === -1) {
       // No more tags in the remaining source; treat as unclosed streaming block.
-      return { raw: source.slice(openStart), start: openStart, end: source.length }
+      return { raw: detachSubString(source.slice(openStart), source.length), start: openStart, end: source.length }
     }
 
     if (isCloseAt(lt)) {
@@ -347,7 +364,7 @@ function findNextCustomHtmlBlockFromSource(
       depth--
       if (depth === 0) {
         const end = gt + 1
-        return { raw: source.slice(openStart, end), start: openStart, end }
+        return { raw: detachSubString(source.slice(openStart, end), source.length), start: openStart, end }
       }
       i = gt + 1
       continue
@@ -368,7 +385,7 @@ function findNextCustomHtmlBlockFromSource(
   // If the closing tag hasn't arrived yet (streaming), return a partial block
   // from the opening tag to end-of-source. This preserves original lines like
   // `---` so inner markdown can render progressively.
-  return { raw: source.slice(openStart), start: openStart, end: source.length }
+  return { raw: detachSubString(source.slice(openStart), source.length), start: openStart, end: source.length }
 }
 
 function clampNonNegative(n: number) {

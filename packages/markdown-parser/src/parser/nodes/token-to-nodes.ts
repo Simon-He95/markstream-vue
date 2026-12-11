@@ -11,6 +11,7 @@ import { parseHardBreak } from '../node-parsers/hardbreak-parser'
 import { parseList } from '../node-parsers/list-parser'
 import { parseParagraph } from '../node-parsers/paragraph-parser'
 import { applyNodeSourceMap } from '../node-source-map'
+import { isParseContext } from '../parse-context'
 
 type ParsedNodeWithFields = ParsedNode & {
   children?: ParsedNode[]
@@ -57,6 +58,7 @@ function getNodeFields(node: ParsedNode) {
 // Normalized custom-tag sets are identical across the many paragraph
 // promotions within one parse, so cache by exact tag list key. The list of
 // custom tags is bounded in practice, keeping the cache small.
+const CUSTOM_HTML_TAG_SET_CACHE_LIMIT = 64
 const customHtmlTagSetCache = new Map<string, Set<string>>()
 
 function getCustomHtmlTagSet(options?: ParseOptions) {
@@ -66,13 +68,22 @@ function getCustomHtmlTagSet(options?: ParseOptions) {
 
   const cacheKey = custom.join('\0')
   const cached = customHtmlTagSetCache.get(cacheKey)
-  if (cached)
+  if (cached) {
+    customHtmlTagSetCache.delete(cacheKey)
+    customHtmlTagSetCache.set(cacheKey, cached)
     return cached
+  }
 
   const normalized = normalizeCustomHtmlTags(custom)
   const set = normalized.length ? new Set(normalized) : null
-  if (set)
+  if (set) {
+    if (customHtmlTagSetCache.size >= CUSTOM_HTML_TAG_SET_CACHE_LIMIT) {
+      const oldestKey = customHtmlTagSetCache.keys().next().value
+      if (oldestKey !== undefined)
+        customHtmlTagSetCache.delete(oldestKey)
+    }
     customHtmlTagSetCache.set(cacheKey, set)
+  }
   return set
 }
 
@@ -173,6 +184,8 @@ export function processTokensWithContext(
 
   const result: ParsedNode[] = []
   const resultContexts: ParseContext['linkifyDemotionResultContexts'] = []
+  const trackCustomHtmlCursors = !options.isFragment && !!options.runtime && !!options.customHtmlTags?.length
+  const customHtmlBlockCursors: number[] | undefined = trackCustomHtmlCursors ? [] : undefined
   const linkifyContext = createLinkifyDemotionContextTracker(options)
   const includeSourceMap = options?.includeSourceMap === true
   let i = 0
@@ -182,12 +195,17 @@ export function processTokensWithContext(
   // their respective plugins. That keeps parsing-time fixes centralized
   // and avoids ad-hoc post-processing here.
   while (i < tokens.length) {
-    const handled = parseCommonBlockToken(tokens, i, linkifyContext.options(), containerTokenHandlers, parseInlineTokens)
+    const blockOptions = linkifyContext.options()
+    const handled = parseCommonBlockToken(tokens, i, blockOptions, containerTokenHandlers, parseInlineTokens)
     if (handled) {
+      if (blockOptions !== options && isParseContext(blockOptions))
+        options.customHtmlBlockCursor = blockOptions.customHtmlBlockCursor
       recordInternalNodeSourceRange(handled[0], tokens[i], options)
       result.push(handled[0])
       linkifyContext.remember(handled[0].raw)
       resultContexts.push(linkifyContext.snapshot())
+      if (customHtmlBlockCursors)
+        customHtmlBlockCursors.push(options.customHtmlBlockCursor)
       i = handled[1]
       continue
     }
@@ -224,7 +242,10 @@ export function processTokensWithContext(
           applyNodeSourceMap(listNode, token, options)
         recordInternalNodeSourceRange(listNode, token, options)
         result.push(listNode)
-        linkifyContext.remember(listNode.raw)
+        // Skip scanning huge trailing growing-list raw strings when no block
+        // follows this list (its group is excluded from stableGroupCount anyway).
+        if (newIndex < tokens.length || options.runtime?.chunkUpdate)
+          linkifyContext.remember(listNode.raw)
         i = newIndex
         break
       }
@@ -344,8 +365,15 @@ export function processTokensWithContext(
     const context = linkifyContext.snapshot()
     while (resultContexts.length < result.length)
       resultContexts.push(context)
+    if (customHtmlBlockCursors) {
+      const cursor = options.customHtmlBlockCursor
+      while (customHtmlBlockCursors.length < result.length)
+        customHtmlBlockCursors.push(cursor)
+    }
   }
 
   options.linkifyDemotionResultContexts = resultContexts
+  if (!options.isFragment && options.runtime)
+    options.runtime.lastProcessCustomHtmlBlockCursors = customHtmlBlockCursors
   return result
 }

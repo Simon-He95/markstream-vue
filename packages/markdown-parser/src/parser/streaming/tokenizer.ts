@@ -7,6 +7,7 @@ import {
   hasMarkstreamMathPlugin,
   mayContainTolerantMathBlockBoundaryOpener,
 } from '../../plugins/math'
+import { getCachedSourceLineOffsets } from '../runtime'
 import { cloneMarkdownTokens } from '../token-clone'
 import {
   shouldUseSyncParseForPendingTolerantMathBoundary,
@@ -125,6 +126,573 @@ function shouldFallbackDuplicateTolerantMathStreamTokens(
 
 const BLANK_LINE_RE = /\n[ \t]*\r?\n/g
 
+function detachSlicedString(str: string): string {
+  if (str.length < 13)
+    return str
+  // Materialize an independent flat string so V8 SlicedStrings inside tokens,
+  // AST nodes, and linkify caches never pin 60KB-1MB parent source buffers.
+  const copy = str[0] + str.slice(1)
+  copy.indexOf('\0')
+  return copy
+}
+
+function shiftTokenMaps(tokens: Token[], lineOffset: number) {
+  if (lineOffset === 0)
+    return
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (token.map) {
+      token.map[0] += lineOffset
+      token.map[1] += lineOffset
+    }
+    if (token.children && token.children.length > 0)
+      shiftTokenMaps(token.children, lineOffset)
+  }
+}
+
+function isBlankLineBetween(source: string, start: number, end: number) {
+  if (end <= start || end > source.length)
+    return false
+  for (let i = start; i < end; i++) {
+    const code = source.charCodeAt(i)
+    if (code !== 32 && code !== 9 && code !== 13 && code !== 10)
+      return false
+  }
+  return source.charCodeAt(end - 1) === 10
+}
+
+function updateIncrementalSyntaxFlags(runtime: ParserRuntime, source: string) {
+  const prevCursor = runtime.tokenizerScanCursor
+  let scanFrom = 0
+  if (
+    prevCursor !== undefined
+    && prevCursor <= source.length
+    && runtime.tokenizerSource !== undefined
+    && runtime.tokenizerSource.length === prevCursor
+    && runtime.sourceExtends(runtime.tokenizerSource, source)
+  ) {
+    scanFrom = Math.max(0, prevCursor - 2)
+  }
+  else {
+    runtime.tokenizerHasFootnoteSyntax = false
+    runtime.tokenizerHasRefDefSyntax = false
+  }
+
+  if (!runtime.tokenizerHasFootnoteSyntax) {
+    if (source.includes('[^', scanFrom) || source.includes('^[', scanFrom))
+      runtime.tokenizerHasFootnoteSyntax = true
+  }
+  if (!runtime.tokenizerHasRefDefSyntax) {
+    if (source.includes(']:', scanFrom))
+      runtime.tokenizerHasRefDefSyntax = true
+  }
+  runtime.tokenizerScanCursor = source.length
+}
+
+function isOpenMathOrFenceContextActive(runtime: ParserRuntime) {
+  const pendingCtx = runtime.pendingExplicitMathTail?.state.context
+  if (pendingCtx && (pendingCtx.inDollarMath || pendingCtx.inMath || pendingCtx.inFence))
+    return true
+  const tolerantCtx = runtime.tolerantMathBoundary?.explicitBracketMath.context
+  if (tolerantCtx && (tolerantCtx.inDollarMath || tolerantCtx.inMath || tolerantCtx.inFence))
+    return true
+  return false
+}
+
+function isOpenMathTailActive(runtime: ParserRuntime) {
+  const pendingCtx = runtime.pendingExplicitMathTail?.state.context
+  if (pendingCtx && (pendingCtx.inDollarMath || pendingCtx.inMath))
+    return true
+  const tolerantCtx = runtime.tolerantMathBoundary?.explicitBracketMath.context
+  if (tolerantCtx && (tolerantCtx.inDollarMath || tolerantCtx.inMath))
+    return true
+  return false
+}
+
+function isSafeSettledBlockTerminator(openToken: Token, closeToken: Token) {
+  const closeType = closeToken.type
+  if (
+    closeType === 'heading_close'
+    || closeType === 'paragraph_close'
+    || closeType === 'table_close'
+    || closeType === 'blockquote_close'
+    || closeType === 'hr'
+  ) {
+    return true
+  }
+  if (closeType === 'fence')
+    return closeToken.meta?.unclosed !== true
+  if (closeType === 'math_block')
+    return (closeToken as unknown as { loading?: boolean }).loading !== true
+  if (closeType.startsWith('container_') && closeType.endsWith('_close'))
+    return true
+  if (closeType === 'vmr_container_close')
+    return openToken.meta?.unclosed !== true
+  return false
+}
+
+interface TopLevelBlockSpan {
+  openIdx: number
+  closeIdx: number
+  openToken: Token
+  closeToken: Token
+}
+
+function collectTopLevelBlocksFrom(tokens: Token[], startIdx: number): TopLevelBlockSpan[] | null {
+  const blocks: TopLevelBlockSpan[] = []
+  let i = startIdx
+  while (i < tokens.length) {
+    const openToken = tokens[i]
+    if (!openToken || openToken.level !== 0)
+      return null
+    if (openToken.nesting === 0) {
+      blocks.push({ openIdx: i, closeIdx: i, openToken, closeToken: openToken })
+      i++
+      continue
+    }
+    if (openToken.nesting !== 1)
+      return null
+    let j = i + 1
+    while (j < tokens.length && tokens[j].level !== 0)
+      j++
+    if (j >= tokens.length || tokens[j].nesting !== -1)
+      return null
+    blocks.push({ openIdx: i, closeIdx: j, openToken, closeToken: tokens[j] })
+    i = j + 1
+  }
+  return blocks
+}
+
+function parseSliceWithShiftedMaps(
+  runtime: ParserRuntime,
+  md: MarkdownIt,
+  tailSource: string,
+  cutLine: number,
+  env: Record<string, unknown>,
+  stableReferences: Record<string, unknown> | undefined,
+): Token[] | null {
+  const tailEnv: Record<string, unknown> = { ...env }
+  delete tailEnv.references
+  delete tailEnv.footnotes
+  if (stableReferences !== undefined)
+    tailEnv.__markstreamStableReferences = stableReferences
+
+  runtime.inSliceTokenize = true
+  let tailTokens: Token[]
+  try {
+    tailTokens = md.parse(tailSource, tailEnv)
+  }
+  finally {
+    runtime.inSliceTokenize = false
+  }
+
+  if (tailEnv.footnotes !== undefined)
+    return null
+  if (tailEnv.references !== undefined && tailEnv.references !== stableReferences)
+    return null
+
+  shiftTokenMaps(tailTokens, cutLine)
+  return tailTokens
+}
+
+function updateSettledBlockPrefixCheckpoint(
+  runtime: ParserRuntime,
+  source: string,
+  tokens: Token[],
+  env: Record<string, unknown>,
+  options: ParseContext,
+) {
+  if (
+    options.final
+    || options.isFragment
+    || runtime.chunkUpdate
+    || runtime.tokenizerHasFootnoteSyntax
+    || env.footnotes !== undefined
+    || isOpenMathOrFenceContextActive(runtime)
+  ) {
+    return
+  }
+
+  const existing = runtime.settledBlockPrefix
+  const scanStart = existing && existing.cutTokenCount <= tokens.length
+    && existing.assembledTokens.length >= existing.cutTokenCount
+    && (existing.assembledTokens === tokens || (
+      existing.cutTokenCount > 0
+      && tokens[existing.cutTokenCount - 1] === existing.assembledTokens[existing.cutTokenCount - 1]
+    ))
+    ? existing.cutTokenCount
+    : 0
+
+  if (tokens.length - scanStart < 6)
+    return
+
+  const blocks = collectTopLevelBlocksFrom(tokens, scanStart)
+  if (!blocks || blocks.length < 3)
+    return
+
+  const lineOffsets = getCachedSourceLineOffsets(runtime, source)
+  for (let b = blocks.length - 3; b >= 0; b--) {
+    const candidate = blocks[b]
+    const nextBlock = blocks[b + 1]
+    if (!isSafeSettledBlockTerminator(candidate.openToken, candidate.closeToken))
+      continue
+
+    const nextMap = nextBlock.openToken.map
+    const prevMap = candidate.openToken.map
+    if (!Array.isArray(nextMap) || !Array.isArray(prevMap))
+      continue
+    const cutLine = nextMap[0]
+    if (cutLine <= 0 || cutLine >= lineOffsets.length || prevMap[1] > cutLine)
+      continue
+
+    const prevLineStart = lineOffsets[cutLine - 1]
+    const cutCharOffset = lineOffsets[cutLine]
+    if (cutCharOffset <= 0 || cutCharOffset >= source.length)
+      continue
+    if (!isBlankLineBetween(source, prevLineStart, cutCharOffset))
+      continue
+
+    // If reference definitions exist, only cut past the reference boundary.
+    if (runtime.tokenizerHasRefDefSyntax) {
+      const refBoundary = runtime.tokenizerReferenceBoundary
+      if (refBoundary === undefined || cutCharOffset < refBoundary)
+        continue
+      if (source.includes(']:', Math.max(0, cutCharOffset - 1)))
+        continue
+    }
+
+    const newCutTokenCount = candidate.closeIdx + 1
+    if (existing && scanStart === existing.cutTokenCount && newCutTokenCount <= existing.cutTokenCount)
+      return
+
+    let assembledTokens: Token[]
+    if (existing && scanStart === existing.cutTokenCount) {
+      assembledTokens = existing.assembledTokens
+      if (assembledTokens !== tokens) {
+        assembledTokens.length = existing.cutTokenCount
+        for (let t = existing.cutTokenCount; t < newCutTokenCount; t++)
+          assembledTokens.push(tokens[t])
+      }
+    }
+    else {
+      assembledTokens = tokens.slice(0, newCutTokenCount)
+    }
+
+    runtime.settledBlockPrefix = {
+      source,
+      cutCharOffset,
+      cutLine,
+      cutTokenCount: newCutTokenCount,
+      assembledTokens,
+      prefixReferences: env.references as Record<string, unknown> | undefined,
+    }
+    return
+  }
+}
+
+function tryTokenizeWithSettledBlockPrefix(
+  runtime: ParserRuntime,
+  source: string,
+  env: Record<string, unknown>,
+  options: ParseContext,
+): Token[] | null {
+  const checkpoint = runtime.settledBlockPrefix
+  if (
+    !checkpoint
+    || options.final
+    || options.isFragment
+    || runtime.chunkUpdate
+    || runtime.tokenizerHasFootnoteSyntax
+  ) {
+    return null
+  }
+
+  if (source.length < checkpoint.cutCharOffset) {
+    runtime.settledBlockPrefix = undefined
+    return null
+  }
+
+  const extendsCheckpoint = source === checkpoint.source
+    || (source.length >= checkpoint.source.length && runtime.sourceExtends(checkpoint.source, source))
+    || (source.length >= checkpoint.cutCharOffset && source.slice(0, checkpoint.cutCharOffset) === checkpoint.source.slice(0, checkpoint.cutCharOffset))
+  if (!extendsCheckpoint) {
+    runtime.settledBlockPrefix = undefined
+    return null
+  }
+
+  if (source.includes(']:', Math.max(0, checkpoint.cutCharOffset - 1))) {
+    runtime.settledBlockPrefix = undefined
+    return null
+  }
+
+  const md = runtime.markdownIt
+  const tailSource = detachSlicedString(source.slice(checkpoint.cutCharOffset))
+  const tailTokens = parseSliceWithShiftedMaps(
+    runtime,
+    md,
+    tailSource,
+    checkpoint.cutLine,
+    env,
+    checkpoint.prefixReferences,
+  )
+  if (!tailTokens) {
+    runtime.settledBlockPrefix = undefined
+    return null
+  }
+
+  const assembled = checkpoint.assembledTokens
+  assembled.length = checkpoint.cutTokenCount
+  for (let i = 0; i < tailTokens.length; i++)
+    assembled.push(tailTokens[i])
+
+  if (checkpoint.prefixReferences !== undefined)
+    env.references = checkpoint.prefixReferences
+
+  checkpoint.source = source
+  runtime.streamTokenizerSynced = false
+  runtime.lastTokenizerTokenStart = checkpoint.cutTokenCount
+  runtime.tokenizerSource = source
+  runtime.topLevelStreamParseMode = 'tail'
+
+  updateSettledBlockPrefixCheckpoint(runtime, source, assembled, env, options)
+  updateGrowingListPrefixCheckpoint(runtime, source, assembled, env, options)
+  return assembled
+}
+
+function cloneListOpenTokenWithEndLine(token: Token, endLine: number): Token {
+  const cloned = Object.assign(Object.create(Object.getPrototypeOf(token)), token) as Token
+  const origStart = Array.isArray(token.map) ? token.map[0] : 0
+  cloned.map = [origStart, endLine]
+  return cloned
+}
+
+function updateGrowingListPrefixCheckpoint(
+  runtime: ParserRuntime,
+  source: string,
+  tokens: Token[],
+  env: Record<string, unknown>,
+  options: ParseContext,
+) {
+  if (
+    options.final
+    || options.isFragment
+    || runtime.chunkUpdate
+    || options.preTransformTokens
+    || options.postTransformTokens
+    || runtime.tokenizerHasFootnoteSyntax
+    || env.footnotes !== undefined
+    || isOpenMathOrFenceContextActive(runtime)
+    || tokens.length < 10
+  ) {
+    return
+  }
+
+  const lastToken = tokens[tokens.length - 1]
+  if (!lastToken || lastToken.level !== 0 || (lastToken.type !== 'bullet_list_close' && lastToken.type !== 'ordered_list_close')) {
+    runtime.growingListPrefix = undefined
+    return
+  }
+
+  const expectedOpenType = lastToken.type === 'bullet_list_close' ? 'bullet_list_open' : 'ordered_list_open'
+  const existing = runtime.growingListPrefix
+  let listOpenTokenIndex = -1
+  if (
+    existing
+    && existing.assembledTokens === tokens
+    && tokens[existing.listOpenTokenIndex]?.type === expectedOpenType
+    && tokens[existing.listOpenTokenIndex]?.level === 0
+  ) {
+    listOpenTokenIndex = existing.listOpenTokenIndex
+  }
+  else {
+    for (let i = tokens.length - 2; i >= 0; i--) {
+      if (tokens[i].level === 0) {
+        if (tokens[i].type === expectedOpenType && tokens[i].nesting === 1)
+          listOpenTokenIndex = i
+        break
+      }
+    }
+  }
+  if (listOpenTokenIndex === -1) {
+    runtime.growingListPrefix = undefined
+    return
+  }
+
+  const scanFrom = existing && existing.assembledTokens === tokens && existing.listOpenTokenIndex === listOpenTokenIndex
+    ? existing.cutTokenIndex
+    : listOpenTokenIndex + 1
+
+  const tailItemOpenIndices: number[] = []
+  for (let i = scanFrom; i < tokens.length - 1; i++) {
+    const t = tokens[i]
+    if (t.level === 1 && t.type === 'list_item_open')
+      tailItemOpenIndices.push(i)
+  }
+
+  if (tailItemOpenIndices.length < 4)
+    return
+
+  const newCutTokenIndex = tailItemOpenIndices[tailItemOpenIndices.length - 2]
+  const prevItemTokenIndex = tailItemOpenIndices[tailItemOpenIndices.length - 3]
+  const listOpenToken = existing && existing.assembledTokens === tokens && existing.listOpenTokenIndex === listOpenTokenIndex
+    ? existing.listOpenToken
+    : tokens[listOpenTokenIndex]
+  const cutItemToken = tokens[newCutTokenIndex]
+  const prevItemToken = tokens[prevItemTokenIndex]
+  if (
+    !Array.isArray(cutItemToken.map)
+    || !Array.isArray(prevItemToken.map)
+    || !Array.isArray(listOpenToken.map)
+  ) {
+    return
+  }
+
+  const cutLine = cutItemToken.map[0]
+  const lineOffsets = getCachedSourceLineOffsets(runtime, source)
+  if (cutLine <= listOpenToken.map[0] || cutLine >= lineOffsets.length || prevItemToken.map[1] > cutLine)
+    return
+
+  const cutCharOffset = lineOffsets[cutLine]
+  if (cutCharOffset <= 0 || cutCharOffset >= source.length)
+    return
+
+  if (runtime.tokenizerHasRefDefSyntax) {
+    const refBoundary = runtime.tokenizerReferenceBoundary
+    if (refBoundary === undefined || cutCharOffset < refBoundary)
+      return
+    if (source.includes(']:', Math.max(0, cutCharOffset - 1)))
+      return
+  }
+
+  const assembledTokens = existing && existing.assembledTokens === tokens
+    ? existing.assembledTokens
+    : tokens.slice()
+
+  runtime.growingListPrefix = {
+    source,
+    listOpenTokenIndex,
+    listOpenToken,
+    cutTokenIndex: newCutTokenIndex,
+    cutCharOffset,
+    cutLine,
+    assembledTokens,
+    prefixReferences: env.references as Record<string, unknown> | undefined,
+  }
+}
+
+function tryTokenizeWithGrowingListPrefix(
+  runtime: ParserRuntime,
+  source: string,
+  env: Record<string, unknown>,
+  options: ParseContext,
+): Token[] | null {
+  const growing = runtime.growingListPrefix
+  if (
+    !growing
+    || options.final
+    || options.isFragment
+    || runtime.chunkUpdate
+    || options.preTransformTokens
+    || options.postTransformTokens
+    || runtime.tokenizerHasFootnoteSyntax
+    || isOpenMathTailActive(runtime)
+  ) {
+    return null
+  }
+
+  if (source === growing.source) {
+    if (growing.prefixReferences !== undefined)
+      env.references = growing.prefixReferences
+    runtime.streamTokenizerSynced = false
+    runtime.lastTokenizerTokenStart = growing.listOpenTokenIndex
+    runtime.tokenizerSource = source
+    runtime.topLevelStreamParseMode = 'tail'
+    return growing.assembledTokens
+  }
+
+  if (source.length < growing.source.length || !runtime.sourceExtends(growing.source, source)) {
+    runtime.growingListPrefix = undefined
+    return null
+  }
+
+  if (source.includes(']:', Math.max(0, growing.cutCharOffset - 1))) {
+    runtime.growingListPrefix = undefined
+    return null
+  }
+
+  const md = runtime.markdownIt
+  const tailSource = detachSlicedString(source.slice(growing.cutCharOffset))
+  const tailTokens = parseSliceWithShiftedMaps(
+    runtime,
+    md,
+    tailSource,
+    growing.cutLine,
+    env,
+    growing.prefixReferences,
+  )
+  if (
+    !tailTokens
+    || tailTokens.length < 3
+    || tailTokens[0].type !== growing.listOpenToken.type
+    || tailTokens[0].markup !== growing.listOpenToken.markup
+    || !Array.isArray(tailTokens[0].map)
+    || tailTokens[0].map[0] !== growing.cutLine
+    || tailTokens[1].type !== 'list_item_open'
+    || tailTokens[1].level !== 1
+  ) {
+    runtime.growingListPrefix = undefined
+    return null
+  }
+
+  const assembled = growing.assembledTokens
+  assembled[growing.listOpenTokenIndex] = cloneListOpenTokenWithEndLine(
+    growing.listOpenToken,
+    tailTokens[0].map[1],
+  )
+  assembled.length = growing.cutTokenIndex
+  for (let i = 1; i < tailTokens.length; i++)
+    assembled.push(tailTokens[i])
+
+  if (growing.prefixReferences !== undefined)
+    env.references = growing.prefixReferences
+
+  growing.source = source
+  runtime.streamTokenizerSynced = false
+  runtime.lastTokenizerTokenStart = growing.listOpenTokenIndex
+  runtime.tokenizerSource = source
+  runtime.topLevelStreamParseMode = 'tail'
+
+  const expectedCloseType = growing.listOpenToken.type === 'bullet_list_open' ? 'bullet_list_close' : 'ordered_list_close'
+  const lastToken = assembled[assembled.length - 1]
+  if (lastToken?.type !== expectedCloseType || lastToken.level !== 0) {
+    // The list closed and new top-level blocks started after it.
+    runtime.growingListPrefix = undefined
+    updateSettledBlockPrefixCheckpoint(runtime, source, assembled, env, options)
+  }
+  else {
+    updateGrowingListPrefixCheckpoint(runtime, source, assembled, env, options)
+  }
+
+  return assembled
+}
+
+function finalizeReturnedTokens(
+  tokens: Token[],
+  options: ParseOptions,
+  timingCallbacks?: TokenizerTimingCallbacks,
+) {
+  if (!shouldCloneTopLevelStreamTokens(options))
+    return tokens
+
+  if (!timingCallbacks?.recordTokenCloneMs)
+    return cloneMarkdownTokens(tokens, true)
+
+  const startedAt = getParserNow()
+  const cloned = cloneMarkdownTokens(tokens, true)
+  timingCallbacks.recordTokenCloneMs(getParserNow() - startedAt)
+  return cloned
+}
+
 export function getTopLevelStreamParseMode(runtime: ParserRuntime) {
   return runtime.topLevelStreamParseMode
 }
@@ -146,8 +714,10 @@ export function parseTopLevelTokens(
     return md.parse(source, env)
   }
 
-  if (!options.final)
+  if (!options.final) {
     syncTolerantMathBoundaryStreamCache(runtime, source)
+    updateIncrementalSyntaxFlags(runtime, source)
+  }
   const finalMathBoundary = options.final && hasMarkstreamMathPlugin(md)
     ? getTolerantMathBlockBoundaryStreamKey(source)
     : null
@@ -157,8 +727,32 @@ export function parseTopLevelTokens(
     ? finalMathBoundary?.startsWith('pending:')
     : shouldUseSyncParseForPendingTolerantMathBoundary(runtime)
   if (pendingMathBoundary) {
+    const sliced = tryTokenizeWithSettledBlockPrefix(runtime, source, env, options)
+    if (sliced)
+      return finalizeReturnedTokens(sliced, options, timingCallbacks)
     runtime.topLevelStreamParseMode = 'sync'
     return md.parse(source, env)
+  }
+
+  // Growing-list O(delta) prefix slicing for nested & ordered lists
+  if (!options.final && runtime.growingListPrefix) {
+    const listSliced = tryTokenizeWithGrowingListPrefix(runtime, source, env, options)
+    if (listSliced)
+      return finalizeReturnedTokens(listSliced, options, timingCallbacks)
+  }
+
+  const stream = md.stream! as ChunkTokenizer
+
+  // Settled-block prefix window when an open math tail is active or when
+  // md.stream is unsynced/reset so we never do full 80KB reparses.
+  if (
+    !options.final
+    && runtime.settledBlockPrefix
+    && (isOpenMathTailActive(runtime) || !runtime.streamTokenizerSynced || !stream.hasCache?.())
+  ) {
+    const sliced = tryTokenizeWithSettledBlockPrefix(runtime, source, env, options)
+    if (sliced)
+      return finalizeReturnedTokens(sliced, options, timingCallbacks)
   }
 
   const previousTokens = md.stream!.peek?.()
@@ -170,7 +764,6 @@ export function parseTopLevelTokens(
     : undefined
 
   runtime.markStreamParseStarted()
-  const stream = md.stream! as ChunkTokenizer
   const modeKey = env.__markstreamFinal === true ? 'final' : 'streaming'
   let stableEnv = runtime.streamParseEnvs.get(modeKey)
   if (!stableEnv) {
@@ -197,7 +790,8 @@ export function parseTopLevelTokens(
     : undefined
   if (stableReferences !== undefined)
     stableEnv.__markstreamStableReferences = stableReferences
-  const append = !options.final && previousSource !== undefined
+  const append = !options.final && runtime.streamTokenizerSynced
+    && previousSource !== undefined
     && source.length > previousSource.length && stream.append && stream.hasCache?.()
     && runtime.sourceExtends(previousSource, source)
     ? runtime.getSafeChunk(previousSource, source) ?? source.slice(previousSource.length)
@@ -263,6 +857,7 @@ export function parseTopLevelTokens(
     env.references = stableEnv.references
 
   runtime.tokenizerSource = source
+  runtime.streamTokenizerSynced = true
   if (env.references === undefined) {
     runtime.tokenizerReferenceBoundary = undefined
   }
@@ -276,14 +871,10 @@ export function parseTopLevelTokens(
   }
   runtime.topLevelStreamParseMode = mode
 
-  if (!shouldCloneTopLevelStreamTokens(options))
-    return tokens
+  if (!options.final) {
+    updateSettledBlockPrefixCheckpoint(runtime, source, tokens, env, options)
+    updateGrowingListPrefixCheckpoint(runtime, source, tokens, env, options)
+  }
 
-  if (!timingCallbacks?.recordTokenCloneMs)
-    return cloneMarkdownTokens(tokens, true)
-
-  const startedAt = getParserNow()
-  const cloned = cloneMarkdownTokens(tokens, true)
-  timingCallbacks.recordTokenCloneMs(getParserNow() - startedAt)
-  return cloned
+  return finalizeReturnedTokens(tokens, options, timingCallbacks)
 }

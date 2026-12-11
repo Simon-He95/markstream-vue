@@ -1,6 +1,6 @@
 import type { MarkdownIt } from '../markdown-it-types'
 import type { MarkdownToken, ParsedNode, ParseOptions } from '../types'
-import type { HtmlStructureContext } from './html/structure'
+import type { DetailsBlockBoundaryRecord, HtmlStructureContext } from './html/structure'
 import type { ParseContext } from './parse-context'
 import { parseStandaloneHtmlDocument } from './html/source-scanner'
 import {
@@ -219,9 +219,51 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext):
   const tailStart = reuseTailStart && reuseTailStart > 0 && reuseTailStart < result.length
     ? reuseTailStart
     : 0
-  const hasHtml = !runtime.chunkUpdate?.start || options.isFragment
-    ? hasTopLevelHtmlBlock(result)
-    : false
+  const prePassResult = result
+  const hasPostTransformTokens = typeof post === 'function'
+  const hasPostTransformNodes = typeof options.postTransformNodes === 'function'
+  const settledCandidate = !isFinal && !options.isFragment && !hasPostTransformTokens
+    ? runtime.settledHtmlPrefix
+    : undefined
+  const customHtmlTagsKey = (options.customHtmlTags ?? []).join('\0')
+  let useSettledHtmlPrefix = false
+  if (
+    settledCandidate
+    && settledCandidate.prePassCount > 0
+    && settledCandidate.prePassCount <= prePassResult.length
+    && tailStart >= settledCandidate.prePassCount
+    && settledCandidate.includeSourceMap === (options.includeSourceMap === true)
+    && settledCandidate.customHtmlTags === customHtmlTagsKey
+    && settledCandidate.requireClosingStrong === options.requireClosingStrong
+    && settledCandidate.validateLink === options.validateLink
+    && runtime.sourceExtends(settledCandidate.source, safeMarkdown)
+  ) {
+    let refsMatch = true
+    for (let i = 0; i < settledCandidate.prePassCount; i++) {
+      if (prePassResult[i] !== settledCandidate.prePassNodesSnapshot[i]) {
+        refsMatch = false
+        break
+      }
+    }
+    if (refsMatch) {
+      const tailFirst = prePassResult[settledCandidate.prePassCount]
+      if (!tailFirst) {
+        useSettledHtmlPrefix = true
+      }
+      else {
+        const tailFirstRange = getInternalNodeSourceRange(tailFirst, runtime)
+        if (tailFirstRange && tailFirstRange.start >= settledCandidate.sourceCursorEnd)
+          useSettledHtmlPrefix = true
+      }
+    }
+  }
+
+  const hasHtml = useSettledHtmlPrefix
+    ? true
+    : (!runtime.chunkUpdate?.start || options.isFragment
+        ? hasTopLevelHtmlBlock(prePassResult)
+        : false)
+  let settledHtmlPrefixCount = 0
   if (hasHtml) {
     const htmlPassesStartedAt = timing ? getParserNow() : 0
     const htmlStructureContext: HtmlStructureContext = {
@@ -229,24 +271,52 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext):
       markdownIt: md,
       parseFragment: (fragment, fragmentOptions) => parseMarkdownWithContext(fragment, fragmentOptions),
     }
-    const canReuseHtmlPrefix = tailStart > 0 && runtime.htmlPassIdentityPreserving
-    const tailSourceStart = canReuseHtmlPrefix
-      ? getInternalNodeSourceRange(result[tailStart]!, runtime)?.start
-      : undefined
+
+    let prefix: ParsedNode[]
+    let htmlInput: ParsedNode[]
+    let htmlSourceStart: number
+    let basePreCount: number
+    let useHtmlTail = false
+    if (useSettledHtmlPrefix && settledCandidate) {
+      prefix = settledCandidate.postPassNodes
+      htmlInput = prePassResult.slice(settledCandidate.prePassCount)
+      htmlSourceStart = settledCandidate.sourceCursorEnd
+      basePreCount = settledCandidate.prePassCount
+      settledHtmlPrefixCount = settledCandidate.postPassNodes.length
+    }
+    else {
+      const canReuseHtmlPrefix = tailStart > 0 && runtime.htmlPassIdentityPreserving
+      const tailSourceStart = canReuseHtmlPrefix
+        ? getInternalNodeSourceRange(prePassResult[tailStart]!, runtime)?.start
+        : undefined
+      let hasDetailsInPre = false
+      for (let i = canReuseHtmlPrefix ? tailStart : 0; i < prePassResult.length; i++) {
+        const node = prePassResult[i]!
+        if (node.type === 'html_block' && String(node.tag ?? '').toLowerCase() === 'details') {
+          hasDetailsInPre = true
+          break
+        }
+      }
+      useHtmlTail = canReuseHtmlPrefix
+        && !hasDetailsInPre
+        && tailSourceStart != null
+      prefix = useHtmlTail ? prePassResult.slice(0, tailStart) : []
+      htmlInput = useHtmlTail ? prePassResult.slice(tailStart) : prePassResult
+      htmlSourceStart = useHtmlTail ? tailSourceStart! : 0
+      basePreCount = useHtmlTail ? tailStart : 0
+      if (useHtmlTail)
+        settledHtmlPrefixCount = tailStart
+    }
+
     let hasDetailsInput = false
-    for (let i = canReuseHtmlPrefix ? tailStart : 0; i < result.length; i++) {
-      const node = result[i]!
+    for (let i = 0; i < htmlInput.length; i++) {
+      const node = htmlInput[i]!
       if (node.type === 'html_block' && String(node.tag ?? '').toLowerCase() === 'details') {
         hasDetailsInput = true
         break
       }
     }
-    const useHtmlTail = canReuseHtmlPrefix
-      && !hasDetailsInput
-      && tailSourceStart != null
-    const prefix = useHtmlTail ? result.slice(0, tailStart) : []
-    const htmlInput = useHtmlTail ? result.slice(tailStart) : result
-    const htmlSourceStart = useHtmlTail ? tailSourceStart : 0
+
     let htmlResult = mergeSplitTopLevelHtmlBlocks(
       htmlInput,
       isFinal,
@@ -260,22 +330,153 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext):
     // The merge mutates openers and can consume nodes still present in the pre-merge cache.
     if (!mergeIdentityPreserving && !options.isFragment)
       runtime.structuredStream = undefined
+
+    const detailsBoundaries: DetailsBlockBoundaryRecord[] | undefined
+      = !isFinal && !options.isFragment && !hasPostTransformTokens && mergeIdentityPreserving && hasDetailsInput
+        ? []
+        : undefined
     if (hasDetailsInput)
-      htmlResult = combineStructuredDetailsHtmlBlocks(htmlResult, safeMarkdown, htmlStructureContext, internalOptions, isFinal, htmlSourceStart)[0]
+      htmlResult = combineStructuredDetailsHtmlBlocks(htmlResult, safeMarkdown, htmlStructureContext, internalOptions, isFinal, htmlSourceStart, detailsBoundaries)[0]
     htmlResult = structureGenericHtmlBlockChildren(htmlResult, htmlStructureContext, internalOptions, isFinal)
-    result = useHtmlTail ? prefix.concat(htmlResult) : htmlResult
-    runtime.htmlPassIdentityPreserving = !hasDetailsInput && mergeIdentityPreserving
+    result = (useSettledHtmlPrefix || useHtmlTail) ? prefix.concat(htmlResult) : htmlResult
+    runtime.htmlPassIdentityPreserving = !useSettledHtmlPrefix && !hasDetailsInput && mergeIdentityPreserving
+
+    // Build or advance settledHtmlPrefix for closed HTML / <details> blocks.
+    if (!isFinal && !options.isFragment && !hasPostTransformTokens) {
+      const maxDeltaPre = runtime.structuredStream
+        ? Math.min(htmlInput.length - 1, Math.max(0, runtime.structuredStream.stableGroupCount - basePreCount))
+        : htmlInput.length - 1
+      if (mergeIdentityPreserving && maxDeltaPre > 0) {
+        let deltaPre = 0
+        let deltaPost = 0
+        let nextCursor = htmlSourceStart
+
+        if (detailsBoundaries) {
+          for (let b = 0; b < detailsBoundaries.length; b++) {
+            const rec = detailsBoundaries[b]!
+            if (!rec.closed)
+              break
+            if (rec.preEnd > maxDeltaPre)
+              break
+            const postNode = htmlResult[rec.postEnd - 1]
+            if ((postNode as { loading?: boolean } | undefined)?.loading === true)
+              break
+            if (postNode?.type === 'html_block' && String(postNode.tag ?? '').toLowerCase() === 'details') {
+              const trailingNewlineSafe = rec.rawEnd < safeMarkdown.length
+                && (rec.endsWithNewline
+                  || (safeMarkdown.charCodeAt(rec.rawEnd) !== 10 && safeMarkdown.charCodeAt(rec.rawEnd) !== 13))
+              if (!trailingNewlineSafe)
+                break
+            }
+            const nextPreNode = htmlInput[rec.preEnd]
+            const nextRange = nextPreNode ? getInternalNodeSourceRange(nextPreNode, runtime) : undefined
+            if (nextRange && rec.cursor >= 0 && nextRange.start >= rec.cursor && rec.cursor < safeMarkdown.length) {
+              deltaPre = rec.preEnd
+              deltaPost = rec.postEnd
+              nextCursor = rec.cursor
+            }
+          }
+        }
+        else if (!hasDetailsInput && htmlResult.length === htmlInput.length) {
+          let runningCursor = htmlSourceStart
+          for (let k = 0; k < maxDeltaPre; k++) {
+            const postNode = htmlResult[k]!
+            if ((postNode as { loading?: boolean }).loading === true)
+              break
+            const range = getInternalNodeSourceRange(postNode, runtime)
+            if (!range)
+              break
+            runningCursor = Math.max(runningCursor, range.end)
+            const nextPreNode = htmlInput[k + 1]
+            const nextRange = nextPreNode ? getInternalNodeSourceRange(nextPreNode, runtime) : undefined
+            if (nextRange && nextRange.start >= runningCursor && runningCursor < safeMarkdown.length) {
+              deltaPre = k + 1
+              deltaPost = k + 1
+              nextCursor = runningCursor
+            }
+          }
+        }
+
+        if (useSettledHtmlPrefix && settledCandidate) {
+          if (deltaPre > 0) {
+            for (let k = 0; k < deltaPre; k++)
+              settledCandidate.prePassNodesSnapshot.push(htmlInput[k]!)
+            for (let k = 0; k < deltaPost; k++)
+              settledCandidate.postPassNodes.push(htmlResult[k]!)
+            settledCandidate.prePassCount += deltaPre
+            settledCandidate.sourceCursorEnd = nextCursor
+          }
+          settledCandidate.source = safeMarkdown
+        }
+        else if (deltaPre > 0) {
+          const basePreNodes = basePreCount > 0 ? prePassResult.slice(0, basePreCount) : []
+          const basePostNodes = useHtmlTail ? prefix.slice() : []
+          for (let k = 0; k < deltaPre; k++)
+            basePreNodes.push(htmlInput[k]!)
+          for (let k = 0; k < deltaPost; k++)
+            basePostNodes.push(htmlResult[k]!)
+          runtime.settledHtmlPrefix = {
+            prePassCount: basePreCount + deltaPre,
+            prePassNodesSnapshot: basePreNodes,
+            postPassNodes: basePostNodes,
+            sourceCursorEnd: nextCursor,
+            source: safeMarkdown,
+            includeSourceMap: options.includeSourceMap === true,
+            customHtmlTags: customHtmlTagsKey,
+            requireClosingStrong: options.requireClosingStrong,
+            validateLink: options.validateLink,
+          }
+        }
+        else if (!useSettledHtmlPrefix) {
+          runtime.settledHtmlPrefix = undefined
+        }
+      }
+      else if (useSettledHtmlPrefix && settledCandidate && mergeIdentityPreserving) {
+        settledCandidate.source = safeMarkdown
+      }
+      else if (!mergeIdentityPreserving) {
+        runtime.settledHtmlPrefix = undefined
+      }
+    }
+
     if (timing)
       addTiming(timing, 'htmlBlockPassesMs', getParserNow() - htmlPassesStartedAt)
   }
   else {
     runtime.htmlPassIdentityPreserving = true
+    if (!options.isFragment)
+      runtime.settledHtmlPrefix = undefined
   }
 
   if (isFinal)
     finalizeHtmlBlockLoading(result)
 
   result = applyPostTransformNodes(result, options) as ParsedNode[]
+
+  if (!options.isFragment) {
+    const mdState = md as unknown as Record<string, unknown>
+    if (isFinal || hasPostTransformTokens || hasPostTransformNodes) {
+      mdState.__markstreamLastReusePrefixCount = 0
+      runtime.lastReturnedTopLevelNodes = undefined
+    }
+    else {
+      const structuredReusePrefix = tailStart > 0
+        ? tailStart
+        : (runtime.chunkUpdate?.start ?? 0)
+      const candidatePrefix = hasHtml
+        ? Math.min(structuredReusePrefix, settledHtmlPrefixCount)
+        : structuredReusePrefix
+      const prevReturned = runtime.lastReturnedTopLevelNodes
+      let verifiedPrefix = 0
+      if (prevReturned && candidatePrefix > 0) {
+        const limit = Math.min(candidatePrefix, result.length, prevReturned.length)
+        while (verifiedPrefix < limit && result[verifiedPrefix] === prevReturned[verifiedPrefix])
+          verifiedPrefix++
+      }
+      mdState.__markstreamLastReusePrefixCount = verifiedPrefix
+      runtime.lastReturnedTopLevelNodes = result
+    }
+  }
 
   if (options.debug) {
     console.log('Parsed Markdown Tree Structure:', result)
@@ -297,6 +498,7 @@ export function parseMarkdownToStructure(
     validateLink,
   })
   const mdState = md as unknown as Record<string, unknown>
+  mdState.__markstreamLastReusePrefixCount = 0
   runtime.beginRootParse(sourceMarkdown, {
     customHtmlTags: (options.customHtmlTags ?? []).join('\0'),
     hasCustomParserExtensions: mdState.__markstreamHasCustomParserExtensions === true,

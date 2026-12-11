@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed, inject, onScopeDispose, ref, useAttrs, watch } from 'vue'
+import { computed, getCurrentScope, inject, onScopeDispose, ref, useAttrs, watch } from 'vue'
 import { useStreamingTextFade } from '../../composables/useStreamingTextFade'
+import {
+  getCachedSelection,
+  hasActiveSelection,
+  hasSelectionRange,
+  invalidateSelectionState,
+} from '../../utils/selectionState'
 
 const props = defineProps<{
   node: {
@@ -63,13 +69,17 @@ const SETTLED_APPENDS_COALESCE_THRESHOLD = 4
 // When mounted in streaming mode, bind directly to the fade controller's refs
 // with zero wrapper computeds; when mounted already settled (`final: true`) or
 // with `fade: false`, skip creating the controller altogether until needed.
+const effectScope = getCurrentScope()
 let fadeController: ReturnType<typeof useStreamingTextFade> | null = streamingMode.value
   ? useStreamingTextFade(props.node.content)
   : null
 
 function ensureStreamingController() {
-  if (!fadeController)
-    fadeController = useStreamingTextFade(props.node.content)
+  if (!fadeController) {
+    fadeController = effectScope
+      ? (effectScope.run(() => useStreamingTextFade(props.node.content)) ?? useStreamingTextFade(props.node.content))
+      : useStreamingTextFade(props.node.content)
+  }
   if (!syncWatchStop)
     syncWatchStop = watch([fadeController.settledContent, settledTextEl, settledAppendsEl], syncSettledText, { immediate: true })
   return fadeController
@@ -99,7 +109,9 @@ function settleFinished() {
 }
 
 function selectionTouches(element: Element) {
-  const selection = document.getSelection?.()
+  if (!hasSelectionRange())
+    return false
+  const selection = getCachedSelection()
   if (!selection || selection.rangeCount === 0)
     return false
   const { anchorNode, focusNode } = selection
@@ -170,9 +182,9 @@ function syncSettledText() {
 // Sync settled text watcher is registered lazily in ensureStreamingController().
 
 function selectionIntersectsDelta() {
-  if (!streamedDeltaEls.value.length)
+  if (!streamedDeltaEls.value.length || !hasActiveSelection())
     return false
-  const selection = document.getSelection?.()
+  const selection = getCachedSelection()
   if (!selection || selection.isCollapsed)
     return false
   for (let index = 0; index < selection.rangeCount; index++) {
@@ -253,6 +265,7 @@ watch(
 const frozenTemplateContent = ref(settledContent.value)
 
 function handleSelectionChange() {
+  invalidateSelectionState()
   if (selectionIntersectsDelta())
     return
   stopWatchingSelectionRelease()

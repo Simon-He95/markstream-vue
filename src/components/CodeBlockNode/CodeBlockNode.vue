@@ -18,6 +18,7 @@ import CodeBlockShell from './CodeBlockShell.vue'
 import HtmlPreviewFrame from './HtmlPreviewFrame.vue'
 import {
   getStreamDiffsRuntime,
+  isCodeBlockRuntimeReady,
 } from './streamDiffs'
 import {
   getStreamDiffsWorkerPool,
@@ -62,6 +63,7 @@ const effectiveShowLineNumbers = computed(() => {
 
 const attrs = useAttrs()
 const lifecycle = inject(MARKSTREAM_NODE_LIFECYCLE_KEY, null)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
 const hostScrollManaged = inject<{ value: boolean } | null>('markstreamHostScrollManaged', null)
 const appLanguageIconResolver = inject(MARKSTREAM_LANGUAGE_ICON_RESOLVER_KEY, undefined)
 const lifecycleIndexKey = computed(() => {
@@ -208,8 +210,53 @@ function clearLifecyclePending() {
   lifecycle.markSettled(indexKey)
 }
 
+let coldRuntimeSplitRafId: number | null = null
+let coldRuntimeSplitTimeoutId: ReturnType<typeof globalThis.setTimeout> | null = null
+let cancelColdRuntimeSplit: (() => void) | null = null
+
+function isTestRuntime() {
+  try {
+    return (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV === 'test'
+  }
+  catch {
+    return false
+  }
+}
+
+function shouldSplitColdRuntimeFrame() {
+  return typeof window !== 'undefined'
+    && !isTestRuntime()
+    && inheritedTextFinal?.value !== true
+}
+
+function waitForColdRuntimeFrameSplit() {
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled)
+        return
+      settled = true
+      if (coldRuntimeSplitTimeoutId != null) {
+        globalThis.clearTimeout(coldRuntimeSplitTimeoutId)
+        coldRuntimeSplitTimeoutId = null
+      }
+      if (coldRuntimeSplitRafId != null) {
+        safeCancelRaf(coldRuntimeSplitRafId)
+        coldRuntimeSplitRafId = null
+      }
+      if (cancelColdRuntimeSplit === finish)
+        cancelColdRuntimeSplit = null
+      resolve()
+    }
+    cancelColdRuntimeSplit = finish
+    coldRuntimeSplitTimeoutId = globalThis.setTimeout(finish, 50)
+    coldRuntimeSplitRafId = safeRaf(finish)
+  })
+}
+
 onBeforeUnmount(() => {
   isUnmounted = true
+  cancelColdRuntimeSplit?.()
   clearLifecyclePending()
   viewportHandle.value?.destroy()
   viewportHandle.value = null
@@ -508,6 +555,7 @@ async function ensureCodeBlockRuntime() {
 
   const pending = (async () => {
     try {
+      const wasColdRuntime = !isCodeBlockRuntimeReady()
       const mod = await getStreamDiffsRuntime()
       if (isUnmounted)
         return
@@ -517,6 +565,14 @@ async function ensureCodeBlockRuntime() {
         }
         usePreCodeRender.value = true
         return
+      }
+      // During live streaming, yield one animation frame between cold first-time
+      // `stream-diffs` module evaluation and `createEditor()` while `PreCodeBlock`
+      // remains visibly mounted so both do not stack into a single frame drop.
+      if (wasColdRuntime && shouldSplitColdRuntimeFrame()) {
+        await waitForColdRuntimeFrameSplit()
+        if (isUnmounted)
+          return
       }
       initializeStreamDiffsHelpers(mod)
     }

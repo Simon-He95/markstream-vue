@@ -17,7 +17,7 @@ interface ListItem {
   raw: string
 }
 
-const { node, customId, indexKey, typewriter, fade, showTooltips, isDark } = defineProps<{
+const props = defineProps<{
   node: {
     type: 'list'
     ordered: boolean
@@ -33,35 +33,82 @@ const { node, customId, indexKey, typewriter, fade, showTooltips, isDark } = def
   isDark?: boolean
 }>()
 
-defineEmits(['copy'])
+const emit = defineEmits(['copy'])
 
-const customComponents = useCustomNodeComponents(() => customId)
+function handleCopy(text: string) {
+  emit('copy', text)
+}
+
+const customComponents = useCustomNodeComponents(() => props.customId)
 const listItemComponent = computed(() => {
   return (customComponents.value as any).list_item || ListItemNode
 })
 </script>
 
 <template>
-  <component
-    :is="node.ordered ? 'ol' : 'ul'"
-    class="list-node"
-    :class="{ 'list-decimal': node.ordered, 'list-disc': !node.ordered }"
+  <ol
+    v-if="props.node.ordered"
+    class="list-node list-decimal"
   >
     <component
       :is="listItemComponent"
-      v-for="(item, index) in node.items"
-      :key="`${indexKey || 'list'}-${index}`"
-      :show-tooltips="showTooltips"
+      v-for="(item, index) in props.node.items"
+      :key="`${$props.indexKey || 'list'}-${index}`"
+      v-memo="[
+        item,
+        item.raw,
+        item.children,
+        listItemComponent,
+        props.indexKey,
+        props.customId,
+        props.typewriter,
+        props.fade,
+        props.showTooltips,
+        props.isDark,
+        (props.node.start ?? 1) + index,
+      ]"
+      :show-tooltips="props.showTooltips"
       :node="item"
-      :custom-id="customId"
-      :index-key="`${indexKey || 'list'}-${index}`"
-      :typewriter="typewriter"
-      :fade="fade"
-      :is-dark="isDark"
-      :value="node.ordered ? (node.start ?? 1) + index : undefined"
-      @copy="$emit('copy', $event)"
+      :custom-id="props.customId"
+      :index-key="`${props.indexKey || 'list'}-${index}`"
+      :typewriter="props.typewriter"
+      :fade="props.fade"
+      :is-dark="props.isDark"
+      :value="(props.node.start ?? 1) + index"
+      @copy="handleCopy"
     />
-  </component>
+  </ol>
+  <ul
+    v-else
+    class="list-node list-disc"
+  >
+    <component
+      :is="listItemComponent"
+      v-for="(item, index) in props.node.items"
+      :key="`${$props.indexKey || 'list'}-${index}`"
+      v-memo="[
+        item,
+        item.raw,
+        item.children,
+        listItemComponent,
+        props.indexKey,
+        props.customId,
+        props.typewriter,
+        props.fade,
+        props.showTooltips,
+        props.isDark,
+      ]"
+      :show-tooltips="props.showTooltips"
+      :node="item"
+      :custom-id="props.customId"
+      :index-key="`${props.indexKey || 'list'}-${index}`"
+      :typewriter="props.typewriter"
+      :fade="props.fade"
+      :is-dark="props.isDark"
+      :value="undefined"
+      @copy="handleCopy"
+    />
+  </ul>
 </template>
 
 <style scoped>

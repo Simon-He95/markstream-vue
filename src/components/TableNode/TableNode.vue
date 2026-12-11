@@ -42,11 +42,21 @@ const props = defineProps<{
   showTooltips?: boolean
 }>()
 
-defineEmits(['copy'])
+const emit = defineEmits(['copy'])
+
+function handleCopy(text: string) {
+  emit('copy', text)
+}
 
 interface SimpleCellInfo {
   simpleChildren: readonly SimpleInlineNode[] | null
   plainText: string | null
+}
+
+interface ResolvedTableCell {
+  cell: TableCellNode
+  alignClass: 'text-right' | 'text-center' | 'text-left'
+  info: SimpleCellInfo
 }
 
 const isLoading = computed(() => props.node.loading ?? false)
@@ -127,6 +137,51 @@ function getSimpleCellInfo(cell: TableCellNode): SimpleCellInfo {
   })
   return info
 }
+
+const resolvedRowCellsCache = new WeakMap<TableRowNode, {
+  cells: TableRowNode['cells']
+  textFastPath: boolean
+  paragraphFastPath: boolean
+  entries: ResolvedTableCell[]
+}>()
+
+function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
+  const textFastPath = canRenderPlainTextCell()
+  const paragraphFastPath = !hasParagraphOverride.value
+  const cached = resolvedRowCellsCache.get(row)
+  if (
+    cached
+    && cached.cells === row.cells
+    && cached.textFastPath === textFastPath
+    && cached.paragraphFastPath === paragraphFastPath
+  ) {
+    return cached.entries
+  }
+
+  const cells = row.cells
+  const entries: ResolvedTableCell[] = []
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i]!
+    entries.push({
+      cell,
+      alignClass: cell.align === 'right'
+        ? 'text-right'
+        : cell.align === 'center'
+          ? 'text-center'
+          : 'text-left',
+      info: getSimpleCellInfo(cell),
+    })
+  }
+  resolvedRowCellsCache.set(row, {
+    cells,
+    textFastPath,
+    paragraphFastPath,
+    entries,
+  })
+  return entries
+}
+
+const headerCellEntries = computed(() => getRowCellEntries(props.node.header))
 
 function measureHeaderWidths() {
   const cells = tableRef.value?.querySelectorAll('thead th')
@@ -216,40 +271,34 @@ onBeforeUnmount(stopColumnResize)
       <thead>
         <tr>
           <th
-            v-for="(cell, index) in node.header.cells"
+            v-for="(entry, index) in headerCellEntries"
             :key="index"
             dir="auto"
-            :class="[
-              cell.align === 'right'
-                ? 'text-right'
-                : cell.align === 'center'
-                  ? 'text-center'
-                  : 'text-left',
-            ]"
+            :class="entry.alignClass"
           >
             <span
-              v-if="getSimpleCellInfo(cell).plainText !== null"
+              v-if="entry.info.plainText !== null"
               class="text-node"
               :custom-id="props.customId"
-            >{{ getSimpleCellInfo(cell).plainText }}</span>
+            >{{ entry.info.plainText }}</span>
             <SimpleInlineRenderer
-              v-else-if="getSimpleCellInfo(cell).simpleChildren"
-              :nodes="getSimpleCellInfo(cell).simpleChildren as any"
+              v-else-if="entry.info.simpleChildren"
+              :nodes="entry.info.simpleChildren as any"
               :custom-id="props.customId"
               :index-key="`table-th-${props.indexKey}-${index}`"
             />
             <NodeRenderer
               v-else
-              :nodes="cell.children"
+              :nodes="entry.cell.children"
               :index-key="`table-th-${props.indexKey}`"
               :custom-id="props.customId"
               :typewriter="props.typewriter"
               :fade="props.fade"
               :show-tooltips="props.showTooltips"
-              @copy="$emit('copy', $event)"
+              @copy="handleCopy"
             />
             <button
-              v-if="index < node.header.cells.length - 1"
+              v-if="index < headerCellEntries.length - 1"
               type="button"
               class="table-node__resize-handle"
               :aria-label="`Resize columns ${index + 1} and ${index + 2}`"
@@ -262,39 +311,45 @@ onBeforeUnmount(stopColumnResize)
         <tr
           v-for="(row, rowIndex) in bodyRows"
           :key="rowIndex"
+          v-memo="[
+            row,
+            row.cells,
+            row.raw,
+            props.indexKey,
+            props.customId,
+            props.typewriter,
+            props.fade,
+            props.showTooltips,
+            hasTextOverride,
+            hasParagraphOverride,
+          ]"
         >
           <td
-            v-for="(cell, cellIndex) in row.cells"
+            v-for="(entry, cellIndex) in getRowCellEntries(row)"
             :key="cellIndex"
-            :class="[
-              cell.align === 'right'
-                ? 'text-right'
-                : cell.align === 'center'
-                  ? 'text-center'
-                  : 'text-left',
-            ]"
+            :class="entry.alignClass"
             dir="auto"
           >
             <span
-              v-if="getSimpleCellInfo(cell).plainText !== null"
+              v-if="entry.info.plainText !== null"
               class="text-node"
               :custom-id="props.customId"
-            >{{ getSimpleCellInfo(cell).plainText }}</span>
+            >{{ entry.info.plainText }}</span>
             <SimpleInlineRenderer
-              v-else-if="getSimpleCellInfo(cell).simpleChildren"
-              :nodes="getSimpleCellInfo(cell).simpleChildren as any"
+              v-else-if="entry.info.simpleChildren"
+              :nodes="entry.info.simpleChildren as any"
               :custom-id="props.customId"
               :index-key="`table-td-${props.indexKey}-${rowIndex}-${cellIndex}`"
             />
             <NodeRenderer
               v-else
-              :nodes="cell.children"
+              :nodes="entry.cell.children"
               :index-key="`table-td-${props.indexKey}`"
               :custom-id="props.customId"
               :typewriter="props.typewriter"
               :fade="props.fade"
               :show-tooltips="props.showTooltips"
-              @copy="$emit('copy', $event)"
+              @copy="handleCopy"
             />
           </td>
         </tr>

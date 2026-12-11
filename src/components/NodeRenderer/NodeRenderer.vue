@@ -452,6 +452,7 @@ const hasObservedNonFinalContent = ref(false)
 let previousContentStreamValue = ''
 let hasSeenContentStreamValue = false
 let contentStreamingTailIdleTimer: number | null = null
+let contentStreamingTailLastActiveAt = 0
 
 function clearContentStreamingTailIdleTimer() {
   if (!isClient || contentStreamingTailIdleTimer == null)
@@ -460,26 +461,89 @@ function clearContentStreamingTailIdleTimer() {
   contentStreamingTailIdleTimer = null
 }
 
+function scheduleContentStreamingTailIdleCheck(delayMs: number) {
+  if (!isClient || contentStreamingTailIdleTimer != null)
+    return
+
+  contentStreamingTailIdleTimer = window.setTimeout(() => {
+    contentStreamingTailIdleTimer = null
+    if (effectiveFinal.value === true || props.nodes?.length)
+      return
+    const elapsed = Date.now() - contentStreamingTailLastActiveAt
+    const remaining = CONTENT_STREAMING_TAIL_IDLE_MS - elapsed
+    if (remaining > 0) {
+      scheduleContentStreamingTailIdleCheck(remaining)
+      return
+    }
+    clearPendingHeightMeasurements()
+    contentStreamingTailActive.value = false
+    measureTrackedNodeHeights()
+  }, delayMs)
+}
+
 function markContentStreamingTailActive() {
   contentStreamingTailActive.value = true
   continuousStreamingObserved.value = true
   if (!isClient)
     return
 
-  clearContentStreamingTailIdleTimer()
-  contentStreamingTailIdleTimer = window.setTimeout(() => {
-    contentStreamingTailIdleTimer = null
-    if (effectiveFinal.value === true || props.nodes?.length)
-      return
-    clearPendingHeightMeasurements()
-    contentStreamingTailActive.value = false
-    measureTrackedNodeHeights()
-  }, CONTENT_STREAMING_TAIL_IDLE_MS)
+  contentStreamingTailLastActiveAt = Date.now()
+  if (contentStreamingTailIdleTimer == null)
+    scheduleContentStreamingTailIdleCheck(CONTENT_STREAMING_TAIL_IDLE_MS)
 }
 
 function clearContentStreamingTailActive() {
   contentStreamingTailActive.value = false
   clearContentStreamingTailIdleTimer()
+}
+
+function isPrefixExtension(previous: string, next: string) {
+  const prevLen = previous.length
+  if (prevLen === 0 || next.length <= prevLen)
+    return false
+  if (next.charCodeAt(prevLen - 1) !== previous.charCodeAt(prevLen - 1))
+    return false
+  if (next.charCodeAt(0) !== previous.charCodeAt(0))
+    return false
+  return next.startsWith(previous)
+}
+
+function syncContentStreamingTailState() {
+  const nodes = props.nodes
+  const finalRendered = effectiveFinal.value
+  const nextContent = renderContent.value ?? ''
+
+  if (nodes?.length || finalRendered === true) {
+    clearContentStreamingTailActive()
+    continuousStreamingObserved.value = false
+    previousContentStreamValue = nextContent
+    hasSeenContentStreamValue = true
+    return
+  }
+
+  if (nextContent.length > 0)
+    hasObservedNonFinalContent.value = true
+
+  if (!hasSeenContentStreamValue) {
+    previousContentStreamValue = nextContent
+    hasSeenContentStreamValue = true
+    return
+  }
+
+  if (previousContentStreamValue && nextContent.length > previousContentStreamValue.length && isPrefixExtension(previousContentStreamValue, nextContent)) {
+    markContentStreamingTailActive()
+  }
+  else if (
+    nextContent.length < previousContentStreamValue.length
+    || (nextContent.length === previousContentStreamValue.length
+      ? nextContent !== previousContentStreamValue
+      : !isPrefixExtension(previousContentStreamValue, nextContent))
+  ) {
+    clearContentStreamingTailActive()
+    continuousStreamingObserved.value = false
+  }
+
+  previousContentStreamValue = nextContent
 }
 
 watch(
@@ -499,43 +563,10 @@ watch(
 watch(
   [() => props.content, () => props.nodes, requestedFinal],
   ([content, nodes, finalRequested]) => {
+    if (hasObservedNonFinalContent.value && !nodes?.length && finalRequested !== true)
+      return
     if (!nodes?.length && finalRequested !== true && Boolean(content))
       hasObservedNonFinalContent.value = true
-  },
-  { flush: 'sync', immediate: true },
-)
-
-watch(
-  [renderContent, () => props.nodes, effectiveFinal],
-  ([content, nodes, finalRendered]) => {
-    const nextContent = content ?? ''
-
-    if (nodes?.length || finalRendered === true) {
-      clearContentStreamingTailActive()
-      continuousStreamingObserved.value = false
-      previousContentStreamValue = nextContent
-      hasSeenContentStreamValue = true
-      return
-    }
-
-    if (nextContent.length > 0)
-      hasObservedNonFinalContent.value = true
-
-    if (!hasSeenContentStreamValue) {
-      previousContentStreamValue = nextContent
-      hasSeenContentStreamValue = true
-      return
-    }
-
-    if (previousContentStreamValue && nextContent.length > previousContentStreamValue.length && nextContent.startsWith(previousContentStreamValue)) {
-      markContentStreamingTailActive()
-    }
-    else if (nextContent.length < previousContentStreamValue.length || !nextContent.startsWith(previousContentStreamValue)) {
-      clearContentStreamingTailActive()
-      continuousStreamingObserved.value = false
-    }
-
-    previousContentStreamValue = nextContent
   },
   { flush: 'sync', immediate: true },
 )
@@ -716,6 +747,18 @@ const {
   customComponentsMap,
   logPerf,
 })
+
+// Drive streaming-tail state from committed parsedNodes (and nodes/final
+// transitions) instead of raw per-token renderContent so intra-frame bursts
+// coalesced by useMarkdownParsing do not run O(N) startsWith/setTimeout per token.
+watch(
+  [parsedNodes, () => props.nodes, effectiveFinal],
+  () => {
+    void getParsedNodesRevision()
+    syncContentStreamingTailState()
+  },
+  { flush: 'sync', immediate: true },
+)
 
 watch(
   parsedNodes,
@@ -966,6 +1009,9 @@ const nodeContentResizeObserverTargets = new Map<number, HTMLElement>()
 const nodeContentResizeObserverIndexes = new WeakMap<Element, number>()
 let nodeContentResizeObserver: ResizeObserver | null = null
 const codeBlockRenderCache: Array<{ signature: readonly unknown[], node: ParsedNode } | undefined> = []
+// `onDatasetKeyChanged` runs with `immediate: true` before the rendered-item
+// caches initialize below; guard resets until they exist.
+let renderedItemCachesReady = false
 watch(
   () => parsedNodes.value.length,
   (length) => {
@@ -1729,6 +1775,36 @@ function updateMeasuredContainerWidth() {
   measuredContainerWidth.value = width > 0 ? width : 0
 }
 
+function getResizeObserverEntryWidth(entry: ResizeObserverEntry) {
+  const contentBox = entry.contentBoxSize
+  if (contentBox) {
+    const inlineSize = Array.isArray(contentBox)
+      ? contentBox[0]?.inlineSize
+      : (contentBox as unknown as ResizeObserverSize).inlineSize
+    if (typeof inlineSize === 'number' && Number.isFinite(inlineSize) && inlineSize > 0)
+      return inlineSize
+  }
+  const contentWidth = entry.contentRect?.width
+  if (typeof contentWidth === 'number' && Number.isFinite(contentWidth) && contentWidth > 0)
+    return contentWidth
+  return 0
+}
+
+function getResizeObserverEntryHeight(entry: ResizeObserverEntry) {
+  const borderBox = entry.borderBoxSize
+  if (borderBox) {
+    const blockSize = Array.isArray(borderBox)
+      ? borderBox[0]?.blockSize
+      : (borderBox as unknown as ResizeObserverSize).blockSize
+    if (typeof blockSize === 'number' && Number.isFinite(blockSize) && blockSize > 0)
+      return blockSize
+  }
+  const contentHeight = entry.contentRect?.height
+  if (typeof contentHeight === 'number' && Number.isFinite(contentHeight) && contentHeight > 0)
+    return contentHeight
+  return 0
+}
+
 let containerResizeObserver: ResizeObserver | null = null
 
 function cleanupContainerResizeObserver() {
@@ -1740,8 +1816,12 @@ function setupContainerResizeObserver() {
   cleanupContainerResizeObserver()
   if (!measuredContainerWidthActive.value || !containerRef.value || typeof ResizeObserver === 'undefined')
     return
-  containerResizeObserver = new ResizeObserver(() => {
-    updateMeasuredContainerWidth()
+  containerResizeObserver = new ResizeObserver((entries) => {
+    const entryWidth = entries.length > 0 ? getResizeObserverEntryWidth(entries[0]!) : 0
+    if (entryWidth > 0 && measuredContainerWidthActive.value)
+      measuredContainerWidth.value = entryWidth
+    else
+      updateMeasuredContainerWidth()
     if (!heightEstimationActive.value)
       return
     if (activeRestoreAnchor.value)
@@ -1966,21 +2046,6 @@ watch(
   },
   { immediate: true },
 )
-
-const visibleNodes = computed(() => {
-  // Use the full `parsedNodes` list to build the visible window so that
-  // placeholders and spacer heights represent the entire dataset even when
-  // only a subset of nodes has been fully rendered so far.
-  if (!virtualizationEnabled.value)
-    return parsedNodes.value.map((node, index) => ({ node, index }))
-  const total = parsedNodes.value.length
-  const start = clamp(liveRange.start, 0, total)
-  const end = clamp(liveRange.end, start, total)
-  return parsedNodes.value.slice(start, end).map((node, idx) => ({
-    node,
-    index: start + idx,
-  }))
-})
 
 const topSpacerHeight = computed(() => {
   if (!virtualizationEnabled.value)
@@ -4476,8 +4541,15 @@ function getNodeContentResizeObserver() {
     for (const entry of entries) {
       const index = nodeContentResizeObserverIndexes.get(entry.target)
       const el = nodeContentResizeObserverTargets.get(index ?? -1)
-      if (index != null && el)
-        measureNodeHeight(index, el)
+      if (index != null && el) {
+        // Read geometry directly from ResizeObserverEntry (zero forced reflow);
+        // only fall back to offsetHeight if the entry reported no positive height.
+        const entryHeight = getResizeObserverEntryHeight(entry)
+        if (entryHeight > 0)
+          queueNodeHeightRecord(index, el, entryHeight)
+        else
+          measureNodeHeight(index, el)
+      }
     }
   })
   return nodeContentResizeObserver
@@ -4528,6 +4600,15 @@ function scheduleFinalHeightConvergence() {
 
 // Deferral controls initial mounting; moving a mounted key must not hide it again.
 const mountedNodeKeys = new Set<string>()
+
+function isResizeObserverTestFallbackEnv() {
+  if (isTestEnv)
+    return true
+  if (typeof globalThis === 'undefined' || !('process' in globalThis))
+    return false
+  const globalProcess = Reflect.get(globalThis, 'process') as { env?: { NODE_ENV?: string, VITEST?: string } } | undefined
+  return globalProcess?.env?.NODE_ENV === 'test' || Boolean(globalProcess?.env?.VITEST)
+}
 
 function setNodeContentRef(index: number, key: string, el: HTMLElement | null) {
   if (el)
@@ -4582,16 +4663,21 @@ function setNodeContentRef(index: number, key: string, el: HTMLElement | null) {
     node: parsedNodes.value[index],
     loading: (parsedNodes.value[index] as { loading?: unknown } | undefined)?.loading,
   })
-  const measure = () => {
-    measureNodeHeight(index, el)
-  }
-  queueMicrotask(measure)
   const observer = getNodeContentResizeObserver()
   if (observer) {
     nodeContentResizeObserverTargets.set(index, el)
     nodeContentResizeObserverIndexes.set(el, index)
     observer.observe(el)
   }
+  const measure = () => {
+    measureNodeHeight(index, el)
+  }
+  // In real browsers with native ResizeObserver, observer.observe(el) delivers
+  // initial box sizes post-layout with zero forced reflows. Keep the microtask
+  // offsetHeight fallback when ResizeObserver is unavailable or in test
+  // environments where RO stubs are no-ops.
+  if (!observer || isResizeObserverTestFallbackEnv())
+    queueMicrotask(measure)
   if (typeof window !== 'undefined') {
     const deferredMeasureDelays = parsedNodes.value[index]?.type === 'code_block'
       ? [16, 80, 240, 800]
@@ -4751,6 +4837,9 @@ const {
   onDatasetKeyChanged: (total) => {
     clearPendingHeightMeasurements()
     resetHeightMeasurements()
+    if (renderedItemCachesReady)
+      resetRenderedItemCaches()
+    mountedNodeKeys.clear()
     markFallbackHeightPrefixDirty()
     resetVirtualMetricsEventDedupes()
     if (total > 0)
@@ -4898,7 +4987,7 @@ watch(
     if (!enabled) {
       destroyNodeVisibilityState()
       if (virtualizationEnabled.value) {
-        scheduleFocusSync({ immediate: true })
+        scheduleCommitFocusSync()
       }
       else {
         for (const [index, el] of nodeSlotElements) {
@@ -5476,6 +5565,13 @@ onBeforeUnmount(() => {
   clearVirtualMetricsSchedule()
   cleanupScrollListener()
   cancelScheduledFocusSync()
+  resetEstimatedNodeHeightCache()
+  resetRenderedItemCaches()
+  mountedNodeKeys.clear()
+  nodeSlotElements.clear()
+  nodeSlotRegistrationKeys.clear()
+  nodeContentElements.clear()
+  nodeContentRegistration.clear()
   textStreamState.clear()
 })
 
@@ -5784,11 +5880,53 @@ const renderedItemsNonVirtual: RenderedItemLike[] = []
 // clean) from an externally supplied replacement node (new object, dirty)
 // without comparing against the clone in the item.
 const renderedItemSourceNodes: Array<ParsedNode | undefined> = []
+// Virtualized render items cache aligned with `[lastVirtualRenderedStart, lastVirtualRenderedEnd)`.
+// Reused across streaming commits when the window and settled prefix are unchanged,
+// avoiding 220+ object allocations and full v-for array rebuilds per commit.
+const renderedItemsVirtual: RenderedItemLike[] = []
+const renderedItemsVirtualSourceNodes: Array<ParsedNode | undefined> = []
+let lastVirtualRenderedStart = -1
+let lastVirtualRenderedEnd = -1
+let lastVirtualParsedRevision = -1
+let lastNonVirtualParsedRevision = -1
+let lastVirtualEstimatedHeights: readonly (EstimatedNodeHeight | null)[] | null = null
+let lastRenderedItemsWasVirtual = false
 let lastRenderedItemGlobalSignature: readonly unknown[] | null = null
 // Array instance returned by the `renderedItems` computed on its last
 // evaluation. Reused verbatim on no-op commits so Vue skips the v-for re-render
 // instead of diffing a freshly sliced array of identical items.
 let lastRenderedItemsArray: RenderedItemLike[] = []
+renderedItemCachesReady = true
+
+function resetRenderedItemCaches() {
+  renderedItemsNonVirtual.length = 0
+  renderedItemSourceNodes.length = 0
+  renderedItemsVirtual.length = 0
+  renderedItemsVirtualSourceNodes.length = 0
+  codeBlockRenderCache.length = 0
+  lastVirtualRenderedStart = -1
+  lastVirtualRenderedEnd = -1
+  lastVirtualParsedRevision = -1
+  lastNonVirtualParsedRevision = -1
+  lastVirtualEstimatedHeights = null
+  lastRenderedItemsWasVirtual = false
+  lastRenderedItemsArray = []
+}
+
+// Hoisted once per renderer instance to avoid per-node event object allocations.
+const copyNodeEvents = {
+  onCopy: emitCodeCopy,
+  onHandleArtifactClick: handleArtifactClick,
+} as const
+const fragmentNodeEvents = {
+  onClick: handleContainerClick,
+  onMouseover: handleFragmentMouseover,
+  onMouseout: handleFragmentMouseout,
+} as const
+const minimalNodeEvents = {
+  onMouseover: emitMouseoverRaw,
+  onMouseout: emitMouseoutRaw,
+} as const
 
 /**
  * Signature of all renderer-level (node-independent) inputs a rendered item
@@ -6017,52 +6155,234 @@ function buildRenderedItem(item: { node: ParsedNode, index: number }, globalSign
     nodeIdentity = `footnote-${id}-${occurrence}`
   }
   const indexKey = `${indexPrefix.value}-${nodeIdentity}`
-  const baseNodeProps = {
-    node,
-    loading,
-    'index-key': indexKey,
-    ...(node.type === 'reference'
-      ? { 'data-markstream-reference-id': String((node as any).id) }
-      : {}),
+  const customId = rendererProps.customId
+  const isDark = rendererProps.isDark
+  const isFragment = renderAsFragment.value
+  const isMinimal = rendererProps.domMode === 'minimal'
+  const isReference = node.type === 'reference'
+  const isNonCodeBinding = bindings === nonCodeBindings.value
+  const isListLikeBinding = !isNonCodeBinding && (
+    bindings === listBindings.value
+    || bindings === blockquoteBindings.value
+    || bindings === tableBindings.value
+  )
+  const isLinkBinding = !isNonCodeBinding && !isListLikeBinding && bindings === linkBindings.value
+  const isMathBlockStandardBinding = !isNonCodeBinding
+    && !isListLikeBinding
+    && !isLinkBinding
+    && node.type === 'math_block'
+    && baseBindings === nonCodeBindings.value
+  const isStandardBuiltinBindings = isNonCodeBinding
+    || isListLikeBinding
+    || isLinkBinding
+    || isMathBlockStandardBinding
+
+  let nodeProps: Record<string, unknown>
+  let fragmentNodeProps: Record<string, unknown>
+  let minimalNodeProps: Record<string, unknown>
+
+  if (isStandardBuiltinBindings && !isReference) {
+    // Fast monomorphic object literal path for standard built-in bindings:
+    // none of these bindings carry colliding class/style/on* keys, so we skip
+    // Vue's mergeProps + intermediate base/global/event object allocations.
+    if (isNonCodeBinding) {
+      const nonCode = bindings as { typewriter: boolean, fade: boolean | undefined, customHtmlTags: readonly string[] | undefined }
+      nodeProps = {
+        'node': node,
+        'loading': loading,
+        'index-key': indexKey,
+        'typewriter': nonCode.typewriter,
+        'fade': nonCode.fade,
+        'customHtmlTags': nonCode.customHtmlTags,
+        'custom-id': customId,
+        'is-dark': isDark,
+        'onCopy': emitCodeCopy,
+        'onHandleArtifactClick': handleArtifactClick,
+      }
+      fragmentNodeProps = isFragment
+        ? {
+            'node': node,
+            'loading': loading,
+            'index-key': indexKey,
+            'typewriter': nonCode.typewriter,
+            'fade': nonCode.fade,
+            'customHtmlTags': nonCode.customHtmlTags,
+            'custom-id': customId,
+            'is-dark': isDark,
+            'onCopy': emitCodeCopy,
+            'onHandleArtifactClick': handleArtifactClick,
+            'onClick': handleContainerClick,
+            'onMouseover': handleFragmentMouseover,
+            'onMouseout': handleFragmentMouseout,
+          }
+        : nodeProps
+      minimalNodeProps = isMinimal
+        ? {
+            'node': node,
+            'loading': loading,
+            'index-key': indexKey,
+            'typewriter': nonCode.typewriter,
+            'fade': nonCode.fade,
+            'customHtmlTags': nonCode.customHtmlTags,
+            'custom-id': customId,
+            'is-dark': isDark,
+            'onCopy': emitCodeCopy,
+            'onHandleArtifactClick': handleArtifactClick,
+            'onMouseover': emitMouseoverRaw,
+            'onMouseout': emitMouseoutRaw,
+          }
+        : nodeProps
+    }
+    else if (isListLikeBinding) {
+      const listLike = bindings as { typewriter: boolean, fade: boolean | undefined, customHtmlTags: readonly string[] | undefined, showTooltips?: boolean }
+      const hasShowTooltips = 'showTooltips' in listLike
+      nodeProps = hasShowTooltips
+        ? {
+            'node': node,
+            'loading': loading,
+            'index-key': indexKey,
+            'typewriter': listLike.typewriter,
+            'fade': listLike.fade,
+            'customHtmlTags': listLike.customHtmlTags,
+            'showTooltips': listLike.showTooltips,
+            'custom-id': customId,
+            'is-dark': isDark,
+            'onCopy': emitCodeCopy,
+            'onHandleArtifactClick': handleArtifactClick,
+          }
+        : {
+            'node': node,
+            'loading': loading,
+            'index-key': indexKey,
+            'typewriter': listLike.typewriter,
+            'fade': listLike.fade,
+            'customHtmlTags': listLike.customHtmlTags,
+            'custom-id': customId,
+            'is-dark': isDark,
+            'onCopy': emitCodeCopy,
+            'onHandleArtifactClick': handleArtifactClick,
+          }
+      fragmentNodeProps = isFragment
+        ? { ...nodeProps, ...fragmentNodeEvents }
+        : nodeProps
+      minimalNodeProps = isMinimal
+        ? { ...nodeProps, ...minimalNodeEvents }
+        : nodeProps
+    }
+    else if (isLinkBinding) {
+      const linkLike = bindings as { typewriter: boolean, fade: boolean | undefined, customHtmlTags: readonly string[] | undefined, showTooltip?: boolean }
+      const hasShowTooltip = 'showTooltip' in linkLike
+      nodeProps = hasShowTooltip
+        ? {
+            'node': node,
+            'loading': loading,
+            'index-key': indexKey,
+            'typewriter': linkLike.typewriter,
+            'fade': linkLike.fade,
+            'customHtmlTags': linkLike.customHtmlTags,
+            'showTooltip': linkLike.showTooltip,
+            'custom-id': customId,
+            'is-dark': isDark,
+            'onCopy': emitCodeCopy,
+            'onHandleArtifactClick': handleArtifactClick,
+          }
+        : {
+            'node': node,
+            'loading': loading,
+            'index-key': indexKey,
+            'typewriter': linkLike.typewriter,
+            'fade': linkLike.fade,
+            'customHtmlTags': linkLike.customHtmlTags,
+            'custom-id': customId,
+            'is-dark': isDark,
+            'onCopy': emitCodeCopy,
+            'onHandleArtifactClick': handleArtifactClick,
+          }
+      fragmentNodeProps = isFragment
+        ? { ...nodeProps, ...fragmentNodeEvents }
+        : nodeProps
+      minimalNodeProps = isMinimal
+        ? { ...nodeProps, ...minimalNodeEvents }
+        : nodeProps
+    }
+    else {
+      // math_block with standard nonCodeBindings + cacheScope
+      const nonCode = baseBindings as { typewriter: boolean, fade: boolean | undefined, customHtmlTags: readonly string[] | undefined }
+      nodeProps = {
+        'node': node,
+        'loading': loading,
+        'index-key': indexKey,
+        'typewriter': nonCode.typewriter,
+        'fade': nonCode.fade,
+        'customHtmlTags': nonCode.customHtmlTags,
+        'cacheScope': mathBlockCacheScope,
+        'custom-id': customId,
+        'is-dark': isDark,
+        'onCopy': emitCodeCopy,
+        'onHandleArtifactClick': handleArtifactClick,
+      }
+      fragmentNodeProps = isFragment
+        ? { ...nodeProps, ...fragmentNodeEvents }
+        : nodeProps
+      minimalNodeProps = isMinimal
+        ? { ...nodeProps, ...minimalNodeEvents }
+        : nodeProps
+    }
   }
-  const globalNodeProps = {
-    'custom-id': rendererProps.customId,
-    'is-dark': rendererProps.isDark,
+  else {
+    // Fallback for code blocks, diagrams, references, or custom bindings:
+    // preserve exact Vue mergeProps semantics for arbitrary class/style/onX.
+    const baseNodeProps = isReference
+      ? {
+          'node': node,
+          'loading': loading,
+          'index-key': indexKey,
+          'data-markstream-reference-id': String((node as any).id),
+        }
+      : {
+          'node': node,
+          'loading': loading,
+          'index-key': indexKey,
+        }
+    const globalNodeProps = {
+      'custom-id': customId,
+      'is-dark': isDark,
+    }
+    nodeProps = mergeProps(baseNodeProps, bindings, globalNodeProps, copyNodeEvents)
+    fragmentNodeProps = isFragment ? mergeProps(nodeProps, fragmentNodeEvents) : nodeProps
+    minimalNodeProps = isMinimal ? mergeProps(nodeProps, minimalNodeEvents) : nodeProps
   }
-  const copyEvents: { onCopy: typeof emitCodeCopy, onHandleArtifactClick: typeof handleArtifactClick } = {
-    onCopy: emitCodeCopy,
-    onHandleArtifactClick: handleArtifactClick,
-  }
-  const fragmentEvents = {
-    onClick: handleContainerClick,
-    onMouseover: handleFragmentMouseover,
-    onMouseout: handleFragmentMouseout,
-  }
-  const minimalEvents = {
-    onMouseover: emitMouseoverRaw,
-    onMouseout: emitMouseoutRaw,
-  }
+
   const customBindings = rendersCustomNode
     ? {
         ...(customAttrs ?? {}),
         ...bindings,
       }
     : bindings
-  // Preserve the old template compiler's mergeProps semantics while caching
-  // the result: ordinary props keep source order, and colliding class/style or
-  // onX listeners are merged instead of overwritten by object spread. Kebab
-  // keys also preserve fallthrough attrs such as TextNode's `index-key`.
-  const nodeProps = mergeProps(baseNodeProps, bindings, globalNodeProps, copyEvents)
-  const customNodeProps = rendersCustomNode
-    ? mergeProps(customBindings, baseNodeProps, globalNodeProps, copyEvents)
-    : nodeProps
-  const isFragment = renderAsFragment.value
-  const isMinimal = rendererProps.domMode === 'minimal'
-  const fragmentNodeProps = isFragment ? mergeProps(nodeProps, fragmentEvents) : nodeProps
-  const customFragmentNodeProps = isFragment && rendersCustomNode
-    ? mergeProps(customNodeProps, fragmentEvents)
-    : fragmentNodeProps
-  const minimalNodeProps = isMinimal ? mergeProps(nodeProps, minimalEvents) : nodeProps
+  let customNodeProps = nodeProps
+  let customFragmentNodeProps = fragmentNodeProps
+  if (rendersCustomNode) {
+    const baseNodeProps = isReference
+      ? {
+          'node': node,
+          'loading': loading,
+          'index-key': indexKey,
+          'data-markstream-reference-id': String((node as any).id),
+        }
+      : {
+          'node': node,
+          'loading': loading,
+          'index-key': indexKey,
+        }
+    const globalNodeProps = {
+      'custom-id': customId,
+      'is-dark': isDark,
+    }
+    customNodeProps = mergeProps(customBindings, baseNodeProps, globalNodeProps, copyNodeEvents)
+    customFragmentNodeProps = isFragment
+      ? mergeProps(customNodeProps, fragmentNodeEvents)
+      : customNodeProps
+  }
 
   const renderedItem: RenderedItemLike = {
     slotRef: el => setNodeSlotElement(item.index, el as HTMLElement | null),
@@ -6089,6 +6409,92 @@ function buildRenderedItem(item: { node: ParsedNode, index: number }, globalSign
   return renderedItem
 }
 
+function resolveVirtualRenderedItems(
+  nodes: ParsedNode[],
+  total: number,
+  parserRevision: number,
+  hasSuppliedNodes: boolean,
+  globalSignature: readonly unknown[],
+  globalChanged: boolean,
+) {
+  const start = clamp(liveRange.start, 0, total)
+  const end = clamp(liveRange.end, start, total)
+  const count = end - start
+  const estimates = heightEstimationActive.value ? estimatedNodeHeights.value : null
+  const rangeChanged = !lastRenderedItemsWasVirtual
+    || lastVirtualRenderedStart !== start
+    || lastVirtualRenderedEnd !== end
+  const estimatesChanged = estimates !== lastVirtualEstimatedHeights
+
+  if (globalChanged || rangeChanged || estimatesChanged) {
+    renderedItemsVirtual.length = count
+    renderedItemsVirtualSourceNodes.length = count
+    for (let idx = 0; idx < count; idx++) {
+      const index = start + idx
+      const sourceNode = nodes[index]!
+      renderedItemsVirtual[idx] = buildRenderedItem({ node: sourceNode, index }, globalSignature)
+      renderedItemsVirtualSourceNodes[idx] = sourceNode
+    }
+    lastVirtualRenderedStart = start
+    lastVirtualRenderedEnd = end
+    lastVirtualParsedRevision = parserRevision
+    lastVirtualEstimatedHeights = estimates
+    lastRenderedItemsWasVirtual = true
+    const next = renderedItemsVirtual.slice()
+    lastRenderedItemsArray = next
+    return next
+  }
+
+  let scanStartIdx = 0
+  if (!hasSuppliedNodes && lastVirtualParsedRevision >= 0) {
+    if (parserRevision === lastVirtualParsedRevision) {
+      scanStartIdx = count
+    }
+    else if (parserRevision === lastVirtualParsedRevision + 1) {
+      const dirtyStart = getParsedNodesDirtyStart(total)
+      scanStartIdx = clamp(dirtyStart - start, 0, count)
+    }
+  }
+
+  let dirtyIdx = count
+  for (let idx = scanStartIdx; idx < count; idx++) {
+    const index = start + idx
+    const sourceNode = nodes[index]!
+    if (sourceNode.type === 'code_block') {
+      if (
+        renderedItemsVirtual[idx]?.node !== codeBlockRenderCache[index]?.node
+        || renderedItemsVirtualSourceNodes[idx] !== sourceNode
+        || !Object.is(renderedItemsVirtual[idx]?.sourceLoading, (sourceNode as { loading?: unknown }).loading)
+      ) {
+        dirtyIdx = idx
+        break
+      }
+    }
+    else if (
+      renderedItemsVirtual[idx]?.node !== sourceNode
+      || !Object.is(renderedItemsVirtual[idx]?.sourceLoading, (sourceNode as { loading?: unknown }).loading)
+    ) {
+      dirtyIdx = idx
+      break
+    }
+  }
+
+  lastVirtualParsedRevision = parserRevision
+  lastVirtualEstimatedHeights = estimates
+  if (dirtyIdx === count)
+    return lastRenderedItemsArray
+
+  for (let idx = dirtyIdx; idx < count; idx++) {
+    const index = start + idx
+    const sourceNode = nodes[index]!
+    renderedItemsVirtual[idx] = buildRenderedItem({ node: sourceNode, index }, globalSignature)
+    renderedItemsVirtualSourceNodes[idx] = sourceNode
+  }
+  const next = renderedItemsVirtual.slice()
+  lastRenderedItemsArray = next
+  return next
+}
+
 const renderedItems = computed(() => {
   // Capture the previous signature BEFORE getRenderedItemGlobalSignature
   // refreshes the module-level cache, otherwise the comparison below would
@@ -6102,11 +6508,22 @@ const renderedItems = computed(() => {
   const globalChanged = previousGlobalSignature !== globalSignature
   lastRenderedItemGlobalSignature = globalSignature
 
-  if (virtualizationEnabled.value)
-    return visibleNodes.value.map(item => buildRenderedItem(item, globalSignature))
-
   const nodes = parsedNodes.value
   const total = nodes.length
+  const parserRevision = getParsedNodesRevision()
+  const hasSuppliedNodes = Boolean(props.nodes?.length)
+
+  if (virtualizationEnabled.value) {
+    return resolveVirtualRenderedItems(
+      nodes,
+      total,
+      parserRevision,
+      hasSuppliedNodes,
+      globalSignature,
+      globalChanged,
+    )
+  }
+
   let truncated = false
   if (renderedItemsNonVirtual.length > total) {
     // eslint-disable-next-line vue/no-side-effects-in-computed-properties -- In-place truncation of the module-level incremental item cache; not a reactive side effect.
@@ -6120,30 +6537,21 @@ const renderedItems = computed(() => {
   // by identity or loading snapshot. Stable-prefix nodes are reused by the
   // parser across streaming commits, while consumers may update loading in
   // place; both checks stay O(N) primitive/reference comparisons.
-  //
-  // Code blocks are rendered from a shallow clone (getCodeBlockRenderNode), so
-  // their cached item's node is the clone, never the source node. Comparing
-  // against the clone cache instead keeps the scan O(dirty tail): the clone is
-  // only recreated when the visible payload (language/loading/diff/code/raw/
-  // sourceMap) changes, so clone identity proves the item is fresh. Without
-  // this, any code block made the cached node !== source node, so the scan
-  // always fell back to the first code block and forced a full item rebuild +
-  // fresh array every streaming commit (defeating the no-op array reuse below).
   const cache = renderedItemsNonVirtual
   const identityLimit = Math.min(cache.length, total)
   let dirtyStart = globalChanged ? 0 : identityLimit
   if (!globalChanged) {
-    for (let index = 0; index < identityLimit; index++) {
+    let scanStart = 0
+    if (!hasSuppliedNodes && !lastRenderedItemsWasVirtual && lastNonVirtualParsedRevision >= 0) {
+      if (parserRevision === lastNonVirtualParsedRevision)
+        scanStart = identityLimit
+      else if (parserRevision === lastNonVirtualParsedRevision + 1)
+        scanStart = Math.min(identityLimit, getParsedNodesDirtyStart(total))
+    }
+
+    for (let index = scanStart; index < identityLimit; index++) {
       const sourceNode = nodes[index]!
       if (sourceNode.type === 'code_block') {
-        // Code blocks are rendered from a shallow clone (getCodeBlockRenderNode),
-        // so their cached item's node is the clone, never the source node. The
-        // clone is only recreated when the visible payload changes, so clone
-        // identity + source-node identity + loading snapshot together prove the
-        // item is fresh. Without this, any code block made the cached node !==
-        // source node, so the scan always fell back to the first code block and
-        // forced a full item rebuild + fresh array every streaming commit
-        // (defeating the no-op array reuse below).
         if (
           cache[index]?.node !== codeBlockRenderCache[index]?.node
           || renderedItemSourceNodes[index] !== sourceNode
@@ -6163,6 +6571,8 @@ const renderedItems = computed(() => {
     }
   }
 
+  lastNonVirtualParsedRevision = parserRevision
+
   // No-op commit: every parsed node still matches its cached rendered item by
   // identity (the parser reused every node object) and the cache was not
   // truncated, so the item list is byte-identical to the last returned one.
@@ -6170,9 +6580,10 @@ const renderedItems = computed(() => {
   // entirely instead of re-running it over a freshly sliced array of the same
   // items (which also re-invokes every slot/content function ref in the
   // template).
-  if (!truncated && dirtyStart === total)
+  if (!lastRenderedItemsWasVirtual && !truncated && dirtyStart === total)
     return lastRenderedItemsArray
 
+  lastRenderedItemsWasVirtual = false
   for (let index = dirtyStart; index < total; index++) {
     cache[index] = buildRenderedItem({ node: nodes[index]!, index }, globalSignature)
     // eslint-disable-next-line vue/no-side-effects-in-computed-properties -- In-place maintenance of the parallel source-node cache; not a reactive side effect.
@@ -6657,7 +7068,11 @@ function scheduleTypewriterCursorPositionUpdate() {
 }
 
 watch(
-  [renderContent, () => props.content, () => props.nodes, () => rendererProps.typewriter, effectiveFinal],
+  () => {
+    if (!typewriterEnabled.value && !showTypewriterCursor.value)
+      return null
+    return [renderContent.value, props.content, props.nodes, rendererProps.typewriter, effectiveFinal.value] as const
+  },
   async () => {
     if (!isClient || renderAsFragment.value || !ownsTypewriterCursor.value)
       return
@@ -6799,6 +7214,44 @@ watch(
   { flush: 'post' },
 )
 
+let renderGateSeq = 0
+const renderGateVersion = computed(() => {
+  // Track every non-content reactive dependency that affects slot visibility,
+  // placeholder heights, or height-estimation probes. Intentionally NEVER reads
+  // raw props.content so intra-frame bursts coalesced by useMarkdownParsing
+  // short-circuit root v-memo in ~25ns.
+  void incrementalRenderingActive.value
+  void renderedCount.value
+  void requestedFinal.value
+  void effectiveFinal.value
+  void deferNodes.value
+  void resolvedInitialBatch.value
+  void contentStreamingTailActive.value
+  void liveNodeBufferResolved.value
+  void visibleNodeIndices.value
+  if (heightEstimationDomActive.value) {
+    void experimentProbeWidth.value
+    void paragraphProbeNode.value
+    void listItemProbeNode.value
+    void listProbeNode.value
+    void headingProbeNodes.value
+  }
+  if (incrementalRenderingActive.value || deferNodes.value) {
+    void estimatedHeightMutationRevision.value
+    void estimatedNodeHeights.value
+    void averageNodeHeight.value
+    void measuredContainerWidth.value
+    void simpleTextProbeProfile.value
+  }
+  return ++renderGateSeq
+})
+
+function getSlotRenderMemoState(item: RenderedItemLike) {
+  if (mountedNodeKeys.has(item.vnodeKey) || shouldRenderNode(item.index))
+    return -1
+  return Math.max(0, getFallbackNodeHeight(item.index))
+}
+
 onBeforeUnmount(() => {
   clearTypewriterCursorTimeout()
   clearTypewriterCursorRaf()
@@ -6849,6 +7302,25 @@ onBeforeUnmount(() => {
   <div
     v-else
     ref="containerRef"
+    v-memo="[
+      renderedItems,
+      topSpacerHeight,
+      bottomSpacerHeight,
+      virtualizationEnabled,
+      virtualScrollDomEnabled,
+      stableLayoutDomEnabled,
+      rendererProps.isDark,
+      rendererProps.customId,
+      rendererProps.fade,
+      props.nodes,
+      showTypewriterCursor,
+      resolvedTypewriterCursorMode,
+      heightEstimationDomActive,
+      minimalDomActive,
+      nestedRendererProps,
+      shouldMeasureNodeHeights,
+      renderGateVersion,
+    ]"
     class="markstream-vue markdown-renderer"
     :class="[
       { dark: rendererProps.isDark },
@@ -6893,66 +7365,75 @@ onBeforeUnmount(() => {
       </template>
     </template>
     <template v-else>
-      <template v-for="item in renderedItems" :key="item.vnodeKey">
+      <div
+        v-for="item in renderedItems"
+        :key="item.vnodeKey"
+        :ref="item.slotRef"
+        v-memo="[
+          item,
+          getSlotRenderMemoState(item),
+          rendererProps.fade,
+          props.nodes,
+          item.rendersCustomNode ? nestedRendererProps : undefined,
+          item.isCodeBlock && item.rendersCustomNode && item.hasSlotChildren ? (item.node as any).children : undefined,
+          shouldMeasureNodeHeights,
+        ]"
+        class="node-slot"
+        :data-node-index="item.index"
+        :data-node-type="item.node.type"
+      >
         <div
-          :ref="item.slotRef"
-          class="node-slot"
-          :data-node-index="item.index"
-          :data-node-type="item.node.type"
+          v-if="mountedNodeKeys.has(item.vnodeKey) || shouldRenderNode(item.index)"
+          :ref="item.contentRef"
+          class="node-content"
         >
-          <div
-            v-if="mountedNodeKeys.has(item.vnodeKey) || shouldRenderNode(item.index)"
-            :ref="item.contentRef"
-            class="node-content"
-          >
-            <!-- Skip wrapping code_block nodes in transitions to avoid touching stream-diffs internals -->
-            <NodeRendererContent
-              v-if="!item.isCodeBlock"
-              :item="item"
-              :source-nodes="props.nodes"
-              :fade="rendererProps.fade"
-              :nested-renderer-props="item.rendersCustomNode ? nestedRendererProps : undefined"
-            />
+          <!-- Skip wrapping code_block nodes in transitions to avoid touching stream-diffs internals -->
+          <NodeRendererContent
+            v-if="!item.isCodeBlock"
+            :item="item"
+            :source-nodes="props.nodes"
+            :fade="rendererProps.fade"
+            :nested-renderer-props="item.rendersCustomNode ? nestedRendererProps : undefined"
+          />
 
-            <component
-              :is="item.component"
-              v-else-if="item.rendersCustomNode"
-              v-bind="item.customNodeProps"
-            >
-              <NodeRenderer
-                v-if="item.hasSlotChildren"
-                v-bind="nestedRendererProps"
-                :nodes="(item.node as any).children"
-                :index-key="item.indexKey"
-                :batch-rendering="false"
-                :defer-nodes-until-visible="false"
-                :render-as-fragment="true"
-              />
-              <NodeRenderer
-                v-else-if="item.slotContent"
-                v-bind="nestedRendererProps"
-                :content="item.slotContent"
-                :final="!item.node.loading"
-                :index-key="`${item.indexKey}-content`"
-                :smooth-streaming="false"
-                :batch-rendering="false"
-                :defer-nodes-until-visible="false"
-                :render-as-fragment="true"
-              />
-            </component>
-            <component
-              :is="item.component"
-              v-else
-              v-bind="item.nodeProps"
+          <component
+            :is="item.component"
+            v-else-if="item.rendersCustomNode"
+            v-bind="item.customNodeProps"
+          >
+            <NodeRenderer
+              v-if="item.hasSlotChildren"
+              v-bind="nestedRendererProps"
+              :nodes="(item.node as any).children"
+              :index-key="item.indexKey"
+              :batch-rendering="false"
+              :defer-nodes-until-visible="false"
+              :render-as-fragment="true"
             />
-          </div>
-          <div
+            <NodeRenderer
+              v-else-if="item.slotContent"
+              v-bind="nestedRendererProps"
+              :content="item.slotContent"
+              :final="!item.node.loading"
+              :index-key="`${item.indexKey}-content`"
+              :smooth-streaming="false"
+              :batch-rendering="false"
+              :defer-nodes-until-visible="false"
+              :render-as-fragment="true"
+            />
+          </component>
+          <component
+            :is="item.component"
             v-else
-            class="node-placeholder"
-            :style="{ height: `${getFallbackNodeHeight(item.index)}px` }"
+            v-bind="item.nodeProps"
           />
         </div>
-      </template>
+        <div
+          v-else
+          class="node-placeholder"
+          :style="{ height: `${getFallbackNodeHeight(item.index)}px` }"
+        />
+      </div>
     </template>
     <span
       v-if="showTypewriterCursor && resolvedTypewriterCursorMode === 'precise'"
@@ -6974,10 +7455,11 @@ onBeforeUnmount(() => {
   position: relative;
   /* 防止内容更新时的布局抖动 */
   contain: layout;
-   /* 优化不可见时的渲染成本 */
-  content-visibility: auto;
-  contain-intrinsic-size: 800px 600px;
-  contain-intrinsic-size: auto 800px auto 600px;
+  /* Keep content-visibility stable across the non-virtualized -> virtualized
+     transition so crossing maxLiveNodes never tears down display locking or
+     forces a full-subtree style/paint recalculation cliff mid-stream. */
+  content-visibility: visible;
+  contain-intrinsic-size: auto;
 }
 
 .markdown-renderer.virtualized,

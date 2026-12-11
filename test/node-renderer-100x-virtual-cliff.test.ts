@@ -1,0 +1,431 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { readFileSync } from 'node:fs'
+import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick } from 'vue'
+import { removeCustomComponents, setCustomComponents } from '../src/utils/nodeComponents'
+import { flushAll } from './setup/flush-all'
+
+function createParagraph(index: number, text = `Paragraph ${index}`) {
+  return {
+    type: 'paragraph',
+    raw: text,
+    children: [
+      {
+        type: 'text',
+        content: text,
+        raw: text,
+      },
+    ],
+  } as any
+}
+
+function setupState(wrapper: any) {
+  return (wrapper.vm as any).$?.setupState as any
+}
+
+function installBrowserResizeObserverPlatform() {
+  const frames: FrameRequestCallback[] = []
+  const observedElements = new Set<Element>()
+  let observeCalls = 0
+  let disconnectCalls = 0
+  let activeCallback: ResizeObserverCallback | null = null
+
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.push(callback)
+    return frames.length
+  })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) {
+      activeCallback = callback
+    }
+
+    observe(element: Element) {
+      observeCalls += 1
+      observedElements.add(element)
+    }
+
+    unobserve(element: Element) {
+      observedElements.delete(element)
+    }
+
+    disconnect() {
+      disconnectCalls += 1
+      observedElements.clear()
+    }
+  })
+
+  return {
+    frames,
+    observedElements,
+    get observeCalls() { return observeCalls },
+    get disconnectCalls() { return disconnectCalls },
+    emitEntries(entries: Array<Partial<ResizeObserverEntry>>) {
+      activeCallback?.(entries as ResizeObserverEntry[], {} as ResizeObserver)
+    },
+    flushFrames() {
+      const pending = frames.splice(0)
+      for (const callback of pending)
+        callback(performance.now())
+    },
+  }
+}
+
+async function withProductionEnv<T>(run: () => Promise<T>): Promise<T> {
+  const previousNodeEnv = process.env.NODE_ENV
+  const previousVitest = process.env.VITEST
+  process.env.NODE_ENV = 'production'
+  delete process.env.VITEST
+  try {
+    return await run()
+  }
+  finally {
+    if (previousNodeEnv === undefined)
+      delete process.env.NODE_ENV
+    else
+      process.env.NODE_ENV = previousNodeEnv
+    if (previousVitest !== undefined)
+      process.env.VITEST = previousVitest
+  }
+}
+
+describe('node renderer 100x virtualization cliff & memoization', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    removeCustomComponents('cliff-custom-tag')
+  })
+
+  it('reads borderBoxSize and contentRect from ResizeObserverEntry with zero offsetHeight reflows', async () => {
+    await withProductionEnv(async () => {
+      const platform = installBrowserResizeObserverPlatform()
+      const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(999)
+
+      const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+      const wrapper = mount(NodeRenderer, {
+        props: {
+          nodes: Array.from({ length: 6 }, (_, i) => createParagraph(i)),
+          maxLiveNodes: 4,
+          liveNodeBuffer: 2,
+          fade: false,
+          viewportPriority: false,
+        },
+      })
+
+      await flushAll()
+      platform.flushFrames()
+
+      // Browser mode with active ResizeObserver must not trigger microtask offsetHeight reads
+      expect(platform.observeCalls).toBeGreaterThan(0)
+      expect(offsetHeightSpy).not.toHaveBeenCalled()
+
+      const state = setupState(wrapper)
+      const liveStart = state.liveRange.start as number
+      const el0 = wrapper.get(`.node-slot[data-node-index="${liveStart}"] .node-content`).element as HTMLElement
+      const el1 = wrapper.get(`.node-slot[data-node-index="${liveStart + 1}"] .node-content`).element as HTMLElement
+
+      platform.emitEntries([
+        {
+          target: el0,
+          borderBoxSize: [{ blockSize: 54, inlineSize: 640 } as ResizeObserverSize],
+          contentRect: { height: 48, width: 640 } as DOMRectReadOnly,
+        },
+        {
+          target: el1,
+          borderBoxSize: [] as unknown as ReadonlyArray<ResizeObserverSize>,
+          contentRect: { height: 72, width: 640 } as DOMRectReadOnly,
+        },
+      ])
+      platform.flushFrames()
+
+      expect(offsetHeightSpy).not.toHaveBeenCalled()
+      expect(state.getFallbackNodeHeight(liveStart)).toBe(54)
+      expect(state.getFallbackNodeHeight(liveStart + 1)).toBe(72)
+
+      // Only fall back to offsetHeight when ResizeObserverEntry has no positive height
+      platform.emitEntries([
+        {
+          target: el0,
+          borderBoxSize: [{ blockSize: 0, inlineSize: 640 } as ResizeObserverSize],
+          contentRect: { height: 0, width: 640 } as DOMRectReadOnly,
+        },
+      ])
+      platform.flushFrames()
+
+      expect(offsetHeightSpy).toHaveBeenCalled()
+      expect(state.getFallbackNodeHeight(liveStart)).toBe(999)
+
+      wrapper.unmount()
+      expect(platform.disconnectCalls).toBeGreaterThan(0)
+    })
+  })
+
+  it('keeps zero ResizeObserver calls below maxLiveNodes and zero forced reflows when crossing the virtualization cliff', async () => {
+    await withProductionEnv(async () => {
+      const platform = installBrowserResizeObserverPlatform()
+      const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(60)
+
+      const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+      const makeContent = (count: number) =>
+        Array.from({ length: count }, (_, i) => `Paragraph ${i}`).join('\n\n')
+
+      const wrapper = mount(NodeRenderer, {
+        props: {
+          content: makeContent(5),
+          maxLiveNodes: 6,
+          liveNodeBuffer: 2,
+          fade: false,
+          smoothStreaming: false,
+          batchRendering: false,
+          viewportPriority: false,
+        },
+      })
+
+      await flushAll()
+      platform.flushFrames()
+
+      // Guardrail #2: below maxLiveNodes, ResizeObserver must not observe any node
+      expect(wrapper.classes()).not.toContain('virtualized')
+      expect(platform.observeCalls).toBe(0)
+      expect(offsetHeightSpy).not.toHaveBeenCalled()
+
+      // Cross maxLiveNodes (6 -> 7): virtualization turns on with zero offsetHeight forced reflows
+      await wrapper.setProps({ content: makeContent(7) })
+      await flushAll()
+      platform.flushFrames()
+
+      expect(wrapper.classes()).toEqual(['markstream-vue', 'markdown-renderer', 'virtualized'])
+      expect(platform.observeCalls).toBeGreaterThan(0)
+      expect(offsetHeightSpy).not.toHaveBeenCalled()
+
+      // Emit ResizeObserverEntry heights post-layout and verify heights record cleanly
+      const contentSlots = wrapper.findAll('.node-slot')
+      const firstLiveIndex = Number(contentSlots[0].attributes('data-node-index'))
+      const contentEls = wrapper.findAll('.node-content').map(n => n.element as HTMLElement)
+      platform.emitEntries(contentEls.map(el => ({
+        target: el,
+        borderBoxSize: [{ blockSize: 42, inlineSize: 640 } as ResizeObserverSize],
+      })))
+      platform.flushFrames()
+
+      expect(offsetHeightSpy).not.toHaveBeenCalled()
+      const state = setupState(wrapper)
+      expect(state.getFallbackNodeHeight(firstLiveIndex)).toBe(42)
+
+      wrapper.unmount()
+    })
+  })
+
+  it('reuses renderedItemsVirtual array reference when liveRange window is untouched by tail appends', async () => {
+    const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+    const makeContent = (count: number) =>
+      Array.from({ length: count }, (_, i) => `Paragraph ${i}`).join('\n\n')
+
+    const wrapper = mount(NodeRenderer, {
+      props: {
+        content: makeContent(12),
+        maxLiveNodes: 4,
+        liveNodeBuffer: 1,
+        fade: false,
+        smoothStreaming: false,
+        batchRendering: false,
+        viewportPriority: false,
+      },
+    })
+
+    await flushAll()
+    const state = setupState(wrapper)
+    // Pin window to the top so tail appends happen strictly outside liveRange
+    state.focusIndex = 0
+    state.updateLiveRange()
+    await nextTick()
+
+    const initialItems = state.renderedItems
+    expect(Array.isArray(initialItems)).toBe(true)
+    expect(initialItems.length).toBeLessThan(12)
+
+    const windowStart = state.liveRange.start as number
+    const windowEnd = state.liveRange.end as number
+    expect(windowStart).toBe(0)
+    expect(windowEnd).toBeLessThan(12)
+
+    await wrapper.setProps({ content: `${makeContent(12)} extended tail` })
+    await flushAll()
+
+    // Window [0, windowEnd) did not change -> exact same renderedItems array identity reused
+    expect(state.liveRange.start).toBe(0)
+    expect(state.liveRange.end).toBe(windowEnd)
+    expect(state.renderedItems).toBe(initialItems)
+
+    // Now move liveRange to the bottom and extend the visible tail: prefix items keep === identity
+    state.focusIndex = 11
+    state.updateLiveRange()
+    await nextTick()
+    const bottomItemsBefore = state.renderedItems as any[]
+    expect(bottomItemsBefore.length).toBeGreaterThan(1)
+
+    await wrapper.setProps({ content: `${makeContent(12)} extended tail more` })
+    await flushAll()
+
+    const bottomItemsAfter = state.renderedItems as any[]
+    expect(bottomItemsAfter).not.toBe(bottomItemsBefore)
+    for (let i = 0; i < bottomItemsAfter.length - 1; i++)
+      expect(bottomItemsAfter[i]).toBe(bottomItemsBefore[i])
+    expect(bottomItemsAfter[bottomItemsAfter.length - 1]).not.toBe(bottomItemsBefore[bottomItemsBefore.length - 1])
+
+    wrapper.unmount()
+  })
+
+  it('skips settled slot updates via v-memo while reacting to tail, dark mode, fade, and customId updates', async () => {
+    const updatedIndices: string[] = []
+    const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+    const wrapper = mount(NodeRenderer, {
+      props: {
+        content: 'Block 0\n\nBlock 1\n\nBlock 2 tail',
+        final: false,
+        fade: false,
+        isDark: false,
+        customId: 'memo-a',
+        smoothStreaming: false,
+        batchRendering: false,
+        viewportPriority: false,
+      },
+      global: {
+        stubs: { transition: false },
+        mixins: [{
+          updated() {
+            if (this.$options.name === 'BaseTransition') {
+              const idx = (this.$el as Element)?.closest('[data-node-index]')?.getAttribute('data-node-index')
+              if (idx != null)
+                updatedIndices.push(idx)
+            }
+          },
+        }],
+      },
+    })
+
+    await nextTick()
+    const p0 = wrapper.get('[data-node-index="0"] p').element
+    const p1 = wrapper.get('[data-node-index="1"] p').element
+    updatedIndices.length = 0
+
+    // Append to tail only -> settled blocks 0 and 1 must not update
+    await wrapper.setProps({ content: 'Block 0\n\nBlock 1\n\nBlock 2 tail extended' })
+    await nextTick()
+
+    expect(wrapper.get('[data-node-index="0"] p').element).toBe(p0)
+    expect(wrapper.get('[data-node-index="1"] p').element).toBe(p1)
+    expect(wrapper.text()).toContain('Block 2 tail extended')
+    expect(updatedIndices).toContain('2')
+    expect(updatedIndices).not.toContain('0')
+    expect(updatedIndices).not.toContain('1')
+
+    // Reactive root/slot prop updates must still propagate through root and slot v-memo
+    await wrapper.setProps({ isDark: true, customId: 'memo-b', fade: true })
+    await nextTick()
+
+    expect(wrapper.classes()).toContain('dark')
+    expect(wrapper.attributes('data-custom-id')).toBe('memo-b')
+
+    wrapper.unmount()
+  })
+
+  it('builds monomorphic plain nodeProps without getters while preserving custom tag mergeProps', async () => {
+    const customId = 'cliff-custom-tag'
+    setCustomComponents(customId, {
+      thinking: defineComponent({
+        props: ['node'],
+        setup(props, { attrs, slots }) {
+          return () => h('div', { 'class': ['thinking-box', attrs.class], 'data-tone': attrs.tone }, slots.default?.())
+        },
+      }),
+    })
+
+    const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+    const wrapper = mount(NodeRenderer, {
+      props: {
+        content: 'Plain paragraph\n\n- List item\n\n<thinking class="extra" tone="calm">Inner note</thinking>',
+        customId,
+        customHtmlTags: ['thinking'],
+        isDark: true,
+        fade: false,
+        smoothStreaming: false,
+        batchRendering: false,
+        viewportPriority: false,
+      },
+    })
+
+    await flushAll()
+    const state = setupState(wrapper)
+    const items = state.renderedItems as any[]
+    expect(items.length).toBeGreaterThanOrEqual(3)
+
+    // Verify renderedItem uses plain own data properties (no getters — V8 monomorphic shape)
+    for (const item of items) {
+      for (const propName of ['nodeProps', 'customNodeProps', 'fragmentNodeProps', 'minimalNodeProps']) {
+        const desc = Object.getOwnPropertyDescriptor(item, propName)
+        expect(desc?.get).toBeUndefined()
+        expect(desc?.value).toBeTruthy()
+      }
+    }
+
+    // Standard built-in paragraph nodeProps match expected bindings
+    const paragraphItem = items.find(i => i.node.type === 'paragraph')
+    expect(paragraphItem.nodeProps['custom-id']).toBe(customId)
+    expect(paragraphItem.nodeProps['is-dark']).toBe(true)
+    expect(typeof paragraphItem.nodeProps.onCopy).toBe('function')
+    expect(typeof paragraphItem.nodeProps.onHandleArtifactClick).toBe('function')
+
+    // Custom component preserves merged class and custom attributes
+    const thinkingEl = wrapper.get('.thinking-box')
+    expect(thinkingEl.classes()).toContain('extra')
+    expect(thinkingEl.attributes('data-tone')).toBe('calm')
+    expect(thinkingEl.text()).toContain('Inner note')
+
+    wrapper.unmount()
+  })
+
+  it('throttles streaming tail idle timers across rapid appends and preserves stable CSS without content-visibility cliff', async () => {
+    vi.useFakeTimers()
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout')
+    const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+
+    const wrapper = mount(NodeRenderer, {
+      props: {
+        content: 'Start',
+        final: false,
+        fade: false,
+        smoothStreaming: false,
+        batchRendering: false,
+        viewportPriority: false,
+      },
+    })
+    await nextTick()
+    setTimeoutSpy.mockClear()
+
+    // 25 rapid appends within a single 1200ms idle window should schedule at most 1 idle timer
+    let text = 'Start'
+    for (let i = 0; i < 25; i++) {
+      text += ` word${i}`
+      await wrapper.setProps({ content: text })
+      await nextTick()
+    }
+
+    const idleTimerCalls = setTimeoutSpy.mock.calls.filter(call => call[1] === 1200)
+    expect(idleTimerCalls.length).toBe(1)
+
+    // CSS keeps stable content-visibility across virtualization without breaking stable-layout contract
+    const source = readFileSync('src/components/NodeRenderer/NodeRenderer.vue', 'utf8')
+    expect(source).toContain(`.markdown-renderer.stable-layout {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}`)
+    expect(source).not.toMatch(/\.markdown-renderer\s*\{[^}]*content-visibility:\s*auto/)
+
+    wrapper.unmount()
+  })
+})

@@ -67,25 +67,19 @@ interface ParsedNodeStabilizeResult {
 }
 
 interface ParsedNodeStabilizeOptions {
-  canReuseNode?: (node: ParsedNode) => boolean
+  isCustomBoundaryNode?: (node: ParsedNode) => boolean
   reuseDirtyTail?: boolean
   scanStartIndex?: number
 }
 
-type GlobalReferenceScanner = (previous: string, next: string) => [
+type GlobalReferenceScanner = (
+  previous: string,
+  next: string,
+  knownPrefixExtension?: boolean,
+) => [
   mayAffectGlobalReferences: boolean,
   scannedChars: number,
 ]
-
-interface StablePrefixReuseContext {
-  content: string
-  previousContent: string
-  previousDirtyStartIndex: number
-  parseOptions: RendererParseOptions
-  customMarkdownIt: NodeRendererProps['customMarkdownIt']
-  md: MarkdownIt
-  scanGlobalReferenceAppend: GlobalReferenceScanner
-}
 
 export interface MarkdownParsingOptions {
   instanceMsgId: string
@@ -94,6 +88,11 @@ export interface MarkdownParsingOptions {
   smoothStreamingEnabled?: ComputedRef<boolean>
   debugPerformanceEnabled: ComputedRef<boolean>
   customComponentsMap?: ComputedRef<Partial<CustomComponents>>
+  /**
+   * Optional override for leading-idle + steady-state 1/rAF burst coalescing.
+   * Defaults to `!isTestEnv` (enabled in real browsers, synchronous in Vitest).
+   */
+  frameCoalescing?: boolean
   logPerf: (label: string, data: Record<string, unknown>) => void
 }
 
@@ -151,16 +150,94 @@ function getCachedCustomComponentsReuseKey(mapping: Partial<CustomComponents>) {
   return key
 }
 
+const hasOwn = Object.prototype.hasOwnProperty
+
+function isTestEnvironment() {
+  if (typeof globalThis === 'undefined')
+    return false
+
+  const nodeProc = Reflect.get(globalThis, 'process') as {
+    env?: {
+      NODE_ENV?: string
+      VITEST?: string
+    }
+  } | undefined
+
+  return nodeProc?.env?.NODE_ENV === 'test' || Boolean(nodeProc?.env?.VITEST)
+}
+
+function scheduleAnimationFrame(callback: FrameRequestCallback): number | null {
+  if (typeof globalThis !== 'undefined' && typeof globalThis.requestAnimationFrame === 'function')
+    return globalThis.requestAnimationFrame(callback)
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function')
+    return window.requestAnimationFrame(callback)
+  return null
+}
+
+function cancelScheduledAnimationFrame(id: number) {
+  if (typeof globalThis !== 'undefined' && typeof globalThis.cancelAnimationFrame === 'function')
+    globalThis.cancelAnimationFrame(id)
+  else if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function')
+    window.cancelAnimationFrame(id)
+}
+
+function isPrefixExtension(previous: string, next: string): boolean {
+  const prevLen = previous.length
+  if (prevLen === 0)
+    return true
+  if (next.length < prevLen)
+    return false
+  if (next === previous)
+    return true
+  if (
+    next.charCodeAt(prevLen - 1) !== previous.charCodeAt(prevLen - 1)
+    || next.charCodeAt(0) !== previous.charCodeAt(0)
+    || (prevLen > 2 && next.charCodeAt(prevLen >> 1) !== previous.charCodeAt(prevLen >> 1))
+  ) {
+    return false
+  }
+  return next.slice(0, prevLen) === previous
+}
+
+function cloneParsedValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
+  if (value === null || typeof value !== 'object')
+    return value
+  const existing = seen.get(value)
+  if (existing !== undefined)
+    return existing
+  if (Array.isArray(value)) {
+    const cloned = Array.from({ length: value.length })
+    seen.set(value, cloned)
+    for (let i = 0; i < value.length; i++)
+      cloned[i] = cloneParsedValue(value[i], seen)
+    return cloned
+  }
+  const record = value as Record<string, unknown>
+  const cloned: Record<string, unknown> = {}
+  seen.set(value, cloned)
+  for (const key in record) {
+    if (hasOwn.call(record, key))
+      cloned[key] = cloneParsedValue(record[key], seen)
+  }
+  return cloned
+}
+
+function cloneParsedNodeTree(node: ParsedNode): ParsedNode {
+  return cloneParsedValue(node, new WeakMap<object, unknown>()) as ParsedNode
+}
+
 function hasCustomComponentBoundary(
   node: ParsedNode,
   mapping: Partial<CustomComponents>,
   cache: WeakMap<object, boolean>,
 ): boolean {
   const object = node as object
-  if (cache.has(object))
-    return cache.get(object)!
+  const cached = cache.get(object)
+  if (cached !== undefined)
+    return cached
 
-  const type = String(node.type).trim().toLowerCase()
+  const rawType: unknown = node.type
+  const type = (typeof rawType === 'string' ? rawType : String(rawType ?? '')).trim().toLowerCase()
   if (mapping[type]) {
     cache.set(object, true)
     return true
@@ -172,20 +249,41 @@ function hasCustomComponentBoundary(
       cache.set(object, true)
       return true
     }
+    cache.set(object, false)
+    return false
   }
 
   const record = node as ParsedNode & Record<string, unknown>
   cache.set(object, false)
-  const hasBoundary = Object.values(record).some((value) => {
+  let hasBoundary = false
+  for (const key in record) {
+    if (!hasOwn.call(record, key))
+      continue
+    const value = record[key]
+    if (value === null || typeof value !== 'object')
+      continue
     if (Array.isArray(value)) {
-      return value.some(child => isParsedNodeLike(child) && hasCustomComponentBoundary(child, mapping, cache))
+      for (let i = 0; i < value.length; i++) {
+        const child = value[i]
+        if (isParsedNodeLike(child) && hasCustomComponentBoundary(child, mapping, cache)) {
+          hasBoundary = true
+          break
+        }
+      }
+      if (hasBoundary)
+        break
     }
-    return isParsedNodeLike(value) && hasCustomComponentBoundary(value, mapping, cache)
-  })
-  cache.set(object, hasBoundary)
+    else if (isParsedNodeLike(value) && hasCustomComponentBoundary(value, mapping, cache)) {
+      hasBoundary = true
+      break
+    }
+  }
+  if (hasBoundary)
+    cache.set(object, true)
   return hasBoundary
 }
 
+const MAX_CUSTOM_TAG_MD_CACHE = 16
 const DEFAULT_PARSE_COALESCE_MS = 80
 const STREAM_STAT_COUNTER_KEYS: Array<keyof StreamStatsLike> = [
   'total',
@@ -223,7 +321,7 @@ const MAX_SIGNATURE_DEPTH = 6
 const MAX_SIGNATURE_KEYS = 80
 const MAX_SIGNATURE_ARRAY_ITEMS = 200
 const MAX_SIGNATURE_STRING_CHARS = 8192
-const MAX_CHEAP_NODE_KEY_DEPTH = 4
+const MAX_CHEAP_NODE_KEY_DEPTH = 6
 const objectIdentityIds = new WeakMap<object, number>()
 const nodeSignatureCache = new WeakMap<object, string>()
 let nextObjectIdentityId = 1
@@ -466,39 +564,51 @@ function buildPrimitiveFieldSignature(
   seen: WeakMap<object, string>,
   depth: number,
 ) {
-  return Object.keys(record)
-    .sort()
-    .filter(key => key !== 'children' && !TEXT_SIGNATURE_FIELDS.includes(key))
-    .map((key) => {
-      const value = record[key]
+  const keys = Object.keys(record).sort()
+  let result = ''
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!
+    if (
+      key === 'children'
+      || key === 'raw'
+      || key === 'content'
+      || key === 'code'
+      || key === 'originalCode'
+      || key === 'updatedCode'
+    ) {
+      continue
+    }
 
-      if (typeof value === 'string')
-        return `${key}=s:${signatureString(value)}`
-      if (typeof value === 'number' || typeof value === 'boolean' || value == null)
-        return `${key}=${String(value)}`
-      if (typeof value === 'function')
-        return `${key}=fn:${getIdentityKey(value)}`
-      if (STRUCTURAL_OBJECT_FIELDS.has(key) && (Array.isArray(value) || typeof value === 'object'))
-        return `${key}=${structuralFieldSignature(value, seen, depth + 1)}`
-      if (value && typeof value === 'object')
-        return `${key}=object:${getIdentityKey(value)}`
+    const value = record[key]
+    let part = ''
+    if (typeof value === 'string')
+      part = `${key}=s:${signatureString(value)}`
+    else if (typeof value === 'number' || typeof value === 'boolean' || value == null)
+      part = `${key}=${String(value)}`
+    else if (typeof value === 'function')
+      part = `${key}=fn:${getIdentityKey(value)}`
+    else if (STRUCTURAL_OBJECT_FIELDS.has(key) && (Array.isArray(value) || typeof value === 'object'))
+      part = `${key}=${structuralFieldSignature(value, seen, depth + 1)}`
+    else if (value && typeof value === 'object')
+      part = `${key}=object:${getIdentityKey(value)}`
 
-      return ''
-    })
-    .filter(Boolean)
-    .join(';')
+    if (part)
+      result = result ? `${result};${part}` : part
+  }
+  return result
 }
 
 function buildTextFieldSignature(record: Record<string, unknown>) {
-  return TEXT_SIGNATURE_FIELDS
-    .map((key) => {
-      const value = record[key]
-      return typeof value === 'string'
-        ? `${key}=s:${signatureString(value)}`
-        : ''
-    })
-    .filter(Boolean)
-    .join(';')
+  let result = ''
+  for (let i = 0; i < TEXT_SIGNATURE_FIELDS.length; i++) {
+    const key = TEXT_SIGNATURE_FIELDS[i]!
+    const value = record[key]
+    if (typeof value === 'string') {
+      const part = `${key}=s:${signatureString(value)}`
+      result = result ? `${result};${part}` : part
+    }
+  }
+  return result
 }
 
 function buildCheapNodeSignature(
@@ -509,21 +619,18 @@ function buildCheapNodeSignature(
   const record = node as Record<string, unknown>
   const children = Array.isArray(record.children)
     ? record.children as ParsedNode[]
-    : []
-  const childSignature = children.length
-    ? children
-        .slice(0, MAX_SIGNATURE_ARRAY_ITEMS)
-        .map(child => getParsedNodeSignature(child, seen, depth + 1))
-        .join('|')
-    : ''
+    : null
+  const childCount = children ? children.length : 0
+  let childSignature = ''
+  if (children && childCount > 0) {
+    const limit = Math.min(childCount, MAX_SIGNATURE_ARRAY_ITEMS)
+    for (let i = 0; i < limit; i++) {
+      const sig = getParsedNodeSignature(children[i]!, seen, depth + 1)
+      childSignature = i === 0 ? sig : `${childSignature}|${sig}`
+    }
+  }
 
-  return [
-    node.type,
-    buildTextFieldSignature(record),
-    buildPrimitiveFieldSignature(record, seen, depth),
-    children.length,
-    childSignature,
-  ].join(':')
+  return `${node.type}:${buildTextFieldSignature(record)}:${buildPrimitiveFieldSignature(record, seen, depth)}:${childCount}:${childSignature}`
 }
 
 function getParsedNodeSignature(
@@ -633,10 +740,10 @@ function createGlobalReferenceScanner(): GlobalReferenceScanner {
     previousWasCarriageReturn = false
   }
 
-  function scan(value: string) {
+  function scanRange(value: string, start: number, end: number) {
     let mayAffectGlobalReferences = false
 
-    for (let index = 0; index < value.length; index++) {
+    for (let index = start; index < end; index++) {
       const char = value.charCodeAt(index)
 
       if (char === 10 || char === 13) {
@@ -695,8 +802,12 @@ function createGlobalReferenceScanner(): GlobalReferenceScanner {
     return mayAffectGlobalReferences
   }
 
-  return (previous, next) => {
-    if (!previous || !next.startsWith(previous) || next.length <= previous.length) {
+  return (previous, next, knownPrefixExtension) => {
+    if (
+      !previous
+      || next.length <= previous.length
+      || !(knownPrefixExtension ?? isPrefixExtension(previous, next))
+    ) {
       reset()
       return [true, 0]
     }
@@ -704,14 +815,14 @@ function createGlobalReferenceScanner(): GlobalReferenceScanner {
     let scannedChars = 0
     if (content !== previous) {
       reset()
-      scan(previous)
+      scanRange(previous, 0, previous.length)
       scannedChars = previous.length
     }
 
-    const appended = next.slice(previous.length)
-    const mayAffectGlobalReferences = scan(appended)
+    const appendedLength = next.length - previous.length
+    const mayAffectGlobalReferences = scanRange(next, previous.length, next.length)
     content = next
-    return [mayAffectGlobalReferences, scannedChars + appended.length]
+    return [mayAffectGlobalReferences, scannedChars + appendedLength]
   }
 }
 
@@ -724,29 +835,254 @@ function hasCustomParserExtensions(md: MarkdownIt) {
     || hasRegisteredMarkdownPlugins(md)
 }
 
-function getStablePrefixScanStartIndex(context: StablePrefixReuseContext) {
-  const [mayAffectGlobalReferences, referenceDefinitionScanChars] = context.scanGlobalReferenceAppend(
-    context.previousContent,
-    context.content,
-  )
-  const options = context.parseOptions
-  const scanStartIndex = context.previousDirtyStartIndex > 0
-    && options.final !== true
-    && !context.customMarkdownIt
-    && !hasCustomParserExtensions(context.md)
-    && !mayAffectGlobalReferences
-    && typeof options.preTransformTokens !== 'function'
-    && typeof options.postTransformTokens !== 'function'
-    && typeof options.postTransformNodes !== 'function'
-    && (options.customHtmlTags?.length ?? 0) === 0
-    ? context.previousDirtyStartIndex
-    : 0
-
-  return [scanStartIndex, referenceDefinitionScanChars] as const
-}
-
 function compareCheapStringIfSafe(previous: string, next: string) {
   return previous.length === next.length && previous === next
+}
+
+function countOwnKeys(record: Record<string, unknown>): number {
+  let count = 0
+  for (const key in record) {
+    if (hasOwn.call(record, key))
+      count += 1
+  }
+  return count
+}
+
+function compareOptionalSourceMap(a: unknown, b: unknown): boolean | null {
+  if (a === b)
+    return true
+  if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object')
+    return false
+  const aMap = a as Record<string, unknown>
+  const bMap = b as Record<string, unknown>
+  if (aMap.startLine !== bMap.startLine || aMap.endLine !== bMap.endLine)
+    return false
+  return countOwnKeys(aMap) === 2 && countOwnKeys(bMap) === 2
+}
+
+function compareAttrsIfSafe(a: unknown, b: unknown): boolean | null {
+  if (a == null || b == null)
+    return a === b
+  // Guard against in-place mutation of a shared attrs object/array.
+  if (a === b)
+    return null
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length)
+      return false
+    for (let i = 0; i < a.length; i++) {
+      const pairA = a[i]
+      const pairB = b[i]
+      if (!Array.isArray(pairA) || !Array.isArray(pairB) || pairA.length !== 2 || pairB.length !== 2)
+        return null
+      if (pairA[0] !== pairB[0] || pairA[1] !== pairB[1])
+        return false
+    }
+    return true
+  }
+  if (typeof a === 'object' && typeof b === 'object' && !Array.isArray(b)) {
+    const aRec = a as Record<string, unknown>
+    const bRec = b as Record<string, unknown>
+    let aCount = 0
+    for (const key in aRec) {
+      if (!hasOwn.call(aRec, key))
+        continue
+      aCount += 1
+      if (!hasOwn.call(bRec, key))
+        return false
+      const av = aRec[key]
+      const bv = bRec[key]
+      if (typeof av !== typeof bv)
+        return false
+      if (typeof av === 'string' || typeof av === 'boolean' || typeof av === 'number' || av == null) {
+        if (!Object.is(av, bv))
+          return false
+      }
+      else {
+        return null
+      }
+    }
+    return countOwnKeys(bRec) === aCount
+  }
+  return null
+}
+
+function compareNodeArrayIfSafe(
+  previous: unknown,
+  next: unknown,
+  depth: number,
+): boolean | null {
+  if (!Array.isArray(previous) || !Array.isArray(next))
+    return null
+  const len = previous.length
+  if (len !== next.length)
+    return false
+  for (let i = 0; i < len; i++) {
+    const prevChild = previous[i]
+    const nextChild = next[i]
+    if (prevChild === nextChild)
+      continue
+    if (!isParsedNodeLike(prevChild) || !isParsedNodeLike(nextChild))
+      return null
+    const eq = compareCheapParsedNodesIfSafe(prevChild, nextChild, depth + 1)
+    if (eq !== true)
+      return eq
+  }
+  return true
+}
+
+function samePrimitiveField(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  key: string,
+): number {
+  const aHas = hasOwn.call(a, key)
+  const bHas = hasOwn.call(b, key)
+  if (aHas !== bHas)
+    return -1
+  if (!aHas)
+    return 0
+  const av = a[key]
+  const bv = b[key]
+  if (typeof av !== typeof bv)
+    return -1
+  if (typeof av === 'string')
+    return compareCheapStringIfSafe(av, bv as string) ? 1 : -1
+  if (typeof av === 'number' || typeof av === 'boolean' || av == null)
+    return Object.is(av, bv) ? 1 : -1
+  return -2
+}
+
+function sameNodeArrayField(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  key: string,
+  depth: number,
+): number {
+  const aHas = hasOwn.call(a, key)
+  const bHas = hasOwn.call(b, key)
+  if (aHas !== bHas)
+    return -1
+  if (!aHas)
+    return 0
+  const eq = compareNodeArrayIfSafe(a[key], b[key], depth)
+  if (eq === true)
+    return 1
+  return eq === false ? -1 : -2
+}
+
+function sameSingleNodeField(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  key: string,
+  depth: number,
+): number {
+  const aHas = hasOwn.call(a, key)
+  const bHas = hasOwn.call(b, key)
+  if (aHas !== bHas)
+    return -1
+  if (!aHas)
+    return 0
+  const av = a[key]
+  const bv = b[key]
+  if (av === bv)
+    return 1
+  if (!isParsedNodeLike(av) || !isParsedNodeLike(bv))
+    return -2
+  const eq = compareCheapParsedNodesIfSafe(av, bv, depth + 1)
+  if (eq === true)
+    return 1
+  return eq === false ? -1 : -2
+}
+
+function sameSourceMapField(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): number {
+  const aHas = hasOwn.call(a, 'sourceMap')
+  const bHas = hasOwn.call(b, 'sourceMap')
+  if (aHas !== bHas)
+    return -1
+  if (!aHas)
+    return 0
+  const eq = compareOptionalSourceMap(a.sourceMap, b.sourceMap)
+  if (eq === true)
+    return 1
+  return eq === false ? -1 : -2
+}
+
+function sameAttrsField(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): number {
+  const aHas = hasOwn.call(a, 'attrs')
+  const bHas = hasOwn.call(b, 'attrs')
+  if (aHas !== bHas)
+    return -1
+  if (!aHas)
+    return 0
+  const eq = compareAttrsIfSafe(a.attrs, b.attrs)
+  if (eq === true)
+    return 1
+  return eq === false ? -1 : -2
+}
+
+function compareGenericCheapNodes(
+  previousRecord: Record<string, unknown>,
+  nextRecord: Record<string, unknown>,
+  depth: number,
+): boolean | null {
+  let prevCount = 0
+  for (const key in previousRecord) {
+    if (!hasOwn.call(previousRecord, key))
+      continue
+    prevCount += 1
+    if (key === 'type')
+      continue
+    if (!hasOwn.call(nextRecord, key))
+      return false
+
+    const prevVal = previousRecord[key]
+    const nextVal = nextRecord[key]
+    if (key === 'children') {
+      const childEq = compareNodeArrayIfSafe(prevVal, nextVal, depth)
+      if (childEq !== true)
+        return childEq
+      continue
+    }
+    if (key === 'sourceMap') {
+      const smEq = compareOptionalSourceMap(prevVal, nextVal)
+      if (smEq !== true)
+        return smEq
+      continue
+    }
+    if (key === 'attrs') {
+      const attrsEq = compareAttrsIfSafe(prevVal, nextVal)
+      if (attrsEq !== true)
+        return attrsEq
+      continue
+    }
+    if (prevVal === nextVal) {
+      // Do not short-circuit shared mutable object fields (e.g. custom `data`).
+      if (prevVal !== null && typeof prevVal === 'object')
+        return null
+      continue
+    }
+    if (typeof prevVal !== typeof nextVal)
+      return false
+    if (typeof prevVal === 'string') {
+      if (!compareCheapStringIfSafe(prevVal, nextVal as string))
+        return false
+      continue
+    }
+    if (typeof prevVal === 'number' || typeof prevVal === 'boolean' || prevVal == null) {
+      if (!Object.is(prevVal, nextVal))
+        return false
+      continue
+    }
+    return null
+  }
+
+  return countOwnKeys(nextRecord) === prevCount
 }
 
 function compareCheapParsedNodesIfSafe(
@@ -754,136 +1090,752 @@ function compareCheapParsedNodesIfSafe(
   next: ParsedNode,
   depth = 0,
 ): boolean | null {
+  if (previous === next)
+    return true
+
   if (depth >= MAX_CHEAP_NODE_KEY_DEPTH)
     return null
 
-  if (previous.type !== next.type)
+  const type = previous.type
+  if (type !== next.type)
     return false
 
-  const previousRecord = previous as Record<string, unknown>
-  const nextRecord = next as Record<string, unknown>
-  const previousKeys = Object.keys(previousRecord)
-    .filter(key => key !== 'type' && key !== 'children')
-    .sort()
-  const nextKeys = Object.keys(nextRecord)
-    .filter(key => key !== 'type' && key !== 'children')
-    .sort()
+  const a = previous as Record<string, unknown>
+  const b = next as Record<string, unknown>
+  let matched = 1 // 'type'
+  let r: number
 
-  if (previousKeys.length !== nextKeys.length)
-    return false
-
-  for (let index = 0; index < previousKeys.length; index++) {
-    const key = previousKeys[index]!
-    if (key !== nextKeys[index])
-      return false
-
-    const previousValue = previousRecord[key]
-    const nextValue = nextRecord[key]
-
-    if (typeof previousValue !== typeof nextValue)
-      return false
-
-    if (typeof previousValue === 'string') {
-      if (typeof nextValue !== 'string')
+  switch (type) {
+    case 'text': {
+      if (a.content !== b.content || a.raw !== b.raw)
         return false
-
-      if (!compareCheapStringIfSafe(previousValue, nextValue))
-        return false
-
-      continue
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'content')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'center')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
     }
 
-    if (
-      typeof previousValue === 'number'
-      || typeof previousValue === 'boolean'
-      || previousValue == null
-    ) {
-      if (!Object.is(previousValue, nextValue))
+    case 'paragraph': {
+      if (a.raw !== b.raw || a.maybeCheckbox !== b.maybeCheckbox || a.loading !== b.loading)
         return false
-      continue
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'maybeCheckbox')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
     }
 
-    return null
+    case 'list_item':
+    case 'blockquote':
+    case 'strong':
+    case 'emphasis':
+    case 'strikethrough':
+    case 'highlight':
+    case 'insert':
+    case 'subscript':
+    case 'superscript': {
+      if (a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'heading': {
+      if (a.level !== b.level || a.raw !== b.raw || a.text !== b.text || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'level')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'text')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameAttrsField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'list': {
+      if (a.ordered !== b.ordered || a.start !== b.start || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'ordered')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'start')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'items', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'code_block': {
+      if (
+        a.language !== b.language
+        || a.code !== b.code
+        || a.raw !== b.raw
+        || a.loading !== b.loading
+        || a.diff !== b.diff
+        || a.startLine !== b.startLine
+        || a.endLine !== b.endLine
+        || a.originalCode !== b.originalCode
+        || a.updatedCode !== b.updatedCode
+      ) {
+        return false
+      }
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'language')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'code')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'startLine')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'endLine')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'diff')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'originalCode')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'updatedCode')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'inline_code': {
+      if (a.code !== b.code || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'code')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'link': {
+      if (
+        a.href !== b.href
+        || a.title !== b.title
+        || a.text !== b.text
+        || a.raw !== b.raw
+        || a.markup !== b.markup
+        || a.loading !== b.loading
+      ) {
+        return false
+      }
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'href')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'title')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'text')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'markup')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameAttrsField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'table': {
+      if (a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSingleNodeField(a, b, 'header', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'rows', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'table_row': {
+      if (a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'cells', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'table_cell': {
+      if (a.header !== b.header || a.align !== b.align || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'header')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'align')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'html_block': {
+      if (a.tag !== b.tag || a.content !== b.content || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'tag')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'content')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameAttrsField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'html_inline': {
+      if (
+        a.tag !== b.tag
+        || a.content !== b.content
+        || a.raw !== b.raw
+        || a.autoClosed !== b.autoClosed
+        || a.loading !== b.loading
+      ) {
+        return false
+      }
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'tag')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'content')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'autoClosed')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'math_inline':
+    case 'math_block': {
+      if (a.content !== b.content || a.raw !== b.raw || a.markup !== b.markup || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'content')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'markup')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'image': {
+      if (a.src !== b.src || a.alt !== b.alt || a.title !== b.title || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'src')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'alt')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'title')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'hardbreak':
+    case 'thematic_break': {
+      if (a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'checkbox':
+    case 'checkbox_input': {
+      if (a.checked !== b.checked || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'checked')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'emoji': {
+      if (a.name !== b.name || a.markup !== b.markup || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'name')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'markup')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'reference':
+    case 'footnote_reference':
+    case 'footnote_anchor': {
+      if (a.id !== b.id || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'id')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'footnote': {
+      if (a.id !== b.id || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'id')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'admonition': {
+      if (a.kind !== b.kind || a.title !== b.title || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'kind')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'title')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'vmr_container': {
+      if (a.name !== b.name || a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'name')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameAttrsField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'children', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'definition_list': {
+      if (a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'items', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    case 'definition_item': {
+      if (a.raw !== b.raw || a.loading !== b.loading)
+        return false
+      if ((r = samePrimitiveField(a, b, 'raw')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = samePrimitiveField(a, b, 'loading')) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameSourceMapField(a, b)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'term', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if ((r = sameNodeArrayField(a, b, 'definition', depth)) < 0)
+        return r === -1 ? false : null
+      matched += r
+      if (countOwnKeys(a) === matched && countOwnKeys(b) === matched)
+        return true
+      return compareGenericCheapNodes(a, b, depth)
+    }
+
+    default:
+      return compareGenericCheapNodes(a, b, depth)
   }
+}
 
-  const previousHasChildren = Object.prototype.hasOwnProperty.call(previousRecord, 'children')
-  const nextHasChildren = Object.prototype.hasOwnProperty.call(nextRecord, 'children')
-
-  if (previousHasChildren !== nextHasChildren)
-    return false
-
-  if (!previousHasChildren)
-    return true
-
-  const previousChildren = previousRecord.children
-  const nextChildren = nextRecord.children
-
+function reuseDescendantArray(previousChildren: unknown, nextChildren: unknown, depth: number) {
   if (!Array.isArray(previousChildren) || !Array.isArray(nextChildren))
-    return null
+    return
 
-  if (previousChildren.length !== nextChildren.length)
-    return false
-
-  for (let index = 0; index < previousChildren.length; index++) {
+  const limit = Math.min(previousChildren.length, nextChildren.length)
+  for (let index = 0; index < limit; index++) {
     const previousChild = previousChildren[index]
     const nextChild = nextChildren[index]
-
-    if (!isParsedNodeLike(previousChild) || !isParsedNodeLike(nextChild))
-      return null
-
-    const childResult = compareCheapParsedNodesIfSafe(
-      previousChild,
-      nextChild,
-      depth + 1,
-    )
-
-    if (childResult == null)
-      return null
-
-    if (!childResult)
-      return false
+    if (previousChild === nextChild || !isParsedNodeLike(previousChild) || !isParsedNodeLike(nextChild))
+      continue
+    if (compareCheapParsedNodesIfSafe(previousChild, nextChild) === true)
+      nextChildren[index] = previousChild
+    else
+      reuseParsedDescendants(previousChild, nextChild, depth + 1)
   }
-
-  return true
 }
 
 function reuseParsedDescendants(previous: ParsedNode, next: ParsedNode, depth = 0) {
   if (previous === next || previous.type !== next.type || depth >= MAX_SIGNATURE_DEPTH)
     return
 
-  const previousRecord = previous as Record<string, unknown>
-  const nextRecord = next as Record<string, unknown>
-  for (const key of ['children', 'items', 'rows', 'cells']) {
-    const previousChildren = previousRecord[key]
-    const nextChildren = nextRecord[key]
-    if (!Array.isArray(previousChildren) || !Array.isArray(nextChildren))
-      continue
-
-    const limit = Math.min(previousChildren.length, nextChildren.length)
-    for (let index = 0; index < limit; index++) {
-      const previousChild = previousChildren[index]
-      const nextChild = nextChildren[index]
-      if (previousChild === nextChild || !isParsedNodeLike(previousChild) || !isParsedNodeLike(nextChild))
-        continue
-      if (compareCheapParsedNodesIfSafe(previousChild, nextChild) === true)
-        nextChildren[index] = previousChild
-      else
-        reuseParsedDescendants(previousChild, nextChild, depth + 1)
+  switch (previous.type) {
+    case 'text':
+    case 'inline_code':
+    case 'code_block':
+    case 'math_inline':
+    case 'math_block':
+    case 'image':
+    case 'hardbreak':
+    case 'thematic_break':
+    case 'checkbox':
+    case 'checkbox_input':
+    case 'emoji':
+    case 'reference':
+    case 'footnote_reference':
+    case 'footnote_anchor':
+      return
+    case 'list':
+      reuseDescendantArray((previous as Record<string, unknown>).items, (next as Record<string, unknown>).items, depth)
+      return
+    case 'table':
+      reuseDescendantArray((previous as Record<string, unknown>).rows, (next as Record<string, unknown>).rows, depth)
+      return
+    case 'table_row':
+      reuseDescendantArray((previous as Record<string, unknown>).cells, (next as Record<string, unknown>).cells, depth)
+      return
+    case 'paragraph':
+    case 'heading':
+    case 'list_item':
+    case 'blockquote':
+    case 'table_cell':
+    case 'strong':
+    case 'emphasis':
+    case 'strikethrough':
+    case 'highlight':
+    case 'insert':
+    case 'subscript':
+    case 'superscript':
+    case 'link':
+    case 'html_block':
+    case 'html_inline':
+    case 'footnote':
+    case 'admonition':
+    case 'vmr_container':
+      reuseDescendantArray((previous as Record<string, unknown>).children, (next as Record<string, unknown>).children, depth)
+      return
+    default: {
+      const previousRecord = previous as Record<string, unknown>
+      const nextRecord = next as Record<string, unknown>
+      reuseDescendantArray(previousRecord.children, nextRecord.children, depth)
+      reuseDescendantArray(previousRecord.items, nextRecord.items, depth)
+      reuseDescendantArray(previousRecord.rows, nextRecord.rows, depth)
+      reuseDescendantArray(previousRecord.cells, nextRecord.cells, depth)
     }
   }
 }
 
-function areTopLevelNodesStable(previous: ParsedNode | undefined, next: ParsedNode | undefined) {
+function areTopLevelNodesStable(
+  previous: ParsedNode | undefined,
+  next: ParsedNode | undefined,
+  isCustomBoundaryNode?: (node: ParsedNode) => boolean,
+) {
   if (!previous || !next)
     return false
+  const customBoundary = isCustomBoundaryNode
+    ? (isCustomBoundaryNode(previous) || isCustomBoundaryNode(next))
+    : false
   if (previous === next)
-    return true
+    return !customBoundary
   if (previous.type !== next.type)
     return false
 
   const cheapResult = compareCheapParsedNodesIfSafe(previous, next)
   if (cheapResult != null)
     return cheapResult
+
+  if (customBoundary)
+    return false
 
   return isParsedNodeStable(previous, next)
 }
@@ -892,11 +1844,15 @@ function areTopLevelNodesStableWithMetrics(
   previous: ParsedNode | undefined,
   next: ParsedNode | undefined,
   signatureTiming: ParsedNodeSignatureTimingMetrics,
+  isCustomBoundaryNode?: (node: ParsedNode) => boolean,
 ) {
   if (!previous || !next)
     return false
+  const customBoundary = isCustomBoundaryNode
+    ? (isCustomBoundaryNode(previous) || isCustomBoundaryNode(next))
+    : false
   if (previous === next)
-    return true
+    return !customBoundary
   if (previous.type !== next.type)
     return false
 
@@ -911,6 +1867,9 @@ function areTopLevelNodesStableWithMetrics(
 
   if (cheapResult != null)
     return cheapResult
+
+  if (customBoundary)
+    return false
 
   return isParsedNodeStableWithMetrics(previous, next, signatureTiming)
 }
@@ -927,12 +1886,8 @@ function findDirtyStartIndex(
     const previous = previousNodes[index]
     const next = nextNodes[index]
 
-    if (
-      (options.canReuseNode && (!options.canReuseNode(previous) || !options.canReuseNode(next)))
-      || !areTopLevelNodesStable(previous, next)
-    ) {
+    if (!areTopLevelNodesStable(previous, next, options.isCustomBoundaryNode))
       return index
-    }
   }
 
   return nextNodes.length === previousNodes.length ? -1 : limit
@@ -951,12 +1906,8 @@ function findDirtyStartIndexWithMetrics(
     const previous = previousNodes[index]
     const next = nextNodes[index]
 
-    if (
-      (options.canReuseNode && (!options.canReuseNode(previous) || !options.canReuseNode(next)))
-      || !areTopLevelNodesStableWithMetrics(previous, next, signatureTiming)
-    ) {
+    if (!areTopLevelNodesStableWithMetrics(previous, next, signatureTiming, options.isCustomBoundaryNode))
       return index
-    }
   }
 
   return nextNodes.length === previousNodes.length ? -1 : limit
@@ -998,7 +1949,7 @@ function stabilizeChunkPatch(
     const next = nodes[i - start]!
     if (previous && i !== dirty)
       reuseParsedDescendants(previous, next)
-    if (previous && reuseDirtyTail && isParsedNodeStable(previous, next)) {
+    if (previous && reuseDirtyTail && areTopLevelNodesStable(previous, next)) {
       nextNodes.push(previous)
       reusedNodeCount++
     }
@@ -1052,14 +2003,13 @@ function stabilizeParsedNodes(
     stableNodes[index] = previousNodes[index]!
 
   if (reuseDirtyTail) {
-    for (let index = dirtyStartIndex; index < nextNodes.length; index++) {
+    for (let index = dirtyStartIndex + 1; index < nextNodes.length; index++) {
       const previous = previousNodes[index]
       const next = nextNodes[index]
 
       if (
         previous
-        && (!options.canReuseNode || (options.canReuseNode(previous) && options.canReuseNode(next)))
-        && isParsedNodeStable(previous, next)
+        && areTopLevelNodesStable(previous, next, options.isCustomBoundaryNode)
       ) {
         stableNodes[index] = previous
         reusedNodeCount += 1
@@ -1113,14 +2063,13 @@ function stabilizeParsedNodesWithMetrics(
     stableNodes[index] = previousNodes[index]!
 
   if (reuseDirtyTail) {
-    for (let index = dirtyStartIndex; index < nextNodes.length; index++) {
+    for (let index = dirtyStartIndex + 1; index < nextNodes.length; index++) {
       const previous = previousNodes[index]
       const next = nextNodes[index]
 
       if (
         previous
-        && (!options.canReuseNode || (options.canReuseNode(previous) && options.canReuseNode(next)))
-        && isParsedNodeStableWithMetrics(previous, next, signatureTiming)
+        && areTopLevelNodesStableWithMetrics(previous, next, signatureTiming, options.isCustomBoundaryNode)
       ) {
         stableNodes[index] = previous
         reusedNodeCount += 1
@@ -1139,21 +2088,33 @@ function stabilizeParsedNodesWithMetrics(
   }
 }
 
-function primeParsedNodeSignatures(nodes: ParsedNode[], startIndex = 0) {
-  for (let index = Math.max(0, startIndex); index < nodes.length; index++)
-    getParsedNodeSignature(nodes[index]!)
+function primeParsedNodeSignatures(
+  nodes: ParsedNode[],
+  startIndex = 0,
+  skipNode?: (node: ParsedNode) => boolean,
+) {
+  for (let index = Math.max(0, startIndex); index < nodes.length; index++) {
+    const node = nodes[index]!
+    if (skipNode && skipNode(node))
+      continue
+    getParsedNodeSignature(node)
+  }
 }
 
 function primeParsedNodeSignaturesWithMetrics(
   nodes: ParsedNode[],
   signatureTiming: ParsedNodeSignatureTimingMetrics,
   startIndex = 0,
+  skipNode?: (node: ParsedNode) => boolean,
 ) {
   for (let index = Math.max(0, startIndex); index < nodes.length; index++) {
+    const node = nodes[index]!
+    if (skipNode && skipNode(node))
+      continue
     trackSignatureTiming(
       signatureTiming,
       'primeSignatureMs',
-      () => getParsedNodeSignature(nodes[index]!),
+      () => getParsedNodeSignature(node),
     )
   }
 }
@@ -1187,7 +2148,10 @@ export function useMarkdownParsing(
       resetStreamParseCache(chunkSession.md)
     chunkSession = undefined
   }
+  const frameCoalescingEnabled = options.frameCoalescing ?? !isTestEnvironment()
   let previousParsedNodes: ParsedNode[] = []
+  let previousRawParserNodes: ParsedNode[] = []
+  let previousCustomBoundaryIndices: number[] = []
   let previousParserCacheSemanticKey = ''
   let previousNodeReuseSemanticKey = ''
   let previousContent = ''
@@ -1196,11 +2160,20 @@ export function useMarkdownParsing(
   let customComponentBoundaryCache = new WeakMap<object, boolean>()
   const scanGlobalReferenceAppend = createGlobalReferenceScanner()
   let parseCoalesceTimer: ReturnType<typeof setTimeout> | undefined
+  let parseRafId: number | null = null
+  let hasPendingFrameContent = false
   let parseCommitCount = 0
   let parseCoalescedCount = 0
   let lastParseFlushAt = getNow()
   let parsedNodesDirtyStartIndexValue = -1
   let parsedNodesRevisionCount = 0
+
+  function resetParsedNodeHistory() {
+    previousParsedNodes = []
+    previousRawParserNodes = []
+    previousCustomBoundaryIndices = []
+    previousContent = ''
+  }
 
   function commitParsedNodesDirtyStartIndex(dirtyStartIndex: number) {
     parsedNodesDirtyStartIndexValue = Number.isInteger(dirtyStartIndex)
@@ -1217,8 +2190,42 @@ export function useMarkdownParsing(
     parseCoalesceTimer = undefined
   }
 
+  function clearParseFrame() {
+    if (parseRafId !== null) {
+      cancelScheduledAnimationFrame(parseRafId)
+      parseRafId = null
+    }
+    hasPendingFrameContent = false
+  }
+
+  function armParseFrame() {
+    if (parseRafId !== null)
+      return
+    const id = scheduleAnimationFrame(onParseFrame)
+    if (id !== null)
+      parseRafId = id
+  }
+
+  function onParseFrame() {
+    parseRafId = null
+    if (!hasPendingFrameContent)
+      return
+    hasPendingFrameContent = false
+    const nextContent = options.renderContent.value
+    if (contentToParse.value !== nextContent) {
+      contentToParse.value = nextContent
+      lastParseFlushAt = getNow()
+    }
+    // Keep steady-state bursts locked to 1 commit/vsync; if no further burst
+    // arrives before the next frame, onParseFrame sees !hasPendingFrameContent
+    // and returns cleanly to idle with zero spinning timers.
+    if (options.effectiveFinal.value !== true && contentToParse.value)
+      armParseFrame()
+  }
+
   function flushParseContent() {
     clearParseCoalesceTimer()
+    clearParseFrame()
     const nextContent = options.renderContent.value
     if (contentToParse.value !== nextContent)
       contentToParse.value = nextContent
@@ -1243,10 +2250,48 @@ export function useMarkdownParsing(
   watch(
     [options.renderContent, options.effectiveFinal, smoothStreamingEnabled],
     ([nextContent, final, smoothEnabled]) => {
-      if (contentToParse.value === nextContent)
+      if (contentToParse.value === nextContent) {
+        if (final) {
+          clearParseCoalesceTimer()
+          clearParseFrame()
+        }
+        else {
+          hasPendingFrameContent = false
+        }
         return
+      }
 
-      if (!smoothEnabled || final || shouldFlushParseImmediately(contentToParse.value, nextContent)) {
+      if (final || !nextContent) {
+        flushParseContent()
+        return
+      }
+
+      if (!smoothEnabled) {
+        if (!frameCoalescingEnabled) {
+          flushParseContent()
+          return
+        }
+
+        const current = contentToParse.value
+        const isCoalesceableAppend = parseRafId !== null
+          && current.length > 0
+          && nextContent.length >= current.length
+          && nextContent.charCodeAt(0) === current.charCodeAt(0)
+          && nextContent.charCodeAt(current.length - 1) === current.charCodeAt(current.length - 1)
+
+        if (isCoalesceableAppend) {
+          hasPendingFrameContent = true
+          parseCoalescedCount += 1
+          return
+        }
+
+        flushParseContent()
+        armParseFrame()
+        return
+      }
+
+      clearParseFrame()
+      if (shouldFlushParseImmediately(contentToParse.value, nextContent)) {
         flushParseContent()
         return
       }
@@ -1256,7 +2301,20 @@ export function useMarkdownParsing(
     { flush: 'sync', immediate: true },
   )
 
-  onScopeDispose(clearParseCoalesceTimer)
+  onScopeDispose(() => {
+    clearParseCoalesceTimer()
+    clearParseFrame()
+    discardChunkSession()
+    if (defaultMd) {
+      resetStreamParseCache(defaultMd)
+      defaultMd = null
+    }
+    for (const md of customTagCache.values())
+      resetStreamParseCache(md)
+    customTagCache.clear()
+    resetParsedNodeHistory()
+    customComponentBoundaryCache = new WeakMap<object, boolean>()
+  })
 
   const effectiveCustomHtmlTags = computed(() => {
     return mergeCustomHtmlTags(
@@ -1274,12 +2332,25 @@ export function useMarkdownParsing(
 
     const cached = customTagCache.get(key)
 
-    if (cached)
+    if (cached) {
+      customTagCache.delete(key)
+      customTagCache.set(key, cached)
       return cached
+    }
 
     const md = getMarkdown(options.instanceMsgId, {
       customHtmlTags: tags,
     })
+
+    if (customTagCache.size >= MAX_CUSTOM_TAG_MD_CACHE) {
+      const oldestKey = customTagCache.keys().next().value
+      if (oldestKey !== undefined) {
+        const evicted = customTagCache.get(oldestKey)
+        customTagCache.delete(oldestKey)
+        if (evicted)
+          resetStreamParseCache(evicted)
+      }
+    }
 
     customTagCache.set(key, md)
 
@@ -1356,10 +2427,8 @@ export function useMarkdownParsing(
 
       flushParseContent()
 
-      if (currentNodeReuseKey !== previousNodeReuseKey) {
-        previousParsedNodes = []
-        previousContent = ''
-      }
+      if (currentNodeReuseKey !== previousNodeReuseKey)
+        resetParsedNodeHistory()
     },
     { flush: 'sync' },
   )
@@ -1367,8 +2436,7 @@ export function useMarkdownParsing(
   const parsedNodes = computed<ParsedNode[]>(() => {
     if (props.nodes?.length) {
       discardChunkSession()
-      previousParsedNodes = []
-      previousContent = ''
+      resetParsedNodeHistory()
       commitParsedNodesDirtyStartIndex(0)
       return markRaw((props.nodes as unknown as ParsedNode[]).slice())
     }
@@ -1377,8 +2445,7 @@ export function useMarkdownParsing(
 
     if (!content) {
       discardChunkSession()
-      previousParsedNodes = []
-      previousContent = ''
+      resetParsedNodeHistory()
       commitParsedNodesDirtyStartIndex(-1)
       return []
     }
@@ -1406,8 +2473,7 @@ export function useMarkdownParsing(
       previousNodeReuseSemanticKey
       && currentNodeReuseSemanticKey !== previousNodeReuseSemanticKey
     ) {
-      previousParsedNodes = []
-      previousContent = ''
+      resetParsedNodeHistory()
     }
 
     const customComponents = options.customComponentsMap?.value ?? {}
@@ -1416,19 +2482,21 @@ export function useMarkdownParsing(
       previousCustomComponentsReuseKey
       && customComponentsReuseKey !== previousCustomComponentsReuseKey
     ) {
-      previousParsedNodes = []
-      previousContent = ''
+      resetParsedNodeHistory()
       customComponentBoundaryCache = new WeakMap<object, boolean>()
     }
     const hasCustomComponents = Object.keys(customComponents).length > 0
     const hasExternalNodeMutationBoundary = typeof mergedParseOptions.value.postTransformNodes === 'function'
-    if (hasExternalNodeMutationBoundary !== previousExternalNodeMutationBoundary) {
-      previousParsedNodes = []
-      previousContent = ''
-    }
+    if (hasExternalNodeMutationBoundary !== previousExternalNodeMutationBoundary)
+      resetParsedNodeHistory()
+
+    // Deduplicate prefix-extension check once per commit and share with
+    // chunkSession and scanGlobalReferenceAppend.
+    const contentExtendsPrevious = previousContent.length > 0
+      && isPrefixExtension(previousContent, content)
     const canReuseParsedNodes = !hasExternalNodeMutationBoundary
       && previousParsedNodes.length > 0
-      && content.startsWith(previousContent)
+      && contentExtendsPrevious
       && currentNodeReuseSemanticKey === previousNodeReuseSemanticKey
 
     const streamStatsBefore = collectPerformanceMetrics
@@ -1439,18 +2507,11 @@ export function useMarkdownParsing(
       ? {}
       : undefined
     const parserHasCustomExtensions = hasCustomParserExtensions(md)
-    const previousHasCustomComponentBoundary = hasCustomComponents
-      && previousParsedNodes.some(node => hasCustomComponentBoundary(
-        node,
-        customComponents,
-        customComponentBoundaryCache,
-      ))
+    // Custom-boundary nodes are isolated via deep clone before exposure, so the
+    // parser's internal structured-stream cache can never be polluted by caller
+    // mutations and remains enabled even when customComponents are registered.
     const reuseStableTopLevelNodes = !parserHasCustomExtensions
       && !hasExternalNodeMutationBoundary
-      && (
-        !hasCustomComponents
-        || (previousParsedNodes.length > 0 && !previousHasCustomComponentBoundary)
-      )
     const parseOptionsForCall = {
       ...mergedParseOptions.value,
       reuseStableTopLevelNodes,
@@ -1460,6 +2521,10 @@ export function useMarkdownParsing(
       parserMetrics?: ParserTimingMetrics
     }
 
+    const chunkSourceMatches = !chunkSession
+      || (chunkSession.source === previousContent
+        ? contentExtendsPrevious
+        : isPrefixExtension(chunkSession.source, content))
     const useChunkParser = createChunkParser
       && parseOptionsForCall.final !== true
       && parseOptionsForCall.streamParse === true
@@ -1469,11 +2534,11 @@ export function useMarkdownParsing(
       && reuseStableTopLevelNodes
       && !collectPerformanceMetrics
       && Object.keys(mergedParseOptions.value).every(key => key === 'streamParse' || key === 'final')
-      && (!chunkSession || (content.length >= chunkSession.source.length
-        && content.slice(0, chunkSession.source.length) === chunkSession.source))
+      && chunkSourceMatches
 
     let patch: ChunkPatch | undefined
     let nextParsed: ParsedNode[]
+    let rawParserReusePrefix = 0
     if (useChunkParser) {
       // The patch is relative to the last snapshot this session published to Vue.
       if (!canReuseParsedNodes || chunkSession?.source !== previousContent || chunkSession.md !== md)
@@ -1492,24 +2557,24 @@ export function useMarkdownParsing(
         chunkSession = undefined
       else
         discardChunkSession()
+      const mdState = md as unknown as Record<string, unknown>
+      mdState.__markstreamLastReusePrefixCount = 0
       nextParsed = parseMarkdownToStructure(content, md, parseOptionsForCall)
+      rawParserReusePrefix = Number(mdState.__markstreamLastReusePrefixCount) || 0
     }
     const stablePatch = patch && patch.start > 0 ? patch : undefined
     const reuseStart = collectPerformanceMetrics
       ? getNow()
       : 0
-    if (
-      !stablePatch
-      && canReuseParsedNodes
-      && !parserHasCustomExtensions
-      && !hasCustomComponents
-      && !mergedParseOptions.value.preTransformTokens
-      && !mergedParseOptions.value.postTransformTokens
-    ) {
-      const limit = Math.min(previousParsedNodes.length, nextParsed.length)
-      for (let index = 0; index < limit; index++)
-        reuseParsedDescendants(previousParsedNodes[index]!, nextParsed[index]!)
-    }
+
+    const isCustomBoundaryNode = hasCustomComponents
+      ? (node: ParsedNode) => hasCustomComponentBoundary(
+          node,
+          customComponents,
+          customComponentBoundaryCache,
+        )
+      : undefined
+
     const signatureTiming: ParsedNodeSignatureTimingMetrics | undefined = collectPerformanceMetrics
       ? {
           signatureMs: 0,
@@ -1529,29 +2594,78 @@ export function useMarkdownParsing(
     let referenceDefinitionScanChars = 0
 
     if (canReuseParsedNodes) {
+      const hasCustomHtmlTags = (mergedParseOptions.value.customHtmlTags?.length ?? 0) > 0
+      const allowDirectPrefixHandoff = !patch
+        && options.effectiveFinal.value !== true
+        && parseOptionsForCall.final !== true
+        && !props.customMarkdownIt
+        && !parserHasCustomExtensions
+        && typeof mergedParseOptions.value.preTransformTokens !== 'function'
+        && typeof mergedParseOptions.value.postTransformTokens !== 'function'
+        && typeof mergedParseOptions.value.postTransformNodes !== 'function'
+
+      const [mayAffectGlobalReferences, scannedChars] = scanGlobalReferenceAppend(
+        previousContent,
+        content,
+        contentExtendsPrevious,
+      )
+      referenceDefinitionScanChars = scannedChars
+
+      let verifiedReusePrefix = 0
+      let brokeOnCustomMutation = false
+      if (allowDirectPrefixHandoff && !mayAffectGlobalReferences) {
+        const maxRefCheck = rawParserReusePrefix > 0
+          ? Math.min(rawParserReusePrefix, previousRawParserNodes.length, nextParsed.length)
+          : (hasCustomHtmlTags ? Math.min(previousRawParserNodes.length, nextParsed.length) : 0)
+        while (
+          verifiedReusePrefix < maxRefCheck
+          && nextParsed[verifiedReusePrefix] === previousRawParserNodes[verifiedReusePrefix]
+        ) {
+          verifiedReusePrefix += 1
+        }
+        if (verifiedReusePrefix > 0 && previousCustomBoundaryIndices.length > 0) {
+          for (let i = 0; i < previousCustomBoundaryIndices.length; i++) {
+            const idx = previousCustomBoundaryIndices[i]!
+            if (idx >= verifiedReusePrefix)
+              break
+            const prevExposed = previousParsedNodes[idx]
+            const nextRaw = nextParsed[idx]
+            if (!prevExposed || !nextRaw || compareCheapParsedNodesIfSafe(prevExposed, nextRaw) !== true) {
+              verifiedReusePrefix = idx
+              brokeOnCustomMutation = true
+              break
+            }
+          }
+        }
+      }
+
+      const canUsePreviousDirtyStart = allowDirectPrefixHandoff
+        && !mayAffectGlobalReferences
+        && !hasCustomComponents
+        && !hasCustomHtmlTags
+        && parsedNodesDirtyStartIndexValue > 0
+      const baseScanStart = canUsePreviousDirtyStart ? parsedNodesDirtyStartIndexValue : 0
+      const scanStartIndex = allowDirectPrefixHandoff && !mayAffectGlobalReferences
+        ? Math.max(baseScanStart, verifiedReusePrefix)
+        : 0
+
+      if (
+        !stablePatch
+        && !parserHasCustomExtensions
+        && !hasCustomComponents
+        && !mergedParseOptions.value.preTransformTokens
+        && !mergedParseOptions.value.postTransformTokens
+      ) {
+        const limit = Math.min(previousParsedNodes.length, nextParsed.length)
+        const descendantStart = patch ? 0 : scanStartIndex
+        for (let index = descendantStart; index < limit; index++)
+          reuseParsedDescendants(previousParsedNodes[index]!, nextParsed[index]!)
+      }
+
       const stabilizeStart = collectPerformanceMetrics
         ? getNow()
         : 0
-      const [scanStartIndex, scannedChars] = hasCustomComponents
-        ? [0, 0]
-        : getStablePrefixScanStartIndex({
-            content,
-            previousContent,
-            previousDirtyStartIndex: parsedNodesDirtyStartIndexValue,
-            parseOptions: mergedParseOptions.value,
-            customMarkdownIt: props.customMarkdownIt,
-            md,
-            scanGlobalReferenceAppend,
-          })
-      referenceDefinitionScanChars = scannedChars
-      const reuseDirtyTail = scanStartIndex <= 0
-      const canReuseNode = hasCustomComponents
-        ? (node: ParsedNode) => !hasCustomComponentBoundary(
-            node,
-            customComponents,
-            customComponentBoundaryCache,
-          )
-        : undefined
+      const reuseDirtyTail = scanStartIndex <= 0 || brokeOnCustomMutation
       if (stablePatch) {
         const result = stabilizeChunkPatch(previousParsedNodes, stablePatch, reuseDirtyTail)
         parsed = result.nodes
@@ -1559,7 +2673,7 @@ export function useMarkdownParsing(
       }
       else if (signatureTiming) {
         const result = stabilizeParsedNodesWithMetrics(nextParsed, previousParsedNodes, signatureTiming, {
-          canReuseNode,
+          isCustomBoundaryNode,
           reuseDirtyTail,
           scanStartIndex: patch ? 0 : scanStartIndex,
         })
@@ -1568,7 +2682,7 @@ export function useMarkdownParsing(
       }
       else {
         const result = stabilizeParsedNodes(nextParsed, previousParsedNodes, {
-          canReuseNode,
+          isCustomBoundaryNode,
           reuseDirtyTail,
           scanStartIndex: patch ? 0 : scanStartIndex,
         })
@@ -1578,7 +2692,7 @@ export function useMarkdownParsing(
       stabilizeMs = collectPerformanceMetrics
         ? getNow() - stabilizeStart
         : 0
-      if (!reuseDirtyTail) {
+      if (canUsePreviousDirtyStart) {
         primeStartIndex = parsed.length
       }
       else {
@@ -1592,24 +2706,65 @@ export function useMarkdownParsing(
       stabilizeMetrics = getInitialStabilizeMetrics(parsed.length)
     }
 
-    if (options.effectiveFinal.value !== true) {
-      if (signatureTiming)
-        primeParsedNodeSignaturesWithMetrics(parsed, signatureTiming, primeStartIndex)
-      else
-        primeParsedNodeSignatures(parsed, primeStartIndex)
+    if (hasCustomComponents) {
+      const warmStart = canReuseParsedNodes
+        ? (stabilizeMetrics?.dirtyStartIndex != null && stabilizeMetrics.dirtyStartIndex >= 0
+            ? stabilizeMetrics.dirtyStartIndex
+            : parsed.length)
+        : 0
+
+      if (warmStart < parsed.length) {
+        // Keep previously recorded boundary indices strictly before warmStart.
+        while (
+          previousCustomBoundaryIndices.length > 0
+          && previousCustomBoundaryIndices[previousCustomBoundaryIndices.length - 1]! >= warmStart
+        ) {
+          previousCustomBoundaryIndices.pop()
+        }
+
+        let copiedForExposure = parsed !== nextParsed
+        for (let index = warmStart; index < parsed.length; index++) {
+          const node = parsed[index]!
+          const isReused = canReuseParsedNodes
+            && index < previousParsedNodes.length
+            && node === previousParsedNodes[index]
+          if (isReused) {
+            if (hasCustomComponentBoundary(node, customComponents, customComponentBoundaryCache))
+              previousCustomBoundaryIndices.push(index)
+            continue
+          }
+          if (hasCustomComponentBoundary(node, customComponents, customComponentBoundaryCache)) {
+            const exposed = cloneParsedNodeTree(node)
+            customComponentBoundaryCache.set(exposed as object, true)
+            if (!copiedForExposure) {
+              parsed = parsed.slice()
+              copiedForExposure = true
+            }
+            parsed[index] = exposed
+            previousCustomBoundaryIndices.push(index)
+          }
+        }
+      }
+      else if (parsed.length < previousParsedNodes.length) {
+        while (
+          previousCustomBoundaryIndices.length > 0
+          && previousCustomBoundaryIndices[previousCustomBoundaryIndices.length - 1]! >= parsed.length
+        ) {
+          previousCustomBoundaryIndices.pop()
+        }
+      }
+    }
+    else if (previousCustomBoundaryIndices.length > 0) {
+      previousCustomBoundaryIndices = []
     }
 
-    if (hasCustomComponents) {
-      // Only the dirty tail can contain nodes not yet in the boundary cache:
-      // reused prefix nodes were warmed in a previous commit, and a fully
-      // reused parse (dirtyStartIndex < 0) has nothing new either. Warming
-      // only the tail skips the O(prefix) WeakMap hits per streaming commit.
-      const warmStart = stabilizeMetrics?.dirtyStartIndex != null && stabilizeMetrics.dirtyStartIndex >= 0
-        ? stabilizeMetrics.dirtyStartIndex
-        : parsed.length
-      for (let index = warmStart; index < parsed.length; index++)
-        hasCustomComponentBoundary(parsed[index]!, customComponents, customComponentBoundaryCache)
+    if (options.effectiveFinal.value !== true) {
+      if (signatureTiming)
+        primeParsedNodeSignaturesWithMetrics(parsed, signatureTiming, primeStartIndex, isCustomBoundaryNode)
+      else
+        primeParsedNodeSignatures(parsed, primeStartIndex, isCustomBoundaryNode)
     }
+
     const nodeReuseMs = collectPerformanceMetrics
       ? getNow() - reuseStart
       : 0
@@ -1620,6 +2775,7 @@ export function useMarkdownParsing(
     previousExternalNodeMutationBoundary = hasExternalNodeMutationBoundary
     previousCustomComponentsReuseKey = customComponentsReuseKey
     previousParsedNodes = parsed
+    previousRawParserNodes = nextParsed
     let dirtyStartIndex = stabilizeMetrics?.dirtyStartIndex ?? 0
     if (dirtyStartIndex > 0 && parsed[parsed.length - 1]?.type === 'footnote') {
       // Footnotes are emitted after the body, so even an unchanged definition

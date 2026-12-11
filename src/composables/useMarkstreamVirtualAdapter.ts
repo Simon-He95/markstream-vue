@@ -6,7 +6,7 @@ import type {
   NodeRendererMode,
   NodeRendererProps,
 } from '../types/node-renderer-props'
-import { getCurrentScope, nextTick, onScopeDispose, reactive, ref, toRaw, toValue } from 'vue'
+import { getCurrentScope, markRaw, nextTick, onScopeDispose, reactive, ref, toRaw, toValue } from 'vue'
 import {
   getMarkdownItemChromeHeight,
   readElementOuterHeight,
@@ -360,8 +360,13 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
   const markdownLogicalHeights = reactive(new Map<string, number>()) as Map<string, number>
   const markdownLogicalHeightSources = new Map<string, MarkdownLogicalHeightSource>()
   const markdownPropsCache = new Map<string, MarkstreamVirtualMarkdownProps>()
+  const markdownPropsKeyByItem = new Map<string, string>()
   const measuredElements = new Map<string, HTMLElement>()
-  const resizeObservers = new Map<string, ResizeObserver>()
+  const observedElementKeys = new WeakMap<Element, string>()
+  let sharedResizeObserver: ResizeObserver | null = null
+  let cachedItemsSource: readonly T[] | null = null
+  let cachedItemsLength = -1
+  let itemLookupByKey: Map<string, { item: T, index: number }> | null = null
   const restoringThread = ref(false)
   const THREAD_RESTORE_SETTLE_DELAYS = [0, 80, 180, 360, 640]
   let restoreThreadSeq = 0
@@ -428,8 +433,8 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
       cancelAnimationFrame(id)
   }
 
-  function getItems() {
-    return [...toValue(options.items)]
+  function getItems(): readonly T[] {
+    return toValue(options.items)
   }
 
   function normalizeThreadKey() {
@@ -493,15 +498,33 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
     }
   }
 
-  function findCurrentItemByKey(key: string) {
-    const items = getItems()
-
+  function rebuildItemLookup(items: readonly T[]) {
+    const map = new Map<string, { item: T, index: number }>()
     for (let index = 0; index < items.length; index++) {
       const item = items[index]!
-      if (getItemKey(item, index) === key)
-        return { item, index }
+      const itemKey = getItemKey(item, index)
+      if (!map.has(itemKey))
+        map.set(itemKey, { item, index })
     }
+    cachedItemsSource = items
+    cachedItemsLength = items.length
+    itemLookupByKey = map
+    return map
+  }
 
+  function findCurrentItemByKey(key: string) {
+    const items = getItems()
+    if (!itemLookupByKey || cachedItemsSource !== items || cachedItemsLength !== items.length) {
+      return rebuildItemLookup(items).get(key) ?? null
+    }
+    const hit = itemLookupByKey.get(key)
+    if (hit) {
+      const current = items[hit.index]
+      if (current === hit.item && getItemKey(current, hit.index) === key)
+        return hit
+      // In-place array mutation detected; rebuild lookup once.
+      return rebuildItemLookup(items).get(key) ?? null
+    }
     return null
   }
 
@@ -773,9 +796,16 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
   }
 
   function cleanupMeasuredElement(key: string) {
-    resizeObservers.get(key)?.disconnect()
-    resizeObservers.delete(key)
-    measuredElements.delete(key)
+    const element = measuredElements.get(key)
+    if (element) {
+      sharedResizeObserver?.unobserve(element)
+      observedElementKeys.delete(element)
+      measuredElements.delete(key)
+      if (measuredElements.size === 0 && sharedResizeObserver) {
+        sharedResizeObserver.disconnect()
+        sharedResizeObserver = null
+      }
+    }
   }
 
   function unobserveItem(key: string) {
@@ -934,14 +964,34 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
     if (typeof ResizeObserver === 'undefined')
       return
 
-    const observer = new ResizeObserver(() => {
-      if (!element.isConnected)
-        return
-      options.virtualizer.measureElement?.(key, element)
-      reconcileItemSize(key)
-    })
-    observer.observe(element)
-    resizeObservers.set(key, observer)
+    if (!sharedResizeObserver) {
+      sharedResizeObserver = new ResizeObserver((entries) => {
+        if (!entries || entries.length === 0) {
+          for (const [entryKey, currentEl] of measuredElements) {
+            if (!currentEl.isConnected)
+              continue
+            options.virtualizer.measureElement?.(entryKey, currentEl)
+            reconcileItemSize(entryKey)
+          }
+          return
+        }
+        for (let i = 0; i < entries.length; i++) {
+          const target = entries[i]!.target
+          if (!target.isConnected)
+            continue
+          const entryKey = observedElementKeys.get(target)
+          if (!entryKey)
+            continue
+          const currentEl = measuredElements.get(entryKey)
+          if (!currentEl || currentEl !== target)
+            continue
+          options.virtualizer.measureElement?.(entryKey, currentEl)
+          reconcileItemSize(entryKey)
+        }
+      })
+    }
+    observedElementKeys.set(element, key)
+    sharedResizeObserver.observe(element)
   }
 
   function markdownProps(item: T, index: number): MarkstreamVirtualMarkdownProps {
@@ -1019,12 +1069,16 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
         if (state.sessionKey !== getSessionKey(item, index))
           return
 
-        markdownStates.set(itemKey, state)
+        markdownStates.set(itemKey, markRaw(state))
         virtualScroll.restoreState = state
         seedMarkdownLogicalHeightFromState(itemKey, state)
       },
     }
 
+    const prevCacheKey = markdownPropsKeyByItem.get(itemKey)
+    if (prevCacheKey && prevCacheKey !== cacheKey)
+      markdownPropsCache.delete(prevCacheKey)
+    markdownPropsKeyByItem.set(itemKey, cacheKey)
     markdownPropsCache.set(cacheKey, props)
     return props
   }
@@ -1149,8 +1203,9 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
     markdownLogicalHeightSources.clear()
 
     for (const [key, state] of Object.entries(states)) {
-      markdownStates.set(key, state)
-      seedMarkdownLogicalHeightFromState(key, state, {
+      const rawState = markRaw(state)
+      markdownStates.set(key, rawState)
+      seedMarkdownLogicalHeightFromState(key, rawState, {
         trustImportedState: true,
       })
     }
@@ -1289,14 +1344,17 @@ export function useMarkstreamVirtualAdapter<T = MarkstreamTimelineItem>(
     clearOuterAnchorRestoreSchedule()
     clearPendingMarkdownReconciles()
 
-    for (const observer of resizeObservers.values())
-      observer.disconnect()
-    resizeObservers.clear()
+    sharedResizeObserver?.disconnect()
+    sharedResizeObserver = null
     measuredElements.clear()
     itemSizeSources.clear()
     markdownLogicalHeights.clear()
     markdownLogicalHeightSources.clear()
     markdownPropsCache.clear()
+    markdownPropsKeyByItem.clear()
+    itemLookupByKey = null
+    cachedItemsSource = null
+    cachedItemsLength = -1
   }
 
   if (getCurrentScope())

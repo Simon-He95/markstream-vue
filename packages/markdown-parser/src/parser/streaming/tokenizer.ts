@@ -197,11 +197,15 @@ export function parseTopLevelTokens(
     : undefined
   if (stableReferences !== undefined)
     stableEnv.__markstreamStableReferences = stableReferences
-  const append = update && !options.final && previousSource !== undefined
+  const append = !options.final && previousSource !== undefined
     && source.length > previousSource.length && stream.append && stream.hasCache?.()
     && runtime.sourceExtends(previousSource, source)
     ? runtime.getSafeChunk(previousSource, source) ?? source.slice(previousSource.length)
     : undefined
+  if (append !== undefined) {
+    stableEnv.__mdtsReuseFlatListTail = true
+    stableEnv.__mdtsReuseListInline = true
+  }
   let tokens: Token[]
   try {
     tokens = append === undefined
@@ -211,10 +215,15 @@ export function parseTopLevelTokens(
   finally {
     if (update)
       delete stableEnv.__mdtsReuseStableBlocks
+    if (append !== undefined) {
+      delete stableEnv.__mdtsReuseFlatListTail
+      delete stableEnv.__mdtsReuseListInline
+    }
     if (stableReferences !== undefined)
       delete stableEnv.__markstreamStableReferences
   }
-  const range = update || stableReferences !== undefined ? stream.lastUpdate?.() : undefined
+  const range = stream.lastUpdate?.()
+  runtime.lastTokenizerTokenStart = range?.tokenStart
   if (update) {
     update.tokenStart = range?.tokenStart ?? 0
     update.coreSourceStart = range ? range.coreSourceStart : 0

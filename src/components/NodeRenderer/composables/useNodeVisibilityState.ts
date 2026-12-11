@@ -1,6 +1,6 @@
-import type { Ref } from 'vue'
+import type { Ref, ShallowRef } from 'vue'
 import type { VisibilityHandle } from '../../../composables/viewportPriority'
-import { ref } from 'vue'
+import { shallowRef, triggerRef } from 'vue'
 
 export interface NodeVisibilityStateOptions {
   isClient: boolean
@@ -11,7 +11,7 @@ export interface NodeVisibilityStateOptions {
 }
 
 export interface NodeVisibilityState {
-  visibleNodeIndices: Ref<Set<number>>
+  visibleNodeIndices: ShallowRef<Set<number>> | Ref<Set<number>>
   nodeVisibilityHandles: Map<number, VisibilityHandle>
   nodeVisibilityWatchStops: Map<number, () => void>
   nodeVisibilityFallbackTimers: Map<number, number>
@@ -29,7 +29,7 @@ export function useNodeVisibilityState(
 ): NodeVisibilityState {
   const { isClient } = options
 
-  const visibleNodeIndices = ref<Set<number>>(new Set())
+  const visibleNodeIndices = shallowRef<Set<number>>(new Set())
   const nodeVisibilityHandles = new Map<number, VisibilityHandle>()
   const nodeVisibilityWatchStops = new Map<number, () => void>()
   const nodeVisibilityFallbackTimers = new Map<number, number>()
@@ -71,18 +71,16 @@ export function useNodeVisibilityState(
       if (hasIndex)
         return
 
-      const next = new Set(current)
-      next.add(index)
-      visibleNodeIndices.value = next
+      current.add(index)
+      triggerRef(visibleNodeIndices)
       return
     }
 
     if (!hasIndex)
       return
 
-    const next = new Set(current)
-    next.delete(index)
-    visibleNodeIndices.value = next
+    current.delete(index)
+    triggerRef(visibleNodeIndices)
   }
 
   function markNodeVisible(index: number, visible = true) {
@@ -131,14 +129,17 @@ export function useNodeVisibilityState(
     if (!visibleNodeIndices.value.size)
       return
 
-    const next = new Set<number>()
-
-    for (const index of visibleNodeIndices.value) {
-      if (index < maxIndex)
-        next.add(index)
+    const current = visibleNodeIndices.value
+    let changed = false
+    for (const index of current) {
+      if (index >= maxIndex) {
+        current.delete(index)
+        changed = true
+      }
     }
 
-    visibleNodeIndices.value = next
+    if (changed)
+      triggerRef(visibleNodeIndices)
   }
 
   function destroyNodeVisibilityState() {

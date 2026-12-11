@@ -159,8 +159,8 @@ export function getSafeMarkdown(runtime: ParserRuntime, sourceMarkdown: string, 
     // `\n(abla|eq|ot|exists)` / `\r(ight|ho)`) made the two index spaces
     // diverge and silently dropped/repeated chars at the seam.
     const windowStart = Math.max(0, previous.source.length - tailLength)
-    const cachedTail = update?.previous === previous.source ? previous.unchangedRawTail : undefined
-    const window = update && cachedTail !== undefined
+    const cachedTail = previous.unchangedRawTail
+    const window = update && update.previous === previous.source && cachedTail !== undefined
       ? cachedTail + update.chunk
       : sourceMarkdown.slice(windowStart)
     const transformed = transformStreamingSafeMarkdown(window, isFinal, options)
@@ -179,15 +179,13 @@ export function getSafeMarkdown(runtime: ParserRuntime, sourceMarkdown: string, 
       extendsPreviousSafeMarkdown = true
       if (transformed === window && (cachedTail !== undefined || previous.safeMarkdown === previous.source)) {
         safeMarkdown = sourceMarkdown
-        if (update) {
-          rawTail = window.slice(-tailLength)
-          if (previous.noMathBoundaryOpener !== false) {
-            const mathWindow = previous.noMathBoundaryOpener ? window : sourceMarkdown
-            noMathBoundaryOpener = !mathWindow.includes('$$') && !mathWindow.includes('\\[')
-          }
-          if (update.previous === previous.source)
-            update.safeChunk = update.chunk
+        rawTail = window.slice(-tailLength)
+        if (previous.noMathBoundaryOpener !== false) {
+          const mathWindow = previous.noMathBoundaryOpener ? window : sourceMarkdown
+          noMathBoundaryOpener = !mathWindow.includes('$$') && !mathWindow.includes('\\[')
         }
+        if (update && update.previous === previous.source)
+          update.safeChunk = update.chunk
       }
       else {
         safeMarkdown = previous.safeMarkdown.slice(0, previous.safeMarkdown.length - overlapLength) + transformed
@@ -199,6 +197,10 @@ export function getSafeMarkdown(runtime: ParserRuntime, sourceMarkdown: string, 
   }
   else {
     safeMarkdown = transformStreamingSafeMarkdown(sourceMarkdown, isFinal, options)
+    if (!isFinal && !options.isFragment && !options.customHtmlTags?.length && safeMarkdown === sourceMarkdown) {
+      rawTail = sourceMarkdown.slice(-tailLength)
+      noMathBoundaryOpener = !sourceMarkdown.includes('$$') && !sourceMarkdown.includes('\\[')
+    }
   }
 
   // The tolerant-math boundary scan carries incremental fence/math state in

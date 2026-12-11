@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
-import ListItemNode from '../ListItemNode'
+import ListItemNode from '../ListItemNode/ListItemNode.vue'
 
 // 节点子元素类型
 interface NodeChild {
@@ -51,7 +51,7 @@ const listItemComponent = computed(() => {
       :is="listItemComponent"
       v-for="(item, index) in node.items"
       :key="`${indexKey || 'list'}-${index}`"
-      v-bind="{ showTooltips }"
+      :show-tooltips="showTooltips"
       :node="item"
       :custom-id="customId"
       :index-key="`${indexKey || 'list'}-${index}`"

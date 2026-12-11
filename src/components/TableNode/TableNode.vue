@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SimpleInlineNode } from 'markstream-core'
 import { getPlainTextContent, resolveSimpleInlineChildren } from 'markstream-core'
-import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
 import NodeRenderer from '../NodeRenderer'
 import SimpleInlineRenderer from '../SimpleInlineRenderer'
@@ -78,6 +78,8 @@ provide('markstreamShowTooltips', computed(() => props.showTooltips))
 provide('markstreamFade', computed(() => props.fade))
 
 const customComponents = useCustomNodeComponents(() => props.customId)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const mountedFinal = inheritedTextFinal?.value === true
 const hasTextOverride = computed(() =>
   Boolean((customComponents.value as any).text),
 )
@@ -85,7 +87,7 @@ const hasParagraphOverride = computed(() =>
   Boolean((customComponents.value as any).paragraph),
 )
 function canRenderPlainTextCell() {
-  return props.fade === false && !hasTextOverride.value
+  return (props.fade === false || mountedFinal) && !hasTextOverride.value
 }
 
 const simpleCellCache = new WeakMap<TableCellNode, {

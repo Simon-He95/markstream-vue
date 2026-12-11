@@ -348,7 +348,11 @@ export function provideViewportPriority(
       targets.set(el, data)
       observer.bucket.targets.set(el, data)
       observer.bucket.io.observe(el)
-      scheduleTargetRefresh()
+      // Only schedule a follow-up root refresh when we fell back to viewport
+      // (`root === null`); an already-resolved scrollable root stays valid until
+      // layout changes explicitly call `register.refresh()`.
+      if (observer.key.startsWith('viewport\u0000'))
+        scheduleTargetRefresh()
       if (opts?.allowIdle !== false) {
         idleQueue.add(el)
         scheduleIdleDrain()

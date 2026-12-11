@@ -1176,7 +1176,8 @@ export function useMarkdownParsing(
   options: MarkdownParsingOptions,
   createChunkParser?: CreateChunkParser,
 ): MarkdownParsingState {
-  const defaultMd = getMarkdown(options.instanceMsgId)
+  let defaultMd: MarkdownIt | null = null
+  const getDefaultMd = () => (defaultMd ??= getMarkdown(options.instanceMsgId))
   const customTagCache = new Map<string, MarkdownIt>()
   const smoothStreamingEnabled = options.smoothStreamingEnabled ?? computed(() => false)
   const contentToParse = ref(options.renderContent.value)
@@ -1269,7 +1270,7 @@ export function useMarkdownParsing(
     const { key, tags } = resolveCustomHtmlTags(effectiveCustomHtmlTags.value)
 
     if (!key)
-      return defaultMd
+      return getDefaultMd()
 
     const cached = customTagCache.get(key)
 

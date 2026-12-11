@@ -15,6 +15,12 @@ const Segmenter = (Intl as unknown as {
 const wordSegmenter = Segmenter ? new Segmenter(undefined, { granularity: 'word' }) : null
 const MAX_WORDS_PER_UPDATE = 64
 
+function isAsciiWordChar(code: number) {
+  return (code >= 48 && code <= 57) // 0-9
+    || (code >= 65 && code <= 90) // A-Z
+    || (code >= 97 && code <= 122) // a-z
+}
+
 function splitWords(text: string): string[] {
   const words: string[] = []
   let ascii = true
@@ -24,10 +30,28 @@ function splitWords(text: string): string[] {
       break
     }
   }
-  const parts = ascii || !wordSegmenter
-    ? Array.from(text.matchAll(/[a-z0-9]+|[^a-z0-9]+/gi), ([segment]) => ({ segment, isWordLike: /^[a-z0-9]/i.test(segment) }))
-    : wordSegmenter.segment(text)
-  for (const { segment, isWordLike } of parts) {
+  if (ascii || !wordSegmenter) {
+    let i = 0
+    const len = text.length
+    while (i < len) {
+      const start = i
+      const wordLike = isAsciiWordChar(text.charCodeAt(i))
+      i++
+      if (wordLike) {
+        while (i < len && isAsciiWordChar(text.charCodeAt(i))) i++
+      }
+      else {
+        while (i < len && !isAsciiWordChar(text.charCodeAt(i))) i++
+      }
+      const segment = text.slice(start, i)
+      if (wordLike || !words.length)
+        words.push(segment)
+      else
+        words[words.length - 1] += segment
+    }
+    return words
+  }
+  for (const { segment, isWordLike } of wordSegmenter.segment(text)) {
     if (isWordLike || !words.length)
       words.push(segment)
     else

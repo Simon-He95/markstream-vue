@@ -1,6 +1,6 @@
-import type { ComputedRef, Ref } from 'vue'
+import type { ComputedRef, Ref, ShallowRef } from 'vue'
 import type { MarkstreamInternalHeightCache } from '../../../types/node-renderer-props'
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, shallowRef } from 'vue'
 
 export interface HeightMeasurementsOptions {
   onHeightRecorded?: (index?: number) => void
@@ -13,8 +13,8 @@ export interface HeightMeasurements {
     count: number
   }
   heightTreeSize: Ref<number>
-  heightSumTree: Ref<number[]>
-  heightKnownTree: Ref<number[]>
+  heightSumTree: ShallowRef<number[]>
+  heightKnownTree: ShallowRef<number[]>
   averageNodeHeight: ComputedRef<number>
 
   resetHeightMeasurements: () => void
@@ -36,8 +36,8 @@ export function useHeightMeasurements(
   const nodeHeights = reactive<Record<number, number>>({})
   const heightStats = reactive({ total: 0, count: 0 })
   const heightTreeSize = ref(0)
-  const heightSumTree = ref<number[]>([])
-  const heightKnownTree = ref<number[]>([])
+  const heightSumTree = shallowRef<number[]>([])
+  const heightKnownTree = shallowRef<number[]>([])
 
   function resetHeightMeasurements() {
     for (const key of Object.keys(nodeHeights))

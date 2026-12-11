@@ -252,7 +252,9 @@ export function structureGenericHtmlBlockChildren(
     return node
   }
 
-  return nodes.map(processNode)
+  for (let i = 0; i < nodes.length; i++)
+    processNode(nodes[i])
+  return nodes
 }
 
 export function hasTopLevelHtmlBlock(nodes: ParsedNode[], start = 0) {
@@ -338,7 +340,7 @@ export function combineStructuredDetailsHtmlBlocks(
     const nodeRaw = getMergeableNodeRaw(node)
     let nodePos = -1
     if (nodeRaw) {
-      nodePos = source.indexOf(nodeRaw, cursor)
+      nodePos = findNodeRawPosition(node, nodeRaw, source, cursor, context)
       if (nodePos !== -1)
         cursor = nodePos + nodeRaw.length
     }
@@ -370,6 +372,28 @@ export function combineStructuredDetailsHtmlBlocks(
         closeIndex = j
         break
       }
+    }
+
+    // Fast path: check the stitched-details cache BEFORE scanning source or
+    // slicing substrings when a previously closed reused details opener sits at
+    // the exact same source offset with identical raw content.
+    const stitchCache = canReuseStructuredStreamNodes(options)
+      ? options.runtime?.detailsStitchCache
+      : undefined
+    const cachedDetails = stitchCache?.get(node)
+    if (cachedDetails
+      && cachedDetails.explicitClose
+      && cachedDetails.openStart === openStart
+      && cachedDetails.openRaw === openRaw
+      && source.startsWith(cachedDetails.mergedRaw, openStart)
+      && (cachedDetails.mergedRaw.endsWith('\n')
+        || cachedDetails.closeSliceEnd === source.length
+        || (source.charCodeAt(cachedDetails.closeSliceEnd) !== 10 && source.charCodeAt(cachedDetails.closeSliceEnd) !== 13))) {
+      merged.push(cachedDetails.node)
+      cursor = cachedDetails.closeSliceEnd
+      if (closeIndex !== -1)
+        i = closeIndex
+      continue
     }
 
     const exact = findNextHtmlBlockFromSource(source, 'details', openStart)
@@ -415,18 +439,6 @@ export function combineStructuredDetailsHtmlBlocks(
       ? source.slice(openStart, closeSliceEnd)
       : source.slice(openStart)
 
-    // Cached path: a reused (stable-prefix) details opener keeps the same node
-    // identity across appends, and its middle source is unchanged, so the
-    // stitched output from a previous append can be reused instead of
-    // re-parsing + re-rendering the whole (unchanged) middle on every commit.
-    // Only consulted when the current top-level parse actually reused nodes;
-    // on full-reparse commits the opener objects are fresh, so a cache lookup
-    // would be pure overhead.
-    const stitchCache = canReuseStructuredStreamNodes(options)
-      && (options.runtime?.structuredReuseTailStart ?? 0) > 0
-      ? options.runtime?.detailsStitchCache
-      : undefined
-    const cachedDetails = stitchCache?.get(node)
     if (cachedDetails
       && cachedDetails.openRaw === openRaw
       && cachedDetails.explicitClose === explicitClose
@@ -522,7 +534,7 @@ export function combineStructuredDetailsHtmlBlocks(
     // caching it would return a stale (still-loading) node once its close
     // arrives (the open-to-closed transition can share the same middleSource).
     if (stitchCache && explicitClose)
-      stitchCache.set(node, { openRaw, explicitClose, closeSliceEnd, middleSource, node: detailsNode })
+      stitchCache.set(node, { openRaw, openStart, explicitClose, closeSliceEnd, middleSource, mergedRaw, node: detailsNode })
 
     merged.push(detailsNode)
 

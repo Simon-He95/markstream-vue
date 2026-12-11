@@ -196,51 +196,87 @@ function fixLinkToken(tokens: MarkdownToken[], raw?: string): MarkdownToken[] {
   if (tokens.length < 3)
     return tokens
 
-  const hasInlineCode = tokens.some(token => token.type === 'code_inline')
-  const fullwidthParenDepthAtLink = new Map<MarkdownToken, number>()
-  let fullwidthParenDepth = 0
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index]
-    if (token.type === 'link_open') {
-      let closeIndex = -1
-      for (let candidate = index + 1; candidate < tokens.length; candidate++) {
-        if (tokens[candidate]?.type === 'link_close') {
-          closeIndex = candidate
-          break
-        }
-      }
+  let hasInlineCode = false
+  let hasLinkifyOpen = false
+  let hasLinkOrEmCandidate = false
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const tk = tokens[idx]
+    const type = tk?.type
+    if (type === 'code_inline') {
+      hasInlineCode = true
+    }
+    else if (type === 'link_open') {
+      hasLinkOrEmCandidate = true
+      if (tk.markup === 'linkify')
+        hasLinkifyOpen = true
+    }
+    else if (type === 'link_close' || type === 'link' || type === 'em_open') {
+      hasLinkOrEmCandidate = true
+    }
+    else if (!hasLinkOrEmCandidate && type === 'text' && typeof tk.content === 'string' && tk.content.includes('](')) {
+      hasLinkOrEmCandidate = true
+    }
+  }
+  if (!hasLinkOrEmCandidate)
+    return tokens
 
-      if (closeIndex !== -1 && token.markup === 'linkify') {
-        fullwidthParenDepthAtLink.set(token, fullwidthParenDepth)
-        const linkText = collectLinkifyText(tokens, index, closeIndex)
-        const stopAt = fullwidthParenDepth > 0 && linkText
-          ? firstUnmatchedFullwidthClosingParen(linkText)
-          : -1
-        if (stopAt !== -1 && linkText) {
-          for (const char of linkText.slice(stopAt)) {
-            if (char === '（')
-              fullwidthParenDepth++
-            else if (char === '）' && fullwidthParenDepth > 0)
-              fullwidthParenDepth--
+  const fullwidthParenDepthAtLink = hasLinkifyOpen ? new Map<MarkdownToken, number>() : undefined
+  if (fullwidthParenDepthAtLink) {
+    let fullwidthParenDepth = 0
+    for (let index = 0; index < tokens.length; index++) {
+      const token = tokens[index]
+      if (token.type === 'link_open') {
+        let closeIndex = -1
+        for (let candidate = index + 1; candidate < tokens.length; candidate++) {
+          if (tokens[candidate]?.type === 'link_close') {
+            closeIndex = candidate
+            break
           }
         }
-      }
 
-      if (closeIndex !== -1)
-        index = closeIndex
-      continue
-    }
-    if (token.type !== 'text' || typeof token.content !== 'string')
-      continue
-    for (const char of token.content) {
-      if (char === '（')
-        fullwidthParenDepth++
-      else if (char === '）' && fullwidthParenDepth > 0)
-        fullwidthParenDepth--
+        if (closeIndex !== -1 && token.markup === 'linkify') {
+          fullwidthParenDepthAtLink.set(token, fullwidthParenDepth)
+          const linkText = collectLinkifyText(tokens, index, closeIndex)
+          const stopAt = fullwidthParenDepth > 0 && linkText
+            ? firstUnmatchedFullwidthClosingParen(linkText)
+            : -1
+          if (stopAt !== -1 && linkText) {
+            for (let ci = stopAt; ci < linkText.length; ci++) {
+              const code = linkText.charCodeAt(ci)
+              if (code === 0xFF08)
+                fullwidthParenDepth++
+              else if (code === 0xFF09 && fullwidthParenDepth > 0)
+                fullwidthParenDepth--
+            }
+          }
+        }
+
+        if (closeIndex !== -1)
+          index = closeIndex
+        continue
+      }
+      if (token.type !== 'text' || typeof token.content !== 'string')
+        continue
+      const content = token.content
+      for (let ci = 0; ci < content.length; ci++) {
+        const code = content.charCodeAt(ci)
+        if (code === 0xFF08)
+          fullwidthParenDepth++
+        else if (code === 0xFF09 && fullwidthParenDepth > 0)
+          fullwidthParenDepth--
+      }
     }
   }
 
-  const linkifyDemotionContext = inferLinkifyDemotionContext(raw)
+  let linkifyDemotionContextResolved = false
+  let cachedLinkifyDemotionContext: ReturnType<typeof inferLinkifyDemotionContext>
+  const getLinkifyDemotionContext = () => {
+    if (!linkifyDemotionContextResolved) {
+      linkifyDemotionContextResolved = true
+      cachedLinkifyDemotionContext = inferLinkifyDemotionContext(raw)
+    }
+    return cachedLinkifyDemotionContext
+  }
   for (let i = 0; i <= tokens.length - 1; i++) {
     if (i < 0) {
       i = 0
@@ -266,7 +302,7 @@ function fixLinkToken(tokens: MarkdownToken[], raw?: string): MarkdownToken[] {
           && curToken.markup === 'linkify'
           && linkText
           && !isDecodedFromRawPunycode(linkText, href, raw)
-          && shouldDemoteFilenameLikeLinkify(linkText, linkifyDemotionContext)
+          && shouldDemoteFilenameLikeLinkify(linkText, getLinkifyDemotionContext())
         ) {
           tokens.splice(i, closeIdx - i + 1, textToken(linkText))
           continue
@@ -276,7 +312,7 @@ function fixLinkToken(tokens: MarkdownToken[], raw?: string): MarkdownToken[] {
         if (
           curToken.markup === 'linkify'
           && linkText?.includes('）')
-          && (fullwidthParenDepthAtLink.get(curToken) ?? 0) > 0
+          && (fullwidthParenDepthAtLink?.get(curToken) ?? 0) > 0
         ) {
           const fullwidthParenStop = firstUnmatchedFullwidthClosingParen(linkText)
           if (fullwidthParenStop !== -1 && (stopAt === -1 || fullwidthParenStop < stopAt))

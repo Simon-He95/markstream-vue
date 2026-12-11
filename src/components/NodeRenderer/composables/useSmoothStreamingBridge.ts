@@ -27,29 +27,43 @@ export function useSmoothStreamingBridge(
   props: Readonly<NodeRendererProps>,
   options: SmoothStreamingBridgeOptions,
 ): SmoothStreamingBridge {
-  const smoothStream = useSmoothMarkdownStream({
-    ...RENDERER_STREAM_DEFAULTS,
-    ...props.smoothStreamingOptions,
-    // Animated streams must also pace large chunks instead of revealing a
-    // whole paragraph in the same animation frame.
-    burstInitialContent: props.fade === false && !isTypewriterEnabled(props.typewriter),
-  })
   const flush = props.smoothStreamingOptions?.flushOnFinish !== false
-
   const finalReady = ref(false)
-  const bridge = createRendererStreamBridge({
-    ...smoothStream,
-    getSnapshot: () => ({ source: smoothStream.source.value, pendingChars: smoothStream.pendingChars.value, caughtUp: smoothStream.caughtUp.value }),
-  }, {
-    flushOnFinish: flush,
-    commit: async (work) => {
-      work()
-      await nextTick()
-    },
-    measure: options.measureFinalCommit,
-    onReady: (value) => { finalReady.value = value },
+
+  let smoothStreamInstance: ReturnType<typeof useSmoothMarkdownStream> | null = null
+  let bridgeInstance: ReturnType<typeof createRendererStreamBridge> | null = null
+
+  function ensureStreamBridge() {
+    if (bridgeInstance && smoothStreamInstance)
+      return { smoothStream: smoothStreamInstance, bridge: bridgeInstance }
+
+    const smoothStream = useSmoothMarkdownStream({
+      ...RENDERER_STREAM_DEFAULTS,
+      ...props.smoothStreamingOptions,
+      // Animated streams must also pace large chunks instead of revealing a
+      // whole paragraph in the same animation frame.
+      burstInitialContent: props.fade === false && !isTypewriterEnabled(props.typewriter),
+    })
+    const bridge = createRendererStreamBridge({
+      ...smoothStream,
+      getSnapshot: () => ({ source: smoothStream.source.value, pendingChars: smoothStream.pendingChars.value, caughtUp: smoothStream.caughtUp.value }),
+    }, {
+      flushOnFinish: flush,
+      commit: async (work) => {
+        work()
+        await nextTick()
+      },
+      measure: options.measureFinalCommit,
+      onReady: (value) => { finalReady.value = value },
+    })
+    smoothStreamInstance = smoothStream
+    bridgeInstance = bridge
+    return { smoothStream, bridge }
+  }
+
+  onScopeDispose(() => {
+    bridgeInstance?.dispose()
   })
-  onScopeDispose(bridge.dispose)
 
   const smoothStreamingEligible = computed(() => {
     if (props.smoothStreaming === false)
@@ -85,9 +99,9 @@ export function useSmoothStreamingBridge(
   })
 
   const renderContent = computed(() => {
-    return smoothStreamingEnabled.value
-      ? smoothStream.visible.value
-      : (props.content ?? '')
+    if (!smoothStreamingEnabled.value)
+      return props.content ?? ''
+    return ensureStreamBridge().smoothStream.visible.value
   })
 
   const requestedFinal = computed<boolean | undefined>(() => {
@@ -98,8 +112,11 @@ export function useSmoothStreamingBridge(
   const effectiveFinal = computed<boolean | undefined>(() => {
     const finalRequested = requestedFinal.value
 
-    if (smoothStreamingEnabled.value && finalRequested != null)
-      return finalRequested ? finalReady.value && smoothStream.caughtUp.value : false
+    if (smoothStreamingEnabled.value && finalRequested != null) {
+      if (!bridgeInstance || !smoothStreamInstance)
+        return finalRequested
+      return finalRequested ? finalReady.value && smoothStreamInstance.caughtUp.value : false
+    }
 
     return finalRequested
   })
@@ -107,18 +124,37 @@ export function useSmoothStreamingBridge(
   watch(
     [() => props.content, () => props.nodes, smoothStreamingEnabled, requestedFinal],
     ([content, nodes, enabled, finalRequested]) => {
-      bridge.update(content ?? '', !!nodes?.length, enabled, finalRequested, props.fade !== false)
+      const hasNodes = !!nodes?.length
+      // Fast path for nested `:nodes` renderers and renderers where smooth
+      // streaming is not eligible (e.g. `smoothStreaming: false`, default
+      // `maxLiveNodes > 0` non-typewriter): skip allocating smooth-stream +
+      // bridge state completely. When `smoothStreamingEligible` IS true, seed
+      // the bridge before mount so initial static content is never paced on
+      // the post-mount transition.
+      if (!bridgeInstance && (hasNodes || (!enabled && !smoothStreamingEligible.value))) {
+        finalReady.value = !hasNodes && finalRequested === true
+        return
+      }
+      ensureStreamBridge().bridge.update(content ?? '', hasNodes, enabled, finalRequested, props.fade !== false)
     },
     { immediate: true },
   )
 
   return {
-    smoothStream,
+    get smoothStream() {
+      return ensureStreamBridge().smoothStream
+    },
     smoothStreamingEligible,
     smoothStreamingEnabled,
     renderContent,
     requestedFinal,
     effectiveFinal,
-    scheduleFinalCleanup: bridge.scheduleCleanup,
+    scheduleFinalCleanup: (work: () => void) => {
+      if (!bridgeInstance) {
+        work()
+        return
+      }
+      bridgeInstance.scheduleCleanup(work)
+    },
   }
 }

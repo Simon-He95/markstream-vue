@@ -5,7 +5,7 @@ import { shouldOpenLinkInNewTab } from 'stream-markdown-parser'
 import { computed, inject, onBeforeUnmount, useAttrs, watch } from 'vue'
 import { hideTooltip, showTooltipForAnchor } from '../../composables/useSingletonTooltip'
 import { sanitizeAttrs } from '../../utils/htmlRenderer'
-import { useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import EmphasisNode from '../EmphasisNode/EmphasisNode.vue'
 import HtmlInlineNode from '../HtmlInlineNode'
 import ImageNode from '../ImageNode'
@@ -20,6 +20,15 @@ import TextNode from '../TextNode'
 const props = withDefaults(defineProps<LinkNodeProps>(), {
   showTooltip: true,
 })
+const DEFAULT_LINK_CSS_VARS: Readonly<Record<string, string>> = Object.freeze({
+  '--underline-height': '2px',
+  '--underline-bottom': '-3px',
+  '--underline-opacity': '0.35',
+  '--underline-rest-opacity': '0.175',
+  '--underline-duration': '1.6s',
+  '--underline-timing': 'ease-in-out',
+  '--underline-iteration': 'infinite',
+})
 const inheritedShowTooltips = inject<{ value?: boolean } | undefined>('markstreamShowTooltips', undefined)
 
 const tooltipEnabled = computed(() => {
@@ -30,6 +39,17 @@ const tooltipEnabled = computed(() => {
 })
 
 const cssVars = computed(() => {
+  if (
+    props.underlineBottom === undefined
+    && props.underlineHeight === undefined
+    && props.animationOpacity === undefined
+    && props.animationDuration === undefined
+    && props.animationTiming === undefined
+    && props.animationIteration === undefined
+    && !props.color
+  ) {
+    return DEFAULT_LINK_CSS_VARS
+  }
   const bottom = props.underlineBottom !== undefined
     ? (typeof props.underlineBottom === 'number' ? `${props.underlineBottom}px` : String(props.underlineBottom))
     : '-3px'
@@ -53,17 +73,18 @@ const cssVars = computed(() => {
 // Available node components for child rendering
 const customComponents = useCustomNodeComponents(() => props.customId)
 
-const nodeComponents = computed(() => ({
-  text: TextNode,
-  strong: StrongNode,
-  strikethrough: StrikethroughNode,
-  emphasis: EmphasisNode,
-  image: ImageNode,
-  html_inline: HtmlInlineNode,
-  inline_code: InlineCodeNode,
-  math_inline: MathInlineNodeAsync,
-  ...customComponents.value,
-}))
+const nodeComponents = computed(() =>
+  getMergedNodeComponents('link', () => ({
+    text: TextNode,
+    strong: StrongNode,
+    strikethrough: StrikethroughNode,
+    emphasis: EmphasisNode,
+    image: ImageNode,
+    html_inline: HtmlInlineNode,
+    inline_code: InlineCodeNode,
+    math_inline: MathInlineNodeAsync,
+  }), customComponents.value),
+)
 
 // forward any non-prop attributes (e.g. custom-id) to the rendered element
 const attrs = useAttrs()

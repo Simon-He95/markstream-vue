@@ -21,7 +21,7 @@ import type {
 } from '../../types/node-renderer-props'
 import type { VirtualHeightSummary } from './composables/useHeightModel'
 import { resolvePreCodeVisualOptions } from 'markstream-core'
-import { computed, defineAsyncComponent, getCurrentInstance, inject, markRaw, mergeProps, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, triggerRef, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, getCurrentInstance, inject, markRaw, mergeProps, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, toRaw, triggerRef, watch, watchEffect } from 'vue'
 import AdmonitionNode from '../../components/AdmonitionNode'
 import BlockquoteNode from '../../components/BlockquoteNode'
 import CheckboxNode from '../../components/CheckboxNode'
@@ -183,8 +183,15 @@ function emitMouseoutRaw(event: MouseEvent) {
 const instance = getCurrentInstance()
 const inheritedNestedRendererProps = inject<{ value?: Partial<NodeRendererProps> } | undefined>('markstreamNestedRendererProps', undefined)
 
+const kebabCasePropCache = new Map<string, string>()
+
 function toKebabCase(value: string) {
-  return value.replace(/[A-Z]/g, match => `-${match.toLowerCase()}`)
+  let cached = kebabCasePropCache.get(value)
+  if (cached === undefined) {
+    cached = value.replace(/[A-Z]/g, match => `-${match.toLowerCase()}`)
+    kebabCasePropCache.set(value, cached)
+  }
+  return cached
 }
 
 function hasOwnRendererProp(key: keyof NodeRendererProps) {
@@ -1014,8 +1021,8 @@ function consumeVirtualBottomProgrammaticScrollGuard(box: { scrollTop: number })
 
 let heightModel: ReturnType<typeof useHeightModel>
 
-function markFallbackHeightPrefixDirty(fromIndex?: number) {
-  heightModel.markFallbackHeightPrefixDirty(fromIndex)
+function markFallbackHeightPrefixDirty(fromIndex?: number, singleIndex?: boolean) {
+  heightModel.markFallbackHeightPrefixDirty(fromIndex, singleIndex)
 }
 
 function getFallbackNodeHeight(index: number) {
@@ -1084,7 +1091,7 @@ const {
   fenwickRangeSum,
 } = useHeightMeasurements({
   onHeightRecorded: (index) => {
-    markFallbackHeightPrefixDirty(index ?? 0)
+    markFallbackHeightPrefixDirty(index ?? 0, index != null)
     if (virtualScrollEnabled.value)
       resetVirtualSettleConfirmation()
     if (activeRestoreAnchor.value)
@@ -1787,7 +1794,7 @@ function isParagraphTextEstimateAffectedByCustomComponent(node: ParsedNode) {
 }
 
 function estimateNodeHeight(node: ParsedNode, index: number, width: number) {
-  const measuredHeight = nodeHeights[index]
+  const measuredHeight = toRaw(nodeHeights)[index]
   const hasMeasuredHeight = typeof measuredHeight === 'number' && measuredHeight > 0
 
   if (
@@ -5469,6 +5476,7 @@ onBeforeUnmount(() => {
   clearVirtualMetricsSchedule()
   cleanupScrollListener()
   cancelScheduledFocusSync()
+  textStreamState.clear()
 })
 
 const MermaidBlockNodeInnerAsync = defineAsyncComponent({
@@ -5803,6 +5811,8 @@ function getRenderedItemGlobalSignature(): readonly unknown[] {
     // they change.
     rendererProps.customId,
     rendererProps.isDark,
+    renderAsFragment.value,
+    rendererProps.domMode,
     preCodeBlockBindings.value,
     codeBlockBindings.value,
     customCodeBlockBindings.value,
@@ -5942,7 +5952,8 @@ function buildRenderedItem(item: { node: ParsedNode, index: number }, globalSign
     && resolvedRenderCodeBlocksAsPre.value
     && component === PreCodeBlockAsync
     && !getCustomCodeLanguageComponent(customComponentsMap.value, language)
-  let bindings = { ...getBindingsFor(node, language, component) } as Record<string, unknown>
+  const baseBindings = getBindingsFor(node, language, component) as Record<string, unknown>
+  let bindings = baseBindings
   const estimatedHeight = heightEstimationActive.value ? estimatedNodeHeights.value[item.index] : null
   if (node.type === 'code_block' && estimatedHeight?.kind === 'code-block') {
     if (usesPreCodeBindings) {
@@ -6031,16 +6042,27 @@ function buildRenderedItem(item: { node: ParsedNode, index: number }, globalSign
     onMouseover: emitMouseoverRaw,
     onMouseout: emitMouseoutRaw,
   }
-  const customBindings = {
-    ...(customAttrs ?? {}),
-    ...bindings,
-  }
+  const customBindings = rendersCustomNode
+    ? {
+        ...(customAttrs ?? {}),
+        ...bindings,
+      }
+    : bindings
   // Preserve the old template compiler's mergeProps semantics while caching
   // the result: ordinary props keep source order, and colliding class/style or
   // onX listeners are merged instead of overwritten by object spread. Kebab
   // keys also preserve fallthrough attrs such as TextNode's `index-key`.
   const nodeProps = mergeProps(baseNodeProps, bindings, globalNodeProps, copyEvents)
-  const customNodeProps = mergeProps(customBindings, baseNodeProps, globalNodeProps, copyEvents)
+  const customNodeProps = rendersCustomNode
+    ? mergeProps(customBindings, baseNodeProps, globalNodeProps, copyEvents)
+    : nodeProps
+  const isFragment = renderAsFragment.value
+  const isMinimal = rendererProps.domMode === 'minimal'
+  const fragmentNodeProps = isFragment ? mergeProps(nodeProps, fragmentEvents) : nodeProps
+  const customFragmentNodeProps = isFragment && rendersCustomNode
+    ? mergeProps(customNodeProps, fragmentEvents)
+    : fragmentNodeProps
+  const minimalNodeProps = isMinimal ? mergeProps(nodeProps, minimalEvents) : nodeProps
 
   const renderedItem: RenderedItemLike = {
     slotRef: el => setNodeSlotElement(item.index, el as HTMLElement | null),
@@ -6053,9 +6075,9 @@ function buildRenderedItem(item: { node: ParsedNode, index: number }, globalSign
     customBindings,
     nodeProps,
     customNodeProps,
-    fragmentNodeProps: mergeProps(nodeProps, fragmentEvents),
-    customFragmentNodeProps: mergeProps(customNodeProps, fragmentEvents),
-    minimalNodeProps: mergeProps(nodeProps, minimalEvents),
+    fragmentNodeProps,
+    customFragmentNodeProps,
+    minimalNodeProps,
     rendersCustomNode,
     hasSlotChildren: hasSlotChildren(node),
     slotContent: String((node as any).content ?? ''),

@@ -45,6 +45,7 @@ export interface TolerantMathBoundaryRuntimeState {
 export interface PendingExplicitMathTailRuntimeState {
   source: string
   state: ExplicitBracketMathStreamState
+  closedOpenMath: boolean
 }
 
 export interface StructuredStreamGroupBoundary {
@@ -176,6 +177,7 @@ export class ParserRuntime {
   chunkUpdate?: { previous: string, source: string, chunk: string, safeChunk?: string, start: number, tokenStart: number, coreSourceStart: number | null, appended: boolean }
   tokenizerSource?: string
   tokenizerReferenceBoundary?: number
+  lastTokenizerTokenStart?: number
   structuredStream?: StructuredStreamRuntimeState
   /**
    * Number of reused (stable) prefix nodes when the last
@@ -190,7 +192,7 @@ export class ParserRuntime {
    * appends, so combineStructuredDetailsHtmlBlocks can skip re-parsing and
    * re-rendering the (unchanged) middle of closed details on every append.
    */
-  detailsStitchCache = new WeakMap<object, { openRaw: string, explicitClose: boolean, closeSliceEnd: number, middleSource: string, node: ParsedNode }>()
+  detailsStitchCache = new WeakMap<object, { openRaw: string, openStart: number, explicitClose: boolean, closeSliceEnd: number, middleSource: string, mergedRaw: string, node: ParsedNode }>()
   siblingHtmlChildren?: SiblingHtmlChildrenRuntimeState
   nodeSourceRanges = new WeakMap<object, { start: number, end: number }>()
   sourceLineOffsets?: SourceLineOffsetsRuntimeState
@@ -291,6 +293,7 @@ export class ParserRuntime {
 
     this.tokenizerSource = undefined
     this.tokenizerReferenceBoundary = undefined
+    this.lastTokenizerTokenStart = undefined
     this.resettingStream = true
     try {
       reset.call(stream)
@@ -309,6 +312,7 @@ export class ParserRuntime {
   handleExternalStreamReset() {
     this.tokenizerSource = undefined
     this.tokenizerReferenceBoundary = undefined
+    this.lastTokenizerTokenStart = undefined
     this.streamStateActive = false
     this.streamResetInCurrentRootParse = true
     this.clearDocumentCaches()

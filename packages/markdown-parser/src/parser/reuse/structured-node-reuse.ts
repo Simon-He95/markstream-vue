@@ -348,6 +348,8 @@ function updateStructuredStreamCache(
   linkifyDemotionContexts?: ParseContext['linkifyDemotionResultContexts'],
   linkifyDemotionContextOffset = 0,
   fallbackLinkifyDemotionContext?: ParseContext['linkifyDemotionSeedContext'],
+  reusedBoundaryPrefixCount = 0,
+  previousBoundaries?: StructuredStreamRuntimeState['groupBoundaries'],
 ) {
   const groupStarts = groups.starts
   if (groupStarts.length === 0 || nodes.length !== groupStarts.length) {
@@ -355,14 +357,23 @@ function updateStructuredStreamCache(
     return
   }
 
-  const groupBoundaries = groupStarts.map((start, index) => {
+  const totalGroups = groupStarts.length
+  const groupBoundaries = new Array<StructuredStreamRuntimeState['groupBoundaries'][number]>(totalGroups)
+  const copyCount = previousBoundaries
+    ? Math.min(reusedBoundaryPrefixCount, previousBoundaries.length, totalGroups)
+    : 0
+  for (let index = 0; index < copyCount; index++) {
+    groupBoundaries[index] = previousBoundaries![index]!
+  }
+  for (let index = copyCount; index < totalGroups; index++) {
+    const start = groupStarts[index]!
     const end = groupStarts[index + 1] ?? tokens.length
-    return {
+    groupBoundaries[index] = {
       firstToken: tokens[start],
       lastToken: tokens[end - 1],
       tokenCount: end - start,
     }
-  })
+  }
 
   const stableGroupCount = groups.mixed
     ? Math.max(0, groupStarts.length - 1)
@@ -529,14 +540,42 @@ export function processTopLevelTokensWithReuse(
   if (prefixUnchanged) {
     // Incremental scan: prefix groups were validated on the previous call and
     // the token array identity guarantees they are unchanged, so only the new
-    // tail tokens need scanning.
+    // tail tokens need scanning. When a growing multi-token block (e.g. a list
+    // or table) spans across `previous.tokenCount`, fall back to scanning from
+    // the first group touched by `lastTokenizerTokenStart` rather than token 0.
     const tailGroups = getReusableTopLevelTokenGroups(tokens, options.validateLink, previous.tokenCount)
-    groups = tailGroups
-      ? {
-          starts: previous.groupStarts.concat(tailGroups.starts),
-          mixed: previous.mixed || tailGroups.mixed,
+    if (tailGroups) {
+      groups = {
+        starts: previous.groupStarts.concat(tailGroups.starts),
+        mixed: previous.mixed || tailGroups.mixed,
+      }
+    }
+    else {
+      const tokenStart = runtime.lastTokenizerTokenStart ?? 0
+      let untouchedGroups = 0
+      if (tokenStart > 0 && previous.groupStarts.length > 0) {
+        untouchedGroups = previous.groupStarts.length
+        while (untouchedGroups > 0 && previous.groupStarts[untouchedGroups - 1]! >= tokenStart)
+          untouchedGroups--
+        if (untouchedGroups > 0 && tokenStart < previous.tokenCount
+          && previous.groupStarts[untouchedGroups] !== tokenStart) {
+          untouchedGroups--
         }
-      : getReusableTopLevelTokenGroups(tokens, options.validateLink)
+      }
+      if (untouchedGroups > 0) {
+        const scanFrom = previous.groupStarts[untouchedGroups] ?? tokenStart
+        const dirtyGroups = getReusableTopLevelTokenGroups(tokens, options.validateLink, scanFrom)
+        groups = dirtyGroups
+          ? {
+              starts: previous.groupStarts.slice(0, untouchedGroups).concat(dirtyGroups.starts),
+              mixed: previous.mixed || dirtyGroups.mixed,
+            }
+          : null
+      }
+      else {
+        groups = getReusableTopLevelTokenGroups(tokens, options.validateLink)
+      }
+    }
   }
   else {
     groups = getReusableTopLevelTokenGroups(tokens, options.validateLink)
@@ -582,6 +621,8 @@ export function processTopLevelTokensWithReuse(
         tailOptions.linkifyDemotionResultContexts,
         stableGroupCount,
         previous.linkifyDemotionContext,
+        stableGroupCount,
+        previous.groupBoundaries,
       )
       return result
     }

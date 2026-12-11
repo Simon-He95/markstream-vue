@@ -2,10 +2,9 @@
 import type { HtmlPolicy } from 'stream-markdown-parser'
 import type { NodeRendererProps } from '../../types/node-renderer-props'
 import { getPlainTextContent } from 'markstream-core'
-import { normalizeCustomHtmlTags } from 'stream-markdown-parser'
 import { computed, inject } from 'vue'
 import { getCustomNodeAttrs, getHtmlTagFromContent, shouldRenderUnknownHtmlTagAsText } from '../../utils/htmlRenderer'
-import { isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getCachedCustomHtmlTagsSet, getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
@@ -51,6 +50,8 @@ const props = defineProps<{
 const overrides = useCustomNodeComponents(() => props.customId)
 const inheritedHtmlPolicy = inject<{ value?: HtmlPolicy } | undefined>('markstreamHtmlPolicy', undefined)
 const inheritedFade = inject<{ value?: boolean } | undefined>('markstreamFade', undefined)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const mountedFinal = inheritedTextFinal?.value === true
 const inheritedParseOptions = inject<{ value?: NodeRendererProps['parseOptions'] } | undefined>('markstreamParseOptions', undefined)
 const inheritedCustomMarkdownIt = inject<{ value?: NodeRendererProps['customMarkdownIt'] } | undefined>('markstreamCustomMarkdownIt', undefined)
 const inheritedNestedRendererProps = inject<{ value?: Partial<NodeRendererProps> } | undefined>('markstreamNestedRendererProps', undefined)
@@ -97,25 +98,30 @@ const isMediaOnlyParagraph = computed(() => (
   && meaningfulChildren.value.every(child => child.type === 'image' || isImageOnlyLink(child))
 ))
 
-const customHtmlTagsSet = computed<Set<string>>(() => {
-  return new Set(normalizeCustomHtmlTags(resolvedCustomHtmlTags.value))
-})
+const customHtmlTagsSet = computed<Set<string>>(() => getCachedCustomHtmlTagsSet(resolvedCustomHtmlTags.value))
 
 const renderedChildren = computed(() => {
   if (!isMediaOnlyParagraph.value || meaningfulChildren.value.length <= 1)
     return props.node.children
 
+  const rawChildren = props.node.children
+  let lastMeaningfulIndex = -1
+  for (let i = rawChildren.length - 1; i >= 0; i--) {
+    if (!isWhitespaceText(rawChildren[i]!)) {
+      lastMeaningfulIndex = i
+      break
+    }
+  }
+
   const children: NodeChild[] = []
-  for (let i = 0; i < props.node.children.length; i++) {
-    const child = props.node.children[i]
+  for (let i = 0; i < rawChildren.length; i++) {
+    const child = rawChildren[i]!
     if (!isWhitespaceText(child)) {
       children.push(child)
       continue
     }
 
-    const hasPrevious = children.length > 0
-    const hasNext = props.node.children.slice(i + 1).some(nextChild => !isWhitespaceText(nextChild))
-    if (!hasPrevious || !hasNext)
+    if (children.length === 0 || i >= lastMeaningfulIndex)
       continue
 
     children.push({
@@ -129,7 +135,7 @@ const renderedChildren = computed(() => {
 })
 
 const canRenderPlainTextParagraph = computed(() => {
-  return inheritedFade?.value === false && !(overrides.value as any).text
+  return (inheritedFade?.value === false || mountedFinal) && !(overrides.value as any).text
 })
 
 const plainTextContent = computed(() => {
@@ -138,18 +144,6 @@ const plainTextContent = computed(() => {
 
   return getPlainTextContent(renderedChildren.value)
 })
-
-function getChildProps(child: NodeChild, index: number) {
-  return {
-    'node': child,
-    'index-key': `${props.indexKey}-${index}`,
-    'custom-id': props.customId,
-    'custom-html-tags': resolvedCustomHtmlTags.value,
-    ...(child.type === 'reference'
-      ? { 'data-markstream-reference-id': String(child.id) }
-      : {}),
-  }
-}
 
 // Content signature for built-in inline children. The stream parser re-creates
 // every inline child object of the tail paragraph on each commit, so unchanged
@@ -228,30 +222,31 @@ function getChildRenderSignature(child: NodeChild): string | null {
 // reference stable so the child component update is skipped.
 const previousChildCache = new Map<number, { child: NodeChild, sig: string }>()
 
-const nodeComponents = computed(() => ({
-  inline_code: InlineCodeNode,
-  image: ImageNode,
-  link: LinkNode,
-  hardbreak: HardBreakNode,
-  emphasis: EmphasisNode,
-  strong: StrongNode,
-  strikethrough: StrikethroughNode,
-  highlight: HighlightNode,
-  insert: InsertNode,
-  subscript: SubscriptNode,
-  superscript: SuperscriptNode,
-  html_inline: HtmlInlineNode,
-  html_block: HtmlBlockNode,
-  emoji: EmojiNode,
-  checkbox: CheckboxNode,
-  math_inline: MathInlineNodeAsync,
-  checkbox_input: CheckboxNode,
-  reference: ReferenceNode,
-  footnote_anchor: FootnoteAnchorNode,
-  footnote_reference: FootnoteReferenceNode,
-  text: TextNode,
-  ...overrides.value,
-}))
+const nodeComponents = computed(() =>
+  getMergedNodeComponents('paragraph', () => ({
+    inline_code: InlineCodeNode,
+    image: ImageNode,
+    link: LinkNode,
+    hardbreak: HardBreakNode,
+    emphasis: EmphasisNode,
+    strong: StrongNode,
+    strikethrough: StrikethroughNode,
+    highlight: HighlightNode,
+    insert: InsertNode,
+    subscript: SubscriptNode,
+    superscript: SuperscriptNode,
+    html_inline: HtmlInlineNode,
+    html_block: HtmlBlockNode,
+    emoji: EmojiNode,
+    checkbox: CheckboxNode,
+    math_inline: MathInlineNodeAsync,
+    checkbox_input: CheckboxNode,
+    reference: ReferenceNode,
+    footnote_anchor: FootnoteAnchorNode,
+    footnote_reference: FootnoteReferenceNode,
+    text: TextNode,
+  }), overrides.value),
+)
 
 // Process children to handle non-whitelisted custom HTML tags
 function processChild(child: NodeChild): { child: NodeChild, component: any, isCustomComponent: boolean } {
@@ -309,6 +304,7 @@ const processedChildren = computed(() => {
         : undefined,
       hasSlotChildren: Array.isArray((processed.child as any).children) && (processed.child as any).children.length > 0,
       slotContent: String((processed.child as any).content ?? ''),
+      referenceId: processed.child.type === 'reference' ? String((processed.child as any).id) : undefined,
       originalChild: stableChild,
     }
   })
@@ -365,7 +361,11 @@ const processedChildren = computed(() => {
       <component
         :is="item.component"
         v-else
-        v-bind="getChildProps(item.child, item.index)"
+        :node="item.child"
+        :index-key="item.key"
+        :custom-id="props.customId"
+        :custom-html-tags="resolvedCustomHtmlTags"
+        :data-markstream-reference-id="item.referenceId"
       />
     </template>
   </p>

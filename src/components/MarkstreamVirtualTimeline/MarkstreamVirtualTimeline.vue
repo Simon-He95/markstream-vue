@@ -224,7 +224,8 @@ const markdownStates = new Map<string, MarkstreamVirtualState>()
 const markdownLogicalHeights = new Map<string, number>()
 const markdownLogicalHeightSources = new Map<string, MarkdownLogicalHeightSource>()
 const measuredElements = new Map<string, HTMLElement>()
-const resizeObservers = new Map<string, ResizeObserver>()
+const observedElementKeys = new WeakMap<Element, string>()
+let sharedResizeObserver: ResizeObserver | null = null
 const threadStates = new Map<string, MarkstreamThreadVirtualState>()
 const restoringThread = ref(false)
 const restorePaintReady = ref(true)
@@ -1576,9 +1577,16 @@ function resolveElement(el: Element | { $el?: Element | null } | null | undefine
 }
 
 function cleanupMeasuredElement(key: string) {
-  resizeObservers.get(key)?.disconnect()
-  resizeObservers.delete(key)
-  measuredElements.delete(key)
+  const element = measuredElements.get(key)
+  if (element) {
+    sharedResizeObserver?.unobserve(element)
+    observedElementKeys.delete(element)
+    measuredElements.delete(key)
+    if (measuredElements.size === 0 && sharedResizeObserver) {
+      sharedResizeObserver.disconnect()
+      sharedResizeObserver = null
+    }
+  }
 }
 
 function getMeasuredItemHeight(key: string) {
@@ -1711,11 +1719,31 @@ function setMeasuredItemElement(record: TimelineRecord, el: Element | { $el?: El
   if (typeof ResizeObserver === 'undefined')
     return
 
-  const observer = new ResizeObserver(() => {
-    reconcileRecordSize(record)
-  })
-  observer.observe(element)
-  resizeObservers.set(record.key, observer)
+  if (!sharedResizeObserver) {
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      if (!entries || entries.length === 0) {
+        for (const key of measuredElements.keys()) {
+          const currentRecord = layoutRecordByKey.get(key)
+          if (currentRecord)
+            reconcileRecordSize(currentRecord)
+        }
+        return
+      }
+      for (let i = 0; i < entries.length; i++) {
+        const target = entries[i]!.target
+        const key = observedElementKeys.get(target)
+        if (!key)
+          continue
+        if (measuredElements.get(key) !== target)
+          continue
+        const currentRecord = layoutRecordByKey.get(key)
+        if (currentRecord)
+          reconcileRecordSize(currentRecord)
+      }
+    })
+  }
+  observedElementKeys.set(element, record.key)
+  sharedResizeObserver.observe(element)
 }
 
 function measureRecordElement(record: TimelineRecord) {
@@ -2991,10 +3019,8 @@ function restoreThreadState(
 }
 
 function cleanupMeasuredElements() {
-  for (const observer of resizeObservers.values())
-    observer.disconnect()
-
-  resizeObservers.clear()
+  sharedResizeObserver?.disconnect()
+  sharedResizeObserver = null
   measuredElements.clear()
 }
 

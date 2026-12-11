@@ -41,6 +41,31 @@ export function useViewportRoot(
   containerRef: Ref<HTMLElement | undefined>,
   options: ViewportRootOptions,
 ): ViewportRootController {
+  // Microtask-scoped memoization of ancestor viewport-root walks: when dozens of
+  // sibling nodes register in the same post-flush/rAF batch, shared ancestors are
+  // computed at most once instead of repeating getComputedStyle + scrollHeight
+  // per element. Cleared at the end of the microtask so it never goes stale.
+  let tickRootCache: Map<HTMLElement, HTMLElement | null> | null = null
+  let tickClearScheduled = false
+
+  function getTickRootCache() {
+    if (!tickRootCache)
+      tickRootCache = new Map()
+    if (!tickClearScheduled) {
+      tickClearScheduled = true
+      queueMicrotask(() => {
+        tickRootCache?.clear()
+        tickClearScheduled = false
+      })
+    }
+    return tickRootCache
+  }
+
+  // Per-root cache for `isReverseFlexScrollRoot` validated against className and
+  // inline cssText so scroll events avoid calling `getComputedStyle(root)` on
+  // every tick while reflecting any class/style mutation immediately.
+  const reverseFlexCache = new WeakMap<HTMLElement, { className: string, cssText: string, result: boolean }>()
+
   function resolveExplicitScrollRoot() {
     return options.scrollRoot?.() ?? null
   }
@@ -58,24 +83,42 @@ export function useViewportRoot(
     if (!base)
       return null
 
+    const cache = getTickRootCache()
+    if (cache.has(base))
+      return cache.get(base) ?? null
+
     const doc = base.ownerDocument || document
     const rootScrollable = doc.scrollingElement || doc.documentElement
 
+    const visited: HTMLElement[] = []
     let current: HTMLElement | null = base
+    let found: HTMLElement | null = null
 
     while (current) {
+      if (cache.has(current)) {
+        found = cache.get(current) ?? null
+        break
+      }
+
       if (current === doc.body || current === rootScrollable)
         break
 
       const style = window.getComputedStyle(current)
 
-      if (hasOverflowScrollStyle(style) && isActuallyScrollableElement(current))
-        return current
+      if (hasOverflowScrollStyle(style) && isActuallyScrollableElement(current)) {
+        found = current
+        cache.set(current, current)
+        break
+      }
 
+      visited.push(current)
       current = current.parentElement
     }
 
-    return null
+    for (let i = 0; i < visited.length; i++)
+      cache.set(visited[i]!, found)
+
+    return found
   }
 
   function resolveScrollContainer(node?: HTMLElement | null) {
@@ -101,16 +144,20 @@ export function useViewportRoot(
     if (!options.isClient)
       return false
 
+    const className = root.className
+    const cssText = root.style?.cssText ?? ''
+    const cached = reverseFlexCache.get(root)
+    if (cached && cached.className === className && cached.cssText === cssText)
+      return cached.result
+
     try {
       const style = window.getComputedStyle(root)
       const display = (style.display || '').toLowerCase()
+      const result = display.includes('flex')
+        && (style.flexDirection || '').toLowerCase().endsWith('reverse')
 
-      if (!display.includes('flex'))
-        return false
-
-      const dir = (style.flexDirection || '').toLowerCase()
-
-      return dir.endsWith('reverse')
+      reverseFlexCache.set(root, { className, cssText, result })
+      return result
     }
     catch {
       return false

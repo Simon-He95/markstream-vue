@@ -18,14 +18,14 @@ const textFinal = computed(() => inheritedTextFinal?.value === true)
 const scheduleFinalCleanup = inject<((work: () => void) => void) | undefined>('markstreamFinalCleanup', undefined)
 let alive = true
 const inheritedTextStreamState = inject<Map<string, string> | undefined>('markstreamTextStreamState', undefined)
-const explicitFade = computed<boolean | undefined>(() => {
-  const raw = attrs.fade
+function parseExplicitFade(raw: unknown): boolean | undefined {
   if (raw === '' || raw === true || raw === 'true')
     return true
   if (raw === false || raw === 'false')
     return false
   return undefined
-})
+}
+const explicitFade = computed<boolean | undefined>(() => parseExplicitFade(attrs.fade))
 const fadeEnabled = computed(() => {
   if (typeof explicitFade.value === 'boolean')
     return explicitFade.value
@@ -39,17 +39,14 @@ const streamStateKey = computed(() => {
     return ''
   return String(raw)
 })
-const { settledContent, segments, update, finish, queueFinish, finishAll, settleFinished } = useStreamingTextFade(props.node.content)
-// Selection-safe settled-text rendering. Browsers collapse a Selection
-// anchored inside a text node as soon as that node is mutated (nodeValue/
-// data) OR replaced (verified in Chromium). The settle path used to merge
-// the delta into the settled text, which re-rendered it with a NEW Text
-// node — the streaming-selection bug (same class as VectoJS KNOWN_ISSUES:110).
-// The settled node is therefore written ONCE and never touched again: each
-// delta settle appends the increment as a NEW sibling text node, so existing
-// nodes keep their identity and content forever.
-//
-// Coalesce appended increments unless doing so would disturb a selection.
+
+// Fast path: when mounted already settled (`final: true`) or with `fade: false`,
+// render a single lightweight `<span class="text-node">` without allocating the
+// streaming fade controller, extra spans, or DOM-sync watchers. If fade ever
+// becomes active on an open stream, promote once to streaming mode and stay
+// there so selection-safe text nodes are never unmounted on completion.
+const EMPTY_SEGMENTS: ReturnType<typeof useStreamingTextFade>['segments']['value'] = []
+const streamingMode = ref(fadeEnabled.value && !textFinal.value)
 const settledTextEl = ref<HTMLElement | null>(null)
 const settledAppendsEl = ref<HTMLElement | null>(null)
 const streamedDeltaEls = ref<HTMLElement[]>([])
@@ -59,8 +56,47 @@ let settledTextNode: Text | null = null
 let pendingSelectedContent: string | null = null
 let settleAfterSelection = false
 let watchedSelectionDocument: Document | undefined
+let syncWatchStop: (() => void) | undefined
 
 const SETTLED_APPENDS_COALESCE_THRESHOLD = 4
+
+// When mounted in streaming mode, bind directly to the fade controller's refs
+// with zero wrapper computeds; when mounted already settled (`final: true`) or
+// with `fade: false`, skip creating the controller altogether until needed.
+let fadeController: ReturnType<typeof useStreamingTextFade> | null = streamingMode.value
+  ? useStreamingTextFade(props.node.content)
+  : null
+
+function ensureStreamingController() {
+  if (!fadeController)
+    fadeController = useStreamingTextFade(props.node.content)
+  if (!syncWatchStop)
+    syncWatchStop = watch([fadeController.settledContent, settledTextEl, settledAppendsEl], syncSettledText, { immediate: true })
+  return fadeController
+}
+
+const settledContent = fadeController
+  ? fadeController.settledContent
+  : computed(() => streamingMode.value ? ensureStreamingController().settledContent.value : props.node.content)
+const segments = fadeController
+  ? fadeController.segments
+  : computed(() => streamingMode.value ? ensureStreamingController().segments.value : EMPTY_SEGMENTS)
+
+function update(content: string, persistedContent?: string, enabled?: boolean) {
+  ensureStreamingController().update(content, persistedContent, enabled)
+}
+function finish(id: number, defer?: boolean) {
+  fadeController?.finish(id, defer)
+}
+function queueFinish(id: number, defer?: () => boolean) {
+  fadeController?.queueFinish(id, defer)
+}
+function finishAll(defer?: boolean) {
+  fadeController?.finishAll(defer)
+}
+function settleFinished() {
+  fadeController?.settleFinished()
+}
 
 function selectionTouches(element: Element) {
   const selection = document.getSelection?.()
@@ -131,7 +167,7 @@ function syncSettledText() {
   }
 }
 
-watch([settledContent, settledTextEl, settledAppendsEl], syncSettledText, { immediate: true })
+// Sync settled text watcher is registered lazily in ensureStreamingController().
 
 function selectionIntersectsDelta() {
   if (!streamedDeltaEls.value.length)
@@ -170,6 +206,14 @@ function applyStreamingUpdate(normalized: string) {
 watch(
   [() => props.node.content, streamStateKey, fadeEnabled, () => segments.value.length > 0 && textFinal.value],
   ([next]) => {
+    if (!streamingMode.value) {
+      if (fadeEnabled.value && !textFinal.value) {
+        streamingMode.value = true
+      }
+      else {
+        return
+      }
+    }
     const normalized = String(next ?? '')
     if (textFinal.value && scheduleFinalCleanup && segments.value.length
       && normalized === settledContent.value + segments.value.map(segment => segment.content).join('')) {
@@ -240,12 +284,19 @@ function stopWatchingSelectionRelease() {
 
 onScopeDispose(() => {
   alive = false
+  syncWatchStop?.()
   stopWatchingSelectionRelease()
 })
 </script>
 
 <template>
   <span
+    v-if="!streamingMode"
+    :class="[node.center ? 'text-node-center' : '']"
+    class="text-node"
+  >{{ node.content }}</span>
+  <span
+    v-else
     :class="[node.center ? 'text-node-center' : '']"
     class="text-node"
   >

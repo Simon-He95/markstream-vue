@@ -23,9 +23,13 @@ const props = withDefaults(defineProps<{
   fallbackToText: false,
 })
 
-const overrides = useCustomNodeComponents(() => props.customId)
-const inheritedHtmlPolicy = inject<{ value?: HtmlPolicy } | undefined>('markstreamHtmlPolicy', undefined)
-const inheritedNestedRendererProps = inject<{ value?: Partial<NodeRendererProps> } | undefined>('markstreamNestedRendererProps', undefined)
+// Built-in reserved node types (text, strong, emphasis, inline_code, link, ...)
+// can never take the custom-tag slot path, so avoid subscribing to custom-component
+// or html-policy injections when mounted for a reserved node.
+const isInitiallyReserved = isReservedNodeComponentKey(String(props.node.type))
+const overrides = isInitiallyReserved ? undefined : useCustomNodeComponents(() => props.customId)
+const inheritedHtmlPolicy = isInitiallyReserved ? undefined : inject<{ value?: HtmlPolicy } | undefined>('markstreamHtmlPolicy', undefined)
+const inheritedNestedRendererProps = isInitiallyReserved ? undefined : inject<{ value?: Partial<NodeRendererProps> } | undefined>('markstreamNestedRendererProps', undefined)
 const resolvedHtmlPolicy = computed<HtmlPolicy>(() => inheritedHtmlPolicy?.value ?? 'safe')
 const nestedRendererProps = computed<Partial<NodeRendererProps>>(() => {
   const inherited = inheritedNestedRendererProps?.value ?? {}
@@ -37,11 +41,16 @@ const nestedRendererProps = computed<Partial<NodeRendererProps>>(() => {
 })
 
 const component = computed(() => props.components[String(props.node.type)])
-const rendersCustomNode = computed(() => Boolean(
-  component.value
-  && (overrides.value as any)[props.node.type]
-  && !isReservedNodeComponentKey(String(props.node.type)),
-))
+const rendersCustomNode = computed(() => {
+  if (!overrides)
+    return false
+  const type = String(props.node.type)
+  return Boolean(
+    component.value
+    && (overrides.value as any)[type]
+    && !isReservedNodeComponentKey(type),
+  )
+})
 const customAttrs = computed(() => rendersCustomNode.value
   ? getCustomNodeAttrs(props.node as any, resolvedHtmlPolicy.value)
   : undefined)

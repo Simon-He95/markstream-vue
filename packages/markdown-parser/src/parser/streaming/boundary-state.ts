@@ -544,17 +544,18 @@ export function stripPendingExplicitMathTail(markdown: string, runtime: ParserRu
     return markdown
 
   const previous = useCache ? runtime.pendingExplicitMathTail : undefined
-  const state = previous?.source === markdown
-    ? previous.state
+  const updateResult = previous?.source === markdown
+    ? { state: previous.state, closedOpenMath: previous.closedOpenMath }
     : previous && runtime.sourceExtends(previous.source, markdown)
       ? updateExplicitBracketMathStreamState(
-        previous.state,
-        runtime.getSafeChunk(previous.source, markdown) ?? markdown.slice(previous.source.length),
-        previous.source.length - previous.state.lineBuffer.length,
-      ).state
-      : scanExplicitBracketMathStreamState(markdown).state
+          previous.state,
+          runtime.getSafeChunk(previous.source, markdown) ?? markdown.slice(previous.source.length),
+          previous.source.length - previous.state.lineBuffer.length,
+        )
+      : scanExplicitBracketMathStreamState(markdown)
+  const state = updateResult.state
   if (useCache)
-    runtime.pendingExplicitMathTail = { source: markdown, state }
+    runtime.pendingExplicitMathTail = { source: markdown, state, closedOpenMath: updateResult.closedOpenMath }
 
   const { context } = state
   const openOffset = context.inMath
@@ -753,13 +754,18 @@ export function syncTolerantMathBoundaryStreamCache(runtime: ParserRuntime, sour
   const appended = sourceExtendsPrevious && previous
     ? safeChunk ?? source.slice(previous.source.length)
     : ''
-  const explicitBracketMathUpdate = sourceExtendsPrevious && previous
-    ? updateExplicitBracketMathStreamState(
-        previous.explicitBracketMath,
-        appended,
-        previous.source.length - previous.explicitBracketMath.lineBuffer.length,
-      )
-    : scanExplicitBracketMathStreamState(source)
+  const pendingCached = runtime.pendingExplicitMathTail?.source === source
+    ? runtime.pendingExplicitMathTail
+    : undefined
+  const explicitBracketMathUpdate = pendingCached
+    ? { state: pendingCached.state, closedOpenMath: pendingCached.closedOpenMath }
+    : sourceExtendsPrevious && previous
+      ? updateExplicitBracketMathStreamState(
+          previous.explicitBracketMath,
+          appended,
+          previous.source.length - previous.explicitBracketMath.lineBuffer.length,
+        )
+      : scanExplicitBracketMathStreamState(source)
   const nextExplicitBracketMath = explicitBracketMathUpdate.state
   const completesExplicitBracketMathClose = sourceExtendsPrevious && previous
     ? explicitBracketMathUpdate.closedOpenMath

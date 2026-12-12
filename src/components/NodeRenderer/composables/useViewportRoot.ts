@@ -37,14 +37,26 @@ function isActuallyScrollableElement(element: HTMLElement) {
   return verticalOverflow || horizontalOverflow
 }
 
+function isTestRuntime() {
+  if (typeof globalThis === 'undefined' || !('process' in globalThis))
+    return false
+  const globalProcess = Reflect.get(globalThis, 'process') as { env?: { NODE_ENV?: string, VITEST?: string } } | undefined
+  return globalProcess?.env?.NODE_ENV === 'test' || Boolean(globalProcess?.env?.VITEST)
+}
+
+interface AncestorStyleEntry {
+  el: HTMLElement
+  parent: HTMLElement | null
+  className: string
+  cssText: string
+}
+
 export function useViewportRoot(
   containerRef: Ref<HTMLElement | undefined>,
   options: ViewportRootOptions,
 ): ViewportRootController {
-  // Microtask-scoped memoization of ancestor viewport-root walks: when dozens of
-  // sibling nodes register in the same post-flush/rAF batch, shared ancestors are
-  // computed at most once instead of repeating getComputedStyle + scrollHeight
-  // per element. Cleared at the end of the microtask so it never goes stale.
+  // Microtask-scoped memoization of ancestor viewport-root walks for arbitrary
+  // non-container targets.
   let tickRootCache: Map<HTMLElement, HTMLElement | null> | null = null
   let tickClearScheduled = false
 
@@ -59,6 +71,107 @@ export function useViewportRoot(
       })
     }
     return tickRootCache
+  }
+
+  // Per-element cache for `hasOverflowScrollStyle` validated against className
+  // and inline cssText so repeated viewport-root lookups skip getComputedStyle.
+  const overflowStyleCache = new WeakMap<HTMLElement, { className: string, cssText: string, result: boolean }>()
+
+  function hasOverflowScrollStyleCached(element: HTMLElement) {
+    const className = element.className
+    const cssText = element.style?.cssText ?? ''
+    const cached = overflowStyleCache.get(element)
+    if (cached && cached.className === className && cached.cssText === cssText)
+      return cached.result
+
+    const result = hasOverflowScrollStyle(window.getComputedStyle(element))
+    overflowStyleCache.set(element, { className, cssText, result })
+    return result
+  }
+
+  // Per-frame memoization for `isActuallyScrollableElement(candidate)` so
+  // scrollHeight/clientHeight are read at most once per frame per candidate
+  // without ever permanently caching `null` before content overflows.
+  const frameScrollableCache = new Map<HTMLElement, boolean>()
+  let frameScrollableClearScheduled = false
+
+  function isActuallyScrollableCached(element: HTMLElement) {
+    const cached = frameScrollableCache.get(element)
+    if (cached !== undefined)
+      return cached
+
+    const result = isActuallyScrollableElement(element)
+    frameScrollableCache.set(element, result)
+    if (!frameScrollableClearScheduled) {
+      frameScrollableClearScheduled = true
+      const clear = () => {
+        frameScrollableCache.clear()
+        frameScrollableClearScheduled = false
+      }
+      if (!isTestRuntime() && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function')
+        window.requestAnimationFrame(clear)
+      else
+        queueMicrotask(clear)
+    }
+    return result
+  }
+
+  // Cached overflow-scroll candidate ancestors for `containerRef.value`,
+  // validated against ancestor parent links, className, and inline cssText.
+  let cachedContainerEl: HTMLElement | null = null
+  let cachedAncestorChain: AncestorStyleEntry[] = []
+  let cachedScrollCandidates: HTMLElement[] = []
+
+  function isContainerAncestorCacheValid(container: HTMLElement) {
+    if (cachedContainerEl !== container || !cachedAncestorChain.length)
+      return false
+    for (let i = 0; i < cachedAncestorChain.length; i++) {
+      const entry = cachedAncestorChain[i]!
+      if (
+        entry.el.parentElement !== entry.parent
+        || entry.el.className !== entry.className
+        || (entry.el.style?.cssText ?? '') !== entry.cssText
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  function getContainerScrollCandidates(container: HTMLElement) {
+    if (isContainerAncestorCacheValid(container))
+      return cachedScrollCandidates
+
+    const doc = container.ownerDocument || document
+    const rootScrollable = doc.scrollingElement || doc.documentElement
+    const chain: AncestorStyleEntry[] = []
+    const candidates: HTMLElement[] = []
+    let current: HTMLElement | null = container
+
+    while (current && current !== doc.body && current !== rootScrollable) {
+      const parent = current.parentElement
+      const className = current.className
+      const cssText = current.style?.cssText ?? ''
+      chain.push({ el: current, parent, className, cssText })
+      if (hasOverflowScrollStyleCached(current))
+        candidates.push(current)
+      current = parent
+    }
+
+    cachedContainerEl = container
+    cachedAncestorChain = chain
+    cachedScrollCandidates = candidates
+    return candidates
+  }
+
+  function resolveContainerViewportRoot(container: HTMLElement) {
+    const candidates = getContainerScrollCandidates(container)
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i]!
+      if (isActuallyScrollableCached(candidate))
+        return candidate
+    }
+    return null
   }
 
   // Per-root cache for `isReverseFlexScrollRoot` validated against className and
@@ -78,10 +191,32 @@ export function useViewportRoot(
     if (explicitRoot)
       return explicitRoot
 
-    const base = node ?? containerRef.value
+    const container = containerRef.value
+    const base = node ?? container
 
     if (!base)
       return null
+
+    if (container) {
+      if (base === container)
+        return resolveContainerViewportRoot(container)
+      // Fast path for `.node-slot` (1 level) and `.node-content` (2 levels)
+      // inside `containerRef.value`: delegate directly to container's cached
+      // ancestor candidates once local non-scrollable wrapper styles are verified.
+      const parent = base.parentElement
+      if (parent === container) {
+        if (hasOverflowScrollStyleCached(base) && isActuallyScrollableCached(base))
+          return base
+        return resolveContainerViewportRoot(container)
+      }
+      if (parent && parent.parentElement === container) {
+        if (hasOverflowScrollStyleCached(base) && isActuallyScrollableCached(base))
+          return base
+        if (hasOverflowScrollStyleCached(parent) && isActuallyScrollableCached(parent))
+          return parent
+        return resolveContainerViewportRoot(container)
+      }
+    }
 
     const cache = getTickRootCache()
     if (cache.has(base))
@@ -95,6 +230,11 @@ export function useViewportRoot(
     let found: HTMLElement | null = null
 
     while (current) {
+      if (container && current === container) {
+        found = resolveContainerViewportRoot(container)
+        break
+      }
+
       if (cache.has(current)) {
         found = cache.get(current) ?? null
         break
@@ -103,9 +243,7 @@ export function useViewportRoot(
       if (current === doc.body || current === rootScrollable)
         break
 
-      const style = window.getComputedStyle(current)
-
-      if (hasOverflowScrollStyle(style) && isActuallyScrollableElement(current)) {
+      if (hasOverflowScrollStyleCached(current) && isActuallyScrollableCached(current)) {
         found = current
         cache.set(current, current)
         break

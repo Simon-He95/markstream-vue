@@ -508,44 +508,6 @@ function isPrefixExtension(previous: string, next: string) {
   return next.startsWith(previous)
 }
 
-function syncContentStreamingTailState() {
-  const nodes = props.nodes
-  const finalRendered = effectiveFinal.value
-  const nextContent = renderContent.value ?? ''
-
-  if (nodes?.length || finalRendered === true) {
-    clearContentStreamingTailActive()
-    continuousStreamingObserved.value = false
-    previousContentStreamValue = nextContent
-    hasSeenContentStreamValue = true
-    return
-  }
-
-  if (nextContent.length > 0)
-    hasObservedNonFinalContent.value = true
-
-  if (!hasSeenContentStreamValue) {
-    previousContentStreamValue = nextContent
-    hasSeenContentStreamValue = true
-    return
-  }
-
-  if (previousContentStreamValue && nextContent.length > previousContentStreamValue.length && isPrefixExtension(previousContentStreamValue, nextContent)) {
-    markContentStreamingTailActive()
-  }
-  else if (
-    nextContent.length < previousContentStreamValue.length
-    || (nextContent.length === previousContentStreamValue.length
-      ? nextContent !== previousContentStreamValue
-      : !isPrefixExtension(previousContentStreamValue, nextContent))
-  ) {
-    clearContentStreamingTailActive()
-    continuousStreamingObserved.value = false
-  }
-
-  previousContentStreamValue = nextContent
-}
-
 watch(
   [() => rendererProps.indexKey, () => rendererProps.customId],
   () => {
@@ -731,14 +693,7 @@ const mathBlockMinHeightCache = createMathBlockMinHeightCache(instanceMsgId)
 const mathBlockCacheScope = instanceMsgId
 provideMathBlockMinHeightCache(mathBlockMinHeightCache)
 const customComponentsMap = useCustomNodeComponents(() => rendererProps.customId)
-const {
-  effectiveCustomHtmlTagsSet,
-  mdInstance,
-  mergedParseOptions,
-  parsedNodes,
-  getParsedNodesDirtyStartIndex,
-  getParsedNodesRevision,
-} = useMarkdownParsing(rendererProps, {
+const markdownParsingState = useMarkdownParsing(rendererProps, {
   instanceMsgId,
   renderContent,
   effectiveFinal,
@@ -747,6 +702,65 @@ const {
   customComponentsMap,
   logPerf,
 })
+const {
+  effectiveCustomHtmlTagsSet,
+  mdInstance,
+  mergedParseOptions,
+  parsedNodes,
+  getParsedNodesDirtyStartIndex,
+  getParsedNodesRevision,
+} = markdownParsingState
+const wasLastCommitPrefixAppend = (
+  markdownParsingState as { wasLastCommitPrefixAppend?: () => boolean }
+).wasLastCommitPrefixAppend
+
+function syncContentStreamingTailState() {
+  const nodes = props.nodes
+  const finalRendered = effectiveFinal.value
+  const nextContent = renderContent.value ?? ''
+
+  if (nodes?.length || finalRendered === true) {
+    clearContentStreamingTailActive()
+    continuousStreamingObserved.value = false
+    previousContentStreamValue = nextContent
+    hasSeenContentStreamValue = true
+    return
+  }
+
+  if (nextContent.length > 0)
+    hasObservedNonFinalContent.value = true
+
+  if (!hasSeenContentStreamValue) {
+    previousContentStreamValue = nextContent
+    hasSeenContentStreamValue = true
+    return
+  }
+
+  const nextLength = nextContent.length
+  const prevLength = previousContentStreamValue.length
+  if (prevLength > 0 && nextLength > prevLength) {
+    const parserConfirmedAppend = wasLastCommitPrefixAppend?.()
+    const isAppend = parserConfirmedAppend !== undefined
+      ? parserConfirmedAppend
+      : (getParsedNodesDirtyStartIndex() > 0 || isPrefixExtension(previousContentStreamValue, nextContent))
+    if (isAppend) {
+      markContentStreamingTailActive()
+    }
+    else {
+      clearContentStreamingTailActive()
+      continuousStreamingObserved.value = false
+    }
+  }
+  else if (
+    nextLength < prevLength
+    || (nextLength === prevLength && nextContent !== previousContentStreamValue)
+  ) {
+    clearContentStreamingTailActive()
+    continuousStreamingObserved.value = false
+  }
+
+  previousContentStreamValue = nextContent
+}
 
 // Drive streaming-tail state from committed parsedNodes (and nodes/final
 // transitions) instead of raw per-token renderContent so intra-frame bursts
@@ -4600,6 +4614,10 @@ function scheduleFinalHeightConvergence() {
 
 // Deferral controls initial mounting; moving a mounted key must not hide it again.
 const mountedNodeKeys = new Set<string>()
+// Always tracks live mounted `.node-content` elements regardless of whether
+// height measurement is active, so crossing maxLiveNodes can attach
+// ResizeObserver directly in O(live) without invalidating .node-slot v-memo.
+const liveMountedContentEls = new Map<number, HTMLElement>()
 
 function isResizeObserverTestFallbackEnv() {
   if (isTestEnv)
@@ -4610,37 +4628,17 @@ function isResizeObserverTestFallbackEnv() {
   return globalProcess?.env?.NODE_ENV === 'test' || Boolean(globalProcess?.env?.VITEST)
 }
 
-function setNodeContentRef(index: number, key: string, el: HTMLElement | null) {
-  if (el)
-    mountedNodeKeys.add(key)
-  else
-    mountedNodeKeys.delete(key)
-
-  // Full renders without height measurement still re-invoke every function
-  // ref. Avoid allocating and deleting a version entry for each settled node.
-  if (el && !shouldMeasureNodeHeights.value && !nodeContentRegistration.has(index))
+function registerNodeContentForMeasurement(index: number, el: HTMLElement) {
+  const node = parsedNodes.value[index]
+  const registered = nodeContentRegistration.get(index)
+  if (
+    registered
+    && registered.el === el
+    && registered.node === node
+    && registered.loading === (node as { loading?: unknown } | undefined)?.loading
+  ) {
     return
-
-  if (el) {
-    const node = parsedNodes.value[index]
-    const registered = nodeContentRegistration.get(index)
-    if (
-      registered
-      && registered.el === el
-      && registered.node === node
-      && registered.loading === (node as { loading?: unknown } | undefined)?.loading
-    ) {
-      // Same element + same parsed node re-passed on a re-render. Vue re-invokes
-      // function refs on every patch, so without this guard each streaming
-      // commit would re-run the measurement/observer registration for every
-      // rendered node (deleting pending measurements, bumping versions,
-      // unobserving/re-observing, and forcing an offsetHeight read).
-      return
-    }
   }
-
-  if (!el)
-    clearPendingAsyncNodeKeysForIndex(index)
 
   pendingHeightMeasurements.delete(index)
   bumpNodeContentVersion(index)
@@ -4651,17 +4649,12 @@ function setNodeContentRef(index: number, key: string, el: HTMLElement | null) {
     nodeContentDeferredMeasureTimers.delete(index)
   }
   unobserveNodeContentElement(index)
-  if (!el || !shouldMeasureNodeHeights.value) {
-    nodeContentElements.delete(index)
-    nodeContentVersions.delete(index)
-    nodeContentRegistration.delete(index)
-    return
-  }
+
   nodeContentElements.set(index, el)
   nodeContentRegistration.set(index, {
     el,
-    node: parsedNodes.value[index],
-    loading: (parsedNodes.value[index] as { loading?: unknown } | undefined)?.loading,
+    node,
+    loading: (node as { loading?: unknown } | undefined)?.loading,
   })
   const observer = getNodeContentResizeObserver()
   if (observer) {
@@ -4679,7 +4672,7 @@ function setNodeContentRef(index: number, key: string, el: HTMLElement | null) {
   if (!observer || isResizeObserverTestFallbackEnv())
     queueMicrotask(measure)
   if (typeof window !== 'undefined') {
-    const deferredMeasureDelays = parsedNodes.value[index]?.type === 'code_block'
+    const deferredMeasureDelays = node?.type === 'code_block'
       ? [16, 80, 240, 800]
       : effectiveFinal.value
         ? [80]
@@ -4696,14 +4689,56 @@ function setNodeContentRef(index: number, key: string, el: HTMLElement | null) {
   }
 }
 
+function setNodeContentRef(index: number, key: string, el: HTMLElement | null) {
+  if (el) {
+    mountedNodeKeys.add(key)
+    liveMountedContentEls.set(index, el)
+  }
+  else {
+    mountedNodeKeys.delete(key)
+    liveMountedContentEls.delete(index)
+  }
+
+  // Full renders without height measurement still re-invoke every function
+  // ref. Avoid allocating and deleting a version entry for each settled node.
+  if (el && !shouldMeasureNodeHeights.value && !nodeContentRegistration.has(index))
+    return
+
+  if (el && shouldMeasureNodeHeights.value) {
+    registerNodeContentForMeasurement(index, el)
+    return
+  }
+
+  if (!el)
+    clearPendingAsyncNodeKeysForIndex(index)
+
+  pendingHeightMeasurements.delete(index)
+  bumpNodeContentVersion(index)
+  const previousTimers = nodeContentDeferredMeasureTimers.get(index)
+  if (previousTimers) {
+    for (const id of previousTimers)
+      clearHeightSettlingTimer(id)
+    nodeContentDeferredMeasureTimers.delete(index)
+  }
+  unobserveNodeContentElement(index)
+  nodeContentElements.delete(index)
+  nodeContentVersions.delete(index)
+  nodeContentRegistration.delete(index)
+}
+
 watch(
   () => shouldMeasureNodeHeights.value,
   (enabled) => {
     if (enabled) {
-      // Re-enabling measurement needs a fresh registration pass: existing
-      // snapshots were taken while measurement was off and their elements were
-      // never observed by the (new) resize observer.
+      // Directly attach ResizeObserver to all currently mounted live content
+      // elements after DOM commit, avoiding v-memo invalidation and 220-node
+      // VNode re-renders when crossing maxLiveNodes.
       nodeContentRegistration.clear()
+      const total = parsedNodes.value.length
+      for (const [index, el] of liveMountedContentEls) {
+        if (index >= 0 && index < total)
+          registerNodeContentForMeasurement(index, el)
+      }
       return
     }
     disconnectNodeContentResizeObserver()
@@ -4716,7 +4751,7 @@ watch(
     clearFinalHeightConvergenceTimers()
     clearPendingHeightMeasurements()
   },
-  { immediate: true },
+  { flush: 'post', immediate: true },
 )
 
 watch(
@@ -4840,6 +4875,7 @@ const {
     if (renderedItemCachesReady)
       resetRenderedItemCaches()
     mountedNodeKeys.clear()
+    liveMountedContentEls.clear()
     markFallbackHeightPrefixDirty()
     resetVirtualMetricsEventDedupes()
     if (total > 0)
@@ -4867,10 +4903,15 @@ watch(
 
     setupScrollListener()
 
-    if (virtualized)
-      scheduleFocusSync({ immediate: true })
-    else
+    if (virtualized) {
+      if (contentStreamingTailActive.value)
+        scheduleCommitFocusSync()
+      else
+        scheduleFocusSync({ immediate: true })
+    }
+    else {
       cancelScheduledFocusSync()
+    }
   },
   { flush: 'post', immediate: true },
 )
@@ -5038,11 +5079,16 @@ watch(
 watch(
   () => renderedCount.value,
   () => {
-    // Keep this synchronous: batch rendering grows renderedCount batch by
-    // batch, and a bottom-pinned anchor must follow each batch immediately.
-    // Deferring to the next frame lets the scroll position drift for a frame.
-    if (virtualizationEnabled.value)
-      scheduleFocusSync({ immediate: true })
+    // Keep this synchronous only when incremental batch rendering is active
+    // and grows renderedCount batch by batch. When virtualization is active
+    // without incremental batching, coalesce into 1/rAF focus sync instead of
+    // forcing a synchronous layout read on every streaming commit.
+    if (virtualizationEnabled.value) {
+      if (incrementalRenderingActive.value)
+        scheduleFocusSync({ immediate: true })
+      else
+        scheduleCommitFocusSync()
+    }
   },
 )
 
@@ -5568,6 +5614,7 @@ onBeforeUnmount(() => {
   resetEstimatedNodeHeightCache()
   resetRenderedItemCaches()
   mountedNodeKeys.clear()
+  liveMountedContentEls.clear()
   nodeSlotElements.clear()
   nodeSlotRegistrationKeys.clear()
   nodeContentElements.clear()
@@ -7318,7 +7365,6 @@ onBeforeUnmount(() => {
       heightEstimationDomActive,
       minimalDomActive,
       nestedRendererProps,
-      shouldMeasureNodeHeights,
       renderGateVersion,
     ]"
     class="markstream-vue markdown-renderer"
@@ -7376,7 +7422,6 @@ onBeforeUnmount(() => {
           props.nodes,
           item.rendersCustomNode ? nestedRendererProps : undefined,
           item.isCodeBlock && item.rendersCustomNode && item.hasSlotChildren ? (item.node as any).children : undefined,
-          shouldMeasureNodeHeights,
         ]"
         class="node-slot"
         :data-node-index="item.index"

@@ -94,9 +94,9 @@ async function withProductionEnv<T>(run: () => Promise<T>): Promise<T> {
 
 describe('node renderer 100x virtualization cliff & memoization', () => {
   afterEach(() => {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
     removeCustomComponents('cliff-custom-tag')
   })
 
@@ -427,5 +427,109 @@ describe('node renderer 100x virtualization cliff & memoization', () => {
     expect(source).not.toMatch(/\.markdown-renderer\s*\{[^}]*content-visibility:\s*auto/)
 
     wrapper.unmount()
+  })
+
+  it('attaches ResizeObserver at maxLiveNodes cliff without invalidating settled .node-slot v-memo', async () => {
+    await withProductionEnv(async () => {
+      const platform = installBrowserResizeObserverPlatform()
+      const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40)
+      const updatedIndices: string[] = []
+
+      const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+      const makeContent = (count: number) =>
+        Array.from({ length: count }, (_, i) => `Paragraph ${i}`).join('\n\n')
+
+      const wrapper = mount(NodeRenderer, {
+        props: {
+          content: makeContent(5),
+          maxLiveNodes: 6,
+          liveNodeBuffer: 2,
+          fade: false,
+          smoothStreaming: false,
+          batchRendering: false,
+          viewportPriority: false,
+        },
+        global: {
+          stubs: { transition: false },
+          mixins: [{
+            updated() {
+              if (this.$options.name === 'BaseTransition') {
+                const idx = (this.$el as Element)?.closest('[data-node-index]')?.getAttribute('data-node-index')
+                if (idx != null)
+                  updatedIndices.push(idx)
+              }
+            },
+          }],
+        },
+      })
+
+      await flushAll()
+      platform.flushFrames()
+      expect(platform.observeCalls).toBe(0)
+      updatedIndices.length = 0
+
+      // Cross maxLiveNodes (5 -> 7): virtualization turns on
+      await wrapper.setProps({ content: makeContent(7) })
+      await flushAll()
+      platform.flushFrames()
+
+      expect(wrapper.classes()).toContain('virtualized')
+      expect(platform.observeCalls).toBeGreaterThan(0)
+      expect(offsetHeightSpy).not.toHaveBeenCalled()
+      // Settled live blocks 1..3 must NOT re-render through BaseTransition on the cliff
+      expect(updatedIndices).not.toContain('1')
+      expect(updatedIndices).not.toContain('2')
+      expect(updatedIndices).not.toContain('3')
+
+      wrapper.unmount()
+    })
+  })
+
+  it('caches overflow-scroll ancestors in useViewportRoot without permanently caching null before overflow', async () => {
+    await withProductionEnv(async () => {
+      const { ref } = await import('vue')
+      const { useViewportRoot } = await import('../src/components/NodeRenderer/composables/useViewportRoot')
+
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        frames.push(cb)
+        return frames.length
+      })
+
+      const scrollHost = document.createElement('div')
+      scrollHost.style.overflowY = 'auto'
+      const container = document.createElement('div')
+      const slot = document.createElement('div')
+      const content = document.createElement('div')
+      slot.appendChild(content)
+      container.appendChild(slot)
+      scrollHost.appendChild(container)
+      document.body.appendChild(scrollHost)
+
+      let scrollHeight = 400
+      vi.spyOn(scrollHost, 'clientHeight', 'get').mockReturnValue(400)
+      vi.spyOn(scrollHost, 'scrollHeight', 'get').mockImplementation(() => scrollHeight)
+      vi.spyOn(scrollHost, 'clientWidth', 'get').mockReturnValue(600)
+      vi.spyOn(scrollHost, 'scrollWidth', 'get').mockReturnValue(600)
+
+      const computedStyleSpy = vi.spyOn(window, 'getComputedStyle')
+      const viewport = useViewportRoot(ref(container), { isClient: true })
+
+      // Before overflow: returns null, caches ancestor styles
+      expect(viewport.resolveViewportRoot(container)).toBeNull()
+      const styleCallsAfterFirst = computedStyleSpy.mock.calls.length
+      for (let i = 0; i < 20; i++)
+        expect(viewport.resolveViewportRoot(content)).toBeNull()
+      // Repeated queries from descendant content/slot must not re-walk getComputedStyle on ancestors
+      expect(computedStyleSpy.mock.calls.length).toBeLessThanOrEqual(styleCallsAfterFirst + 2)
+
+      // Next frame: content overflows -> must resolve scrollHost (never permanently cached null!)
+      while (frames.length)
+        frames.shift()!(performance.now())
+      scrollHeight = 1200
+      expect(viewport.resolveViewportRoot(content)).toBe(scrollHost)
+
+      scrollHost.remove()
+    })
   })
 })

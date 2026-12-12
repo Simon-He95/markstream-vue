@@ -10,9 +10,11 @@
 import type { NodeRendererProps } from '../src/types/node-renderer-props'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, defineComponent, effectScope, reactive, ref } from 'vue'
+import { computed, defineComponent, effectScope, inject, onUpdated, reactive, ref } from 'vue'
+import NodeRenderer from '../src/components/NodeRenderer'
 import { useMarkdownParsing } from '../src/components/NodeRenderer/composables/useMarkdownParsing'
 import { useSmoothStreamingBridge } from '../src/components/NodeRenderer/composables/useSmoothStreamingBridge'
+import MarkdownRender from '../src/components/NodeRenderer/MarkdownRender'
 import { flushAll } from './setup/flush-all'
 
 function createParagraph(index: number) {
@@ -274,5 +276,123 @@ describe('streaming coalescing perf guards', () => {
     await fastWrapper.setProps({ final: true })
     expect(bridgeRef?.effectiveFinal.value).toBe(true)
     fastWrapper.unmount()
+  })
+
+  it('coalesces intra-frame content bursts in MarkdownRender shell, invokes pre-commit hooks before commit, and detects in-place attrs mutations', async () => {
+    const order: string[] = []
+    let registeredPreCommitHook = false
+    let innerNodeRendererUpdates = 0
+
+    const HookProbe = defineComponent({
+      name: 'HookProbe',
+      props: {
+        node: { type: Object, required: true },
+      },
+      setup(props) {
+        const hooks = inject<Set<() => void> | undefined>('markstreamPreCommitReadHooks', undefined)
+        const externalCoalesce = inject<{ isActive: () => boolean } | undefined>('markstreamExternalFrameCoalesced', undefined)
+        expect(externalCoalesce?.isActive()).toBe(true)
+        if (hooks && !registeredPreCommitHook) {
+          registeredPreCommitHook = true
+          hooks.add(() => {
+            order.push(`pre-commit:${String((props.node as { raw?: string }).raw ?? '')}`)
+          })
+        }
+        onUpdated(() => {
+          innerNodeRendererUpdates += 1
+          order.push(`updated:${String((props.node as { raw?: string }).raw ?? '')}`)
+        })
+        return () => null
+      },
+    })
+
+    const { setCustomComponents, removeCustomComponents } = await import('../src/utils/nodeComponents')
+    const customId = `shell-r4-${Math.random().toString(36).slice(2)}`
+    setCustomComponents(customId, { paragraph: HookProbe })
+
+    try {
+      const shellWrapper = mount(MarkdownRender, {
+        props: {
+          content: '',
+          final: false,
+          isDark: false,
+          customId,
+        } as any,
+        global: {
+          provide: {
+            markstreamForceShellCoalescing: true,
+          },
+        },
+      })
+      await flushAll()
+
+      // Leading token from idle flushes synchronously (0ms) and arms 1 rAF
+      await shellWrapper.setProps({ content: 'Token1' })
+      expect(shellWrapper.findComponent(NodeRenderer).props('content')).toBe('Token1')
+      expect(platform.frames.length).toBeGreaterThanOrEqual(1)
+
+      const updatesAfterLead = innerNodeRendererUpdates
+      // 40 intra-frame token bursts coalesce inside MarkdownRender shell (cached lastVNode: n1 === n2!)
+      for (let i = 2; i <= 41; i++)
+        await shellWrapper.setProps({ content: `Token1 ${'x'.repeat(i)}` })
+
+      // Inner NodeRenderer still holds 'Token1' and performed ZERO intra-frame updates
+      expect(shellWrapper.findComponent(NodeRenderer).props('content')).toBe('Token1')
+      expect(innerNodeRendererUpdates).toBe(updatesAfterLead)
+
+      // Next rAF fires: pre-commit read hook runs BEFORE NodeRenderer receives new content
+      order.length = 0
+      platform.flushFrames()
+      await flushAll()
+      const expectedAfterFrame = `Token1 ${'x'.repeat(41)}`
+      expect(shellWrapper.findComponent(NodeRenderer).props('content')).toBe(expectedAfterFrame)
+      expect(order[0]).toBe('pre-commit:Token1')
+      expect(order.includes(`updated:${expectedAfterFrame}`)).toBe(true)
+
+      // Verifier #69 #1: in-place ctx.attrs mutation (`isDark: true`) with unchanged content must NOT return stale lastVNode
+      await shellWrapper.setProps({ isDark: true } as any)
+      expect(shellWrapper.findComponent(NodeRenderer).props('isDark')).toBe(true)
+
+      // Pending intra-frame burst + `final: true` with unchanged content flushes synchronously & cancels rAF
+      await shellWrapper.setProps({ content: `${expectedAfterFrame} tail` })
+      expect(shellWrapper.findComponent(NodeRenderer).props('content')).toBe(expectedAfterFrame)
+      ;(globalThis.cancelAnimationFrame as ReturnType<typeof vi.fn>).mockClear()
+      await shellWrapper.setProps({ final: true } as any)
+      expect(shellWrapper.findComponent(NodeRenderer).props('content')).toBe(`${expectedAfterFrame} tail`)
+      expect(shellWrapper.findComponent(NodeRenderer).props('final')).toBe(true)
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalled()
+
+      // MarkstreamRendererHandle methods are exposed and delegate to inner NodeRenderer
+      const vm = shellWrapper.vm as any
+      expect(typeof vm.getVirtualMetrics).toBe('function')
+      expect(typeof vm.captureVirtualState).toBe('function')
+      expect(typeof vm.restoreVirtualState).toBe('function')
+      expect(typeof vm.forceMeasure).toBe('function')
+      expect(typeof vm.settle).toBe('function')
+      expect(typeof vm.scrollToNode).toBe('function')
+      expect(vm.getVirtualMetrics().nodeCount).toBeGreaterThanOrEqual(1)
+
+      shellWrapper.unmount()
+    }
+    finally {
+      removeCustomComponents(customId)
+    }
+  })
+
+  it('omits content prop for :nodes-only MarkdownRender consumers (Verifier #69 #1)', async () => {
+    const wrapper = mount(MarkdownRender, {
+      props: {
+        nodes: [createParagraph(1), createParagraph(2)],
+      } as any,
+    })
+    await flushAll()
+
+    const inner = wrapper.findComponent(NodeRenderer)
+    const rawVNodeProps = (inner.vm.$ as any).vnode?.props ?? {}
+    expect(Object.prototype.hasOwnProperty.call(rawVNodeProps, 'content')).toBe(false)
+    expect(wrapper.text()).toContain('Paragraph 1')
+    expect(wrapper.text()).toContain('Paragraph 2')
+
+    wrapper.unmount()
   })
 })

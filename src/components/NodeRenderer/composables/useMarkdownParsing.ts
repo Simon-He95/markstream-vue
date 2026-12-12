@@ -14,7 +14,7 @@ import {
   parseMarkdownToStructure,
   resolveCustomHtmlTags,
 } from 'stream-markdown-parser'
-import { computed, markRaw, onScopeDispose, ref, watch } from 'vue'
+import { computed, getCurrentInstance, inject, markRaw, onScopeDispose, ref, watch } from 'vue'
 import { getCustomCodeLanguageComponent } from '../../../utils/customCodeLanguageComponent'
 import { isReservedNodeComponentKey } from '../../../utils/nodeComponents'
 
@@ -98,6 +98,11 @@ export interface MarkdownParsingOptions {
 
 interface ChunkPatch { start: number, nodes: ParsedNode[] }
 type CreateChunkParser = (md: MarkdownIt) => { append: (chunk: string) => ChunkPatch }
+
+interface ExternalFrameCoalesceBridge {
+  isActive: () => boolean
+  takeCoalescedCount: () => number
+}
 
 export interface MarkdownParsingState {
   effectiveCustomHtmlTags: ComputedRef<readonly string[]>
@@ -2149,7 +2154,12 @@ export function useMarkdownParsing(
       resetStreamParseCache(chunkSession.md)
     chunkSession = undefined
   }
-  const frameCoalescingEnabled = options.frameCoalescing ?? !isTestEnvironment()
+  const externalFrameCoalesced = getCurrentInstance()
+    ? inject<ExternalFrameCoalesceBridge | undefined>('markstreamExternalFrameCoalesced', undefined)
+    : undefined
+  const frameCoalescingEnabled = options.frameCoalescing !== undefined
+    ? options.frameCoalescing
+    : (!isTestEnvironment() && !(externalFrameCoalesced?.isActive() === true))
   let previousParsedNodes: ParsedNode[] = []
   let previousRawParserNodes: ParsedNode[] = []
   let previousCustomBoundaryIndices: number[] = []
@@ -2814,6 +2824,8 @@ export function useMarkdownParsing(
     const nodeReuseMs = collectPerformanceMetrics
       ? getNow() - reuseStart
       : 0
+    if (externalFrameCoalesced)
+      parseCoalescedCount += externalFrameCoalesced.takeCoalescedCount()
     parseCommitCount += 1
     lastCommitWasPrefixAppend = contentExtendsPrevious && content.length > previousContent.length
     previousContent = content

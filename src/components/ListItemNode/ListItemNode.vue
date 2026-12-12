@@ -95,22 +95,16 @@ const simpleNestedParagraphPlainText = computed(() => {
   return getPlainTextContent(simpleBlockWithNestedLists.value?.paragraphChildren)
 })
 
-const EMPTY_LI_VALUE_ATTRS = Object.freeze({}) as Record<string, never>
-
-const liValueAttrs = computed(() => {
-  const { value } = props
-
-  return typeof value === 'number' && Number.isFinite(value)
-    ? { value }
-    : EMPTY_LI_VALUE_ATTRS
-})
-
 provide('markstreamShowTooltips', computed(() => props.showTooltips))
 provide('markstreamFade', computed(() => props.fade))
 </script>
 
 <template>
-  <li class="list-item" dir="auto" v-bind="liValueAttrs">
+  <li
+    class="list-item"
+    dir="auto"
+    :value="typeof props.value === 'number' && Number.isFinite(props.value) ? props.value : undefined"
+  >
     <p
       v-if="simpleBlockChildren"
       dir="auto"

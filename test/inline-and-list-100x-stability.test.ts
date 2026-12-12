@@ -8,12 +8,15 @@ import { defineComponent, h, nextTick, onUpdated, ref } from 'vue'
 import CodeBlockNode from '../src/components/CodeBlockNode/CodeBlockNode.vue'
 import { markCodeBlockRuntimeReady, resetCodeBlockRuntimeReadyForTest } from '../src/components/CodeBlockNode/runtime'
 import * as streamDiffs from '../src/components/CodeBlockNode/streamDiffs'
+import HeadingNode from '../src/components/HeadingNode/HeadingNode.vue'
 import InlineCodeNode from '../src/components/InlineCodeNode/InlineCodeNode.vue'
+import LinkNode from '../src/components/LinkNode/LinkNode.vue'
 import MathBlockNode from '../src/components/MathBlockNode/MathBlockNode.vue'
 import * as katexMod from '../src/components/MathInlineNode/katex'
 import NodeChildRenderer from '../src/components/NodeChildRenderer/NodeChildRenderer.vue'
 import NodeRenderer from '../src/components/NodeRenderer'
 import ParagraphNode from '../src/components/ParagraphNode/ParagraphNode.vue'
+import StrongNode from '../src/components/StrongNode/StrongNode.vue'
 import TableNode from '../src/components/TableNode/TableNode.vue'
 import TextNode from '../src/components/TextNode/TextNode.vue'
 import { ListNode } from '../src/exports'
@@ -834,6 +837,115 @@ describe('100x inline, list, table, and code-block stability', () => {
       }
       finally {
         wrapper.unmount()
+      }
+    })
+
+    it('disables math-fade CSS leave transition when markstreamTextFinal is true', async () => {
+      const textFinal = ref(false)
+      const wrapper = mount(MathBlockNode, {
+        props: {
+          node: {
+            type: 'math_block',
+            content: 'x + y',
+            raw: '$$x + y$$',
+            loading: true,
+          },
+          indexKey: 'math-final-0',
+        },
+        global: {
+          provide: {
+            markstreamTextFinal: textFinal,
+          },
+        },
+      })
+
+      try {
+        expect(wrapper.get('transition-stub').attributes('name')).toBe('math-fade')
+        expect(wrapper.get('transition-stub').attributes('css')).toBe('true')
+
+        textFinal.value = true
+        await nextTick()
+        expect(wrapper.get('transition-stub').attributes('css')).toBe('false')
+      }
+      finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
+  describe('direct built-in inline rendering and slim LinkNode (Round 5)', () => {
+    it('renders built-in inline children directly without NodeChildRenderer wrappers and resolves LinkNode attrs cleanly', async () => {
+      const strongWrapper = mount(StrongNode, {
+        props: {
+          node: {
+            type: 'strong',
+            raw: '**bold `code`**',
+            children: [
+              { type: 'text', content: 'bold ', raw: 'bold ' },
+              { type: 'inline_code', code: 'code', raw: '`code`' },
+            ],
+          },
+          indexKey: 's-0',
+        },
+      })
+
+      const headingWrapper = mount(HeadingNode, {
+        props: {
+          node: {
+            type: 'heading',
+            level: 2,
+            text: 'Title',
+            raw: '## Title',
+            children: [
+              { type: 'text', content: 'Title', raw: 'Title' },
+            ],
+          },
+          indexKey: 'h-0',
+        },
+      })
+
+      const linkWrapper = mount(LinkNode, {
+        props: {
+          node: {
+            type: 'link',
+            href: 'https://example.com',
+            title: 'Example',
+            text: 'Example',
+            raw: '[Example](https://example.com "Example")',
+            loading: false,
+            attrs: [['rel', 'opener external']],
+            children: [
+              { type: 'text', content: 'Example', raw: 'Example' },
+            ],
+          } as any,
+          indexKey: 'l-0',
+        },
+        attrs: {
+          'data-probe': 'ok',
+        },
+      })
+
+      try {
+        expect(strongWrapper.findComponent(NodeChildRenderer).exists()).toBe(false)
+        expect(strongWrapper.text()).toBe('bold code')
+        expect(strongWrapper.get('.text-node').attributes('index-key')).toBe('s-0-0')
+
+        expect(headingWrapper.findComponent(NodeChildRenderer).exists()).toBe(false)
+        expect(headingWrapper.get('h2').text()).toBe('Title')
+        expect(headingWrapper.get('.text-node').attributes('index-key')).toBe('h-0-0')
+
+        expect(linkWrapper.findComponent(NodeChildRenderer).exists()).toBe(false)
+        const a = linkWrapper.get('a.link-node')
+        expect(a.attributes('href')).toBe('https://example.com')
+        expect(a.attributes('target')).toBe('_blank')
+        expect(a.attributes('rel')).toBe('external noopener noreferrer')
+        expect(a.attributes('data-probe')).toBe('ok')
+        expect(a.get('.text-node').attributes('index-key')).toBe('l-0-0')
+      }
+      finally {
+        strongWrapper.unmount()
+        headingWrapper.unmount()
+        linkWrapper.unmount()
       }
     })
   })

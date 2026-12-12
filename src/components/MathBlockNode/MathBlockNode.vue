@@ -13,6 +13,8 @@ const props = defineProps<MathBlockNodeProps>()
 const containerEl = ref<HTMLElement | null>(null)
 const lifecycle = inject(MARKSTREAM_NODE_LIFECYCLE_KEY, null)
 const inheritedLifecycleActive = inject<{ value?: boolean } | undefined>('markstreamNodeLifecycleActive', undefined)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const isTextFinal = computed(() => inheritedTextFinal?.value === true)
 const mathContent = computed(() => normalizeKaTeXRenderInput(props.node.content))
 const isHydrating = getCurrentInstance()?.vnode.el?.nodeType === 1
 const lifecycleIndexKey = computed(() => {
@@ -537,7 +539,7 @@ onBeforeUnmount(() => {
     :data-markstream-pending="renderingPending ? 'true' : undefined"
     :style="lockedMinHeight ? { minHeight: `${lockedMinHeight}px` } : undefined"
   >
-    <Transition name="math-fade">
+    <Transition name="math-fade" :css="!isTextFinal">
       <div v-if="renderingLoading && !renderedHtml && !renderedText" class="math-loading-overlay">
         <div class="math-loading-spinner" />
       </div>

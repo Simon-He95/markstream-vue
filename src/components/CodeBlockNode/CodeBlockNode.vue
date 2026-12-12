@@ -115,13 +115,14 @@ let wasScrollableBeforeCollapse = false
 const registerVisibility = useViewportPriority()
 const viewportPriorityOptions = useViewportPriorityOptions()
 const offscreenHeavyNodeDeferral = useOffscreenHeavyNodeDeferral()
-const parentViewportReady = inject<{ value?: boolean } | undefined>('markstreamParentViewportReady', undefined)
 const viewportHandle = shallowRef<ReturnType<typeof registerVisibility> | null>(null)
 const viewportReady = ref(
   typeof window === 'undefined'
-  || (parentViewportReady?.value === true && inheritedTextFinal?.value !== true)
   || !offscreenHeavyNodeDeferral.value,
 )
+let deferredVisibilityRafId: number | null = null
+let flushDeferredVisibility: (() => void) | null = null
+let yieldedVisibilityDeferFrame = false
 const existingCode = getCurrentInstance()?.vnode.el?.textContent ?? ''
 const hydratedFromServer = typeof window !== 'undefined'
   && String(props.node.code ?? '').length > 0
@@ -134,6 +135,11 @@ if (typeof window !== 'undefined') {
   watch(
     [() => container.value, offscreenHeavyNodeDeferral],
     ([el, shouldDefer], _oldValue, onCleanup) => {
+      if (deferredVisibilityRafId != null) {
+        safeCancelRaf(deferredVisibilityRafId)
+        deferredVisibilityRafId = null
+      }
+      flushDeferredVisibility = null
       viewportHandle.value?.destroy()
       viewportHandle.value = null
 
@@ -148,31 +154,60 @@ if (typeof window !== 'undefined') {
       }
 
       let active = true
-      const rootMargin = viewportPriorityOptions?.value.heavyBlockMargin
-        ?? viewportPriorityOptions?.value.rootMargin
-        ?? '0px'
-      const handle = registerVisibility(el, {
-        rootMargin,
-        allowIdle: false,
-      })
-
-      viewportHandle.value = handle
-      // Latch readiness once visible so observer reconfiguration does not hide an enhanced block.
-      viewportReady.value = viewportReady.value || handle.isVisible.value
-
-      handle.whenVisible
-        .then(() => {
-          if (active && viewportHandle.value === handle)
-            viewportReady.value = true
+      const attachVisibility = () => {
+        if (!active || isUnmounted)
+          return
+        const rootMargin = viewportPriorityOptions?.value.heavyBlockMargin
+          ?? viewportPriorityOptions?.value.rootMargin
+          ?? '0px'
+        const handle = registerVisibility(el, {
+          rootMargin,
+          allowIdle: false,
         })
-        .catch(() => {})
+
+        viewportHandle.value = handle
+        // Latch readiness once visible so observer reconfiguration does not hide an enhanced block.
+        viewportReady.value = viewportReady.value || handle.isVisible.value
+
+        handle.whenVisible
+          .then(() => {
+            if (active && viewportHandle.value === handle)
+              viewportReady.value = true
+          })
+          .catch(() => {})
+      }
+
+      if (shouldSplitColdRuntimeFrame()) {
+        let attached = false
+        const runAttach = () => {
+          if (attached)
+            return
+          attached = true
+          if (deferredVisibilityRafId != null) {
+            safeCancelRaf(deferredVisibilityRafId)
+            deferredVisibilityRafId = null
+          }
+          if (flushDeferredVisibility === runAttach)
+            flushDeferredVisibility = null
+          yieldedVisibilityDeferFrame = true
+          attachVisibility()
+        }
+        flushDeferredVisibility = runAttach
+        deferredVisibilityRafId = safeRaf(runAttach)
+      }
+      else {
+        attachVisibility()
+      }
 
       onCleanup(() => {
         active = false
-        handle.destroy()
-
-        if (viewportHandle.value === handle)
-          viewportHandle.value = null
+        if (deferredVisibilityRafId != null) {
+          safeCancelRaf(deferredVisibilityRafId)
+          deferredVisibilityRafId = null
+        }
+        flushDeferredVisibility = null
+        viewportHandle.value?.destroy()
+        viewportHandle.value = null
       })
     },
     { immediate: true },
@@ -432,6 +467,7 @@ if (typeof window !== 'undefined' && inheritedTextFinal) {
     () => inheritedTextFinal.value,
     (final) => {
       if (final === true) {
+        flushDeferredVisibility?.()
         cancelColdRuntimeSplit?.()
         flushDeferredCreation?.()
       }
@@ -441,6 +477,11 @@ if (typeof window !== 'undefined' && inheritedTextFinal) {
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  if (deferredVisibilityRafId != null) {
+    safeCancelRaf(deferredVisibilityRafId)
+    deferredVisibilityRafId = null
+  }
+  flushDeferredVisibility = null
   stopObservingContainerHeight()
   cancelColdRuntimeSplit?.()
   flushDeferredCreation?.()
@@ -793,8 +834,6 @@ const defaultCodeFontSize = ref<number>(
 )
 const codeFontSize = ref<number>(defaultCodeFontSize.value)
 // Set after the enhanced surface renders; drives the pre-fallback metrics.
-const measuredEditorFontSize = ref<number | null>(null)
-const measuredEditorLineHeight = ref<number | null>(null)
 const measuredEditorCharacterWidth = ref<number | null>(null)
 // Set only during the diff fallback → finalized surface handoff. The fallback
 // and finalized surface use different folding DOMs, so the measured finalized
@@ -1387,6 +1426,8 @@ function measureLineHeightFromDom(): number | null {
   return null
 }
 
+const SHARED_DEFAULT_EDITOR_FONT_SIZE_KEY = '__MARKSTREAM_DEFAULT_EDITOR_FONT_SIZE__'
+
 function readActualFontSizeFromEditor(): number | null {
   try {
     const ed = isDiff.value ? getDiffEditorView()?.getModifiedEditor?.() ?? getDiffEditorView() : getEditorView()
@@ -1400,6 +1441,12 @@ function readActualFontSizeFromEditor(): number | null {
     }
   }
   catch {}
+  const useDefaultCache = props.codeBlockOptions?.fontSize == null && !isTestRuntime()
+  if (useDefaultCache) {
+    const cached = (globalThis as Record<string, unknown>)[SHARED_DEFAULT_EDITOR_FONT_SIZE_KEY]
+    if (typeof cached === 'number' && Number.isFinite(cached) && cached > 0)
+      return cached
+  }
   try {
     const root = codeEditor.value as HTMLElement | null
     if (root) {
@@ -1410,8 +1457,12 @@ function readActualFontSizeFromEditor(): number | null {
           if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
             const fs = window.getComputedStyle(surface).fontSize
             const m = fs && fs.match(/^(\d+(?:\.\d+)?)/)
-            if (m)
-              return Number.parseFloat(m[1])
+            if (m) {
+              const parsed = Number.parseFloat(m[1])
+              if (useDefaultCache && Number.isFinite(parsed) && parsed > 0)
+                (globalThis as Record<string, unknown>)[SHARED_DEFAULT_EDITOR_FONT_SIZE_KEY] = parsed
+              return parsed
+            }
           }
         }
         catch {}
@@ -1712,25 +1763,9 @@ function syncFallbackFontMetricsFromEditor() {
 
   const fontSize = readActualFontSizeFromEditor()
   if (fontSize && fontSize > 0) {
-    measuredEditorFontSize.value = fontSize
     codeFontSize.value = fontSize
     defaultCodeFontSize.value = fontSize
   }
-  try {
-    const editor = isDiff.value
-      ? getDiffEditorView()?.getModifiedEditor?.() ?? getDiffEditorView()
-      : getEditorView()
-    const lineHeight = getLineHeightSafe(editor)
-    if (lineHeight && lineHeight > 0)
-      measuredEditorLineHeight.value = lineHeight
-  }
-  catch {}
-  try {
-    const domLineHeight = measureLineHeightFromDom()
-    if (domLineHeight && domLineHeight > 0)
-      measuredEditorLineHeight.value = domLineHeight
-  }
-  catch {}
 }
 
 function shouldFreezeVisibleDiffFallbackMetrics() {
@@ -2269,7 +2304,10 @@ function applyCollapsedContainerHeight(
   container.style.maxHeight = `${Math.ceil(maxHeight)}px`
   const shouldScroll = options.preserveScrollableOverflow === true
     || resolvedContentHeight > maxHeight + PIXEL_EPSILON
-    || hasScrollableOverflow(container, nextHeight)
+    || (
+      (isDiff.value || wasScrollableBeforeCollapse)
+      && hasScrollableOverflow(container, nextHeight)
+    )
   container.style.overflow = shouldScroll ? 'auto' : 'hidden'
 }
 
@@ -2449,7 +2487,9 @@ function updateCollapsedHeight(options: EditorHostHeightSyncOptions = {}) {
         applyCollapsedContainerHeight(host, h0, max, {
           clearEstimatedFloor: true,
           allowBelowEstimatedFloor: allowBelowPlainEstimatedFloor,
-          preserveScrollableOverflow: shouldRestoreScrollableOverflow(host),
+          preserveScrollableOverflow: wasScrollableBeforeCollapse
+            ? shouldRestoreScrollableOverflow(host)
+            : false,
           renderedStreamingDiffHeight: null,
         })
       }
@@ -3244,8 +3284,6 @@ async function runEditorCreation(el: HTMLElement) {
   editorRuntimeCreated.value = false
   editorDisplayReady.value = false
   editorHandoffPrepared.value = false
-  measuredEditorFontSize.value = null
-  measuredEditorLineHeight.value = null
   measuredEditorCharacterWidth.value = null
   diffFallbackHandoffHeight.value = null
   clearLayerMeasuredVars()
@@ -3489,7 +3527,7 @@ const stopCreateEditorWatch = watch(
     // immediately if `final: true` arrives or cancelled on unmount) so
     // transient virtual-window code blocks scrolling past within 1 frame stay
     // on `<PreCodeBlock>` instead of flooding the Shiki highlight queue.
-    if (!yieldedColdRuntimeFrame && shouldSplitColdRuntimeFrame()) {
+    if (!yieldedColdRuntimeFrame && !yieldedVisibilityDeferFrame && shouldSplitColdRuntimeFrame()) {
       await waitForStreamingEditorCreationDeferral()
       if (
         isUnmounted
@@ -3506,6 +3544,7 @@ const stopCreateEditorWatch = watch(
       }
     }
     yieldedColdRuntimeFrame = false
+    yieldedVisibilityDeferFrame = false
 
     const creation = ensureEditorCreation(el as HTMLElement)
     if (!creation)
@@ -3768,8 +3807,6 @@ watch(
       : defaultPreFallbackFontSize
     defaultCodeFontSize.value = nextFontSize
     codeFontSize.value = nextFontSize
-    measuredEditorFontSize.value = null
-    measuredEditorLineHeight.value = null
     measuredEditorCharacterWidth.value = null
   },
 )
@@ -3882,7 +3919,7 @@ watch(
   () => [props.codeBlockOptions, viewportReady.value],
   () => {
     syncStreamDiffsRuntimeOptions()
-    if (!createEditor || !viewportReady.value)
+    if (!createEditor || !editorRuntimeCreated.value || !viewportReady.value)
       return
 
     const ed = isDiff.value ? getDiffEditorView() : getEditorView()

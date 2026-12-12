@@ -2,7 +2,7 @@
 import type { SimpleInlineNode } from 'markstream-core'
 import type { Component } from 'vue'
 import { computed } from 'vue'
-import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
@@ -49,12 +49,24 @@ const nodeComponents = computed<Record<string, Component | undefined>>(() =>
 </script>
 
 <template>
-  <NodeChildRenderer
+  <template
     v-for="(node, index) in nodes"
     :key="index"
-    :components="nodeComponents"
-    :node="node"
-    :custom-id="props.customId"
-    :index-key="`${indexKey || 'inline'}-${index}`"
-  />
+  >
+    <component
+      :is="nodeComponents[String(node.type)]"
+      v-if="isReservedNodeComponentKey(String(node.type)) && nodeComponents[String(node.type)]"
+      :node="node"
+      :custom-id="props.customId"
+      :index-key="`${indexKey || 'inline'}-${index}`"
+      :data-markstream-reference-id="node.type === 'reference' ? String((node as any).id) : undefined"
+    />
+    <NodeChildRenderer
+      v-else
+      :components="nodeComponents"
+      :node="node"
+      :custom-id="props.customId"
+      :index-key="`${indexKey || 'inline'}-${index}`"
+    />
+  </template>
 </template>

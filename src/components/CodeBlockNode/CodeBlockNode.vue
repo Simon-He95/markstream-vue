@@ -65,6 +65,7 @@ const effectiveShowLineNumbers = computed(() => {
 
 const attrs = useAttrs()
 const lifecycle = inject(MARKSTREAM_NODE_LIFECYCLE_KEY, null)
+const inheritedLifecycleActive = inject<{ value?: boolean } | undefined>('markstreamNodeLifecycleActive', undefined)
 const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
 const hostScrollManaged = inject<{ value: boolean } | null>('markstreamHostScrollManaged', null)
 const appLanguageIconResolver = inject(MARKSTREAM_LANGUAGE_ICON_RESOLVER_KEY, undefined)
@@ -172,10 +173,123 @@ if (typeof window !== 'undefined') {
     { immediate: true },
   )
 }
+interface SharedCodeBlockResizeObserverState {
+  ctor: typeof ResizeObserver
+  observer: ResizeObserver
+  callbacks: WeakMap<Element, (height: number) => void>
+}
+
+const SHARED_CODE_BLOCK_RO_KEY = '__MARKSTREAM_CODE_BLOCK_LIFECYCLE_RO__'
+
+function getSharedCodeBlockResizeObserver(): SharedCodeBlockResizeObserverState | null {
+  if (typeof window === 'undefined' || typeof ResizeObserver === 'undefined')
+    return null
+  const g = globalThis as Record<string, unknown>
+  const existing = g[SHARED_CODE_BLOCK_RO_KEY] as SharedCodeBlockResizeObserverState | undefined
+  if (existing && existing.ctor === ResizeObserver)
+    return existing
+
+  const callbacks = new WeakMap<Element, (height: number) => void>()
+  const observer = new ResizeObserver((entries) => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      if (!entry)
+        continue
+      const cb = callbacks.get(entry.target)
+      if (!cb)
+        continue
+      const borderSize = Array.isArray(entry.borderBoxSize)
+        ? entry.borderBoxSize[0]
+        : (entry.borderBoxSize as unknown as ResizeObserverSize | undefined)
+      const height = borderSize?.blockSize || entry.contentRect?.height || 0
+      if (height > 0)
+        cb(height)
+    }
+  })
+  const next: SharedCodeBlockResizeObserverState = {
+    ctor: ResizeObserver,
+    observer,
+    callbacks,
+  }
+  g[SHARED_CODE_BLOCK_RO_KEY] = next
+  return next
+}
+
+function isLifecycleActive() {
+  return Boolean(lifecycle) && (inheritedLifecycleActive ? inheritedLifecycleActive.value === true : true)
+}
+
+let observedContainerHeight = 0
+let observedContainerEl: Element | null = null
+let observedContainerRoState: SharedCodeBlockResizeObserverState | null = null
+let lifecycleSettleRafId: number | null = null
+let lifecycleSettlePendingKey = ''
+
+function stopObservingContainerHeight() {
+  if (observedContainerEl && observedContainerRoState) {
+    try {
+      observedContainerRoState.observer.unobserve(observedContainerEl)
+    }
+    catch {}
+    observedContainerRoState.callbacks.delete(observedContainerEl)
+  }
+  observedContainerEl = null
+  observedContainerRoState = null
+}
+
+function syncObservedContainerHeight() {
+  const el = container.value
+  if (!el || !isLifecycleActive() || isTestRuntime()) {
+    stopObservingContainerHeight()
+    return
+  }
+  if (observedContainerEl === el && observedContainerRoState?.ctor === ResizeObserver)
+    return
+
+  stopObservingContainerHeight()
+  const roState = getSharedCodeBlockResizeObserver()
+  if (!roState)
+    return
+  observedContainerEl = el
+  observedContainerRoState = roState
+  roState.callbacks.set(el, (height) => {
+    observedContainerHeight = height
+  })
+  roState.observer.observe(el)
+}
+
+if (typeof window !== 'undefined') {
+  watch(
+    [() => container.value, () => inheritedLifecycleActive?.value],
+    () => {
+      syncObservedContainerHeight()
+    },
+    { immediate: true },
+  )
+}
+
+function cancelPendingLifecycleSettle(settleSuperseded: boolean) {
+  if (lifecycleSettleRafId != null) {
+    safeCancelRaf(lifecycleSettleRafId)
+    lifecycleSettleRafId = null
+  }
+  const pendingKey = lifecycleSettlePendingKey
+  lifecycleSettlePendingKey = ''
+  if (settleSuperseded && lifecycle && pendingKey)
+    lifecycle.markSettled(pendingKey)
+}
+
 function markLifecyclePending() {
+  if (!isLifecycleActive())
+    return
   const indexKey = lifecycleIndexKey.value
   if (!lifecycle || !indexKey)
     return
+
+  if (lifecycleSettlePendingKey && lifecycleSettlePendingKey !== indexKey)
+    cancelPendingLifecycleSettle(true)
+  else if (lifecycleSettlePendingKey === indexKey)
+    cancelPendingLifecycleSettle(false)
 
   if (lifecyclePendingIndexKey === indexKey)
     return
@@ -193,9 +307,37 @@ function markLifecycleSettled() {
     return
 
   lifecyclePendingIndexKey = ''
-  nextTick(() => {
+  cancelPendingLifecycleSettle(true)
+
+  if (!isLifecycleActive()) {
+    lifecycle.markSettled(indexKey)
+    return
+  }
+
+  if (isTestRuntime() || observedContainerHeight > 0) {
+    nextTick(() => {
+      if (!isUnmounted) {
+        const height = observedContainerHeight > 0
+          ? Math.round(observedContainerHeight)
+          : (container.value?.offsetHeight ?? 0)
+        if (height > 0)
+          lifecycle.reportHeight(indexKey, height)
+      }
+      lifecycle.markSettled(indexKey)
+    })
+    return
+  }
+
+  lifecycleSettlePendingKey = indexKey
+  lifecycleSettleRafId = safeRaf(() => {
+    lifecycleSettleRafId = null
+    if (lifecycleSettlePendingKey !== indexKey)
+      return
+    lifecycleSettlePendingKey = ''
     if (!isUnmounted) {
-      const height = container.value?.offsetHeight ?? 0
+      const height = observedContainerHeight > 0
+        ? Math.round(observedContainerHeight)
+        : (container.value?.offsetHeight ?? 0)
       if (height > 0)
         lifecycle.reportHeight(indexKey, height)
     }
@@ -204,6 +346,7 @@ function markLifecycleSettled() {
 }
 
 function clearLifecyclePending() {
+  cancelPendingLifecycleSettle(true)
   const indexKey = lifecyclePendingIndexKey
   if (!lifecycle || !indexKey)
     return
@@ -258,6 +401,7 @@ function waitForColdRuntimeFrameSplit() {
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  stopObservingContainerHeight()
   cancelColdRuntimeSplit?.()
   clearLifecyclePending()
   viewportHandle.value?.destroy()

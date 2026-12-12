@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { HtmlPolicy } from 'stream-markdown-parser'
+import type { ComputedRef } from 'vue'
 import type { NodeRendererProps } from '../../types/node-renderer-props'
 import { getPlainTextContent } from 'markstream-core'
-import { computed, inject } from 'vue'
+import { computed, getCurrentScope, inject } from 'vue'
 import { getCustomNodeAttrs, getHtmlTagFromContent, shouldRenderUnknownHtmlTagAsText } from '../../utils/htmlRenderer'
 import { getCachedCustomHtmlTagsSet, getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
@@ -55,21 +56,43 @@ const mountedFinal = inheritedTextFinal?.value === true
 const inheritedParseOptions = inject<{ value?: NodeRendererProps['parseOptions'] } | undefined>('markstreamParseOptions', undefined)
 const inheritedCustomMarkdownIt = inject<{ value?: NodeRendererProps['customMarkdownIt'] } | undefined>('markstreamCustomMarkdownIt', undefined)
 const inheritedNestedRendererProps = inject<{ value?: Partial<NodeRendererProps> } | undefined>('markstreamNestedRendererProps', undefined)
-const resolvedHtmlPolicy = computed<HtmlPolicy>(() => inheritedHtmlPolicy?.value ?? 'safe')
-const resolvedParseOptions = computed(() => props.parseOptions ?? inheritedParseOptions?.value)
-const resolvedCustomMarkdownIt = computed(() => props.customMarkdownIt ?? inheritedCustomMarkdownIt?.value)
-const resolvedCustomHtmlTags = computed(() => props.customHtmlTags ?? inheritedNestedRendererProps?.value?.customHtmlTags)
-const nestedRendererProps = computed<Partial<NodeRendererProps>>(() => {
-  const inherited = inheritedNestedRendererProps?.value ?? {}
-  return {
-    ...inherited,
-    customId: props.customId ?? inherited.customId,
-    customHtmlTags: resolvedCustomHtmlTags.value,
-    parseOptions: resolvedParseOptions.value,
-    customMarkdownIt: resolvedCustomMarkdownIt.value,
-    htmlPolicy: resolvedHtmlPolicy.value,
+const effectScope = getCurrentScope()
+
+function getResolvedHtmlPolicy(): HtmlPolicy {
+  return inheritedHtmlPolicy?.value ?? 'safe'
+}
+
+function getResolvedParseOptions() {
+  return props.parseOptions ?? inheritedParseOptions?.value
+}
+
+function getResolvedCustomMarkdownIt() {
+  return props.customMarkdownIt ?? inheritedCustomMarkdownIt?.value
+}
+
+function getResolvedCustomHtmlTags() {
+  return props.customHtmlTags ?? inheritedNestedRendererProps?.value?.customHtmlTags
+}
+
+let nestedRendererPropsRef: ComputedRef<Partial<NodeRendererProps>> | null = null
+
+function getNestedRendererProps(): Partial<NodeRendererProps> {
+  if (!nestedRendererPropsRef) {
+    const create = () => computed<Partial<NodeRendererProps>>(() => {
+      const inherited = inheritedNestedRendererProps?.value ?? {}
+      return {
+        ...inherited,
+        customId: props.customId ?? inherited.customId,
+        customHtmlTags: getResolvedCustomHtmlTags(),
+        parseOptions: getResolvedParseOptions(),
+        customMarkdownIt: getResolvedCustomMarkdownIt(),
+        htmlPolicy: getResolvedHtmlPolicy(),
+      }
+    })
+    nestedRendererPropsRef = effectScope ? (effectScope.run(create) ?? create()) : create()
   }
-})
+  return nestedRendererPropsRef.value
+}
 
 function isWhitespaceText(child: NodeChild) {
   return child.type === 'text' && String((child as any).content ?? '').trim() === ''
@@ -98,41 +121,35 @@ function isImageOnlyLink(child: NodeChild) {
   return foundImage
 }
 
-const mediaParagraphInfo = computed(() => {
+const paragraphChildrenState = computed(() => {
   const rawChildren = props.node.children
   let meaningfulCount = 0
+  let lastMeaningfulIndex = -1
   let isMediaOnly = true
+
   for (let i = 0; i < rawChildren.length; i++) {
     const child = rawChildren[i]!
     if (isWhitespaceText(child))
       continue
     meaningfulCount++
+    lastMeaningfulIndex = i
     if (child.type !== 'image' && !isImageOnlyLink(child)) {
       isMediaOnly = false
       break
     }
   }
-  return {
-    isMediaOnly: meaningfulCount > 0 && isMediaOnly,
-    meaningfulCount,
+
+  if (!isMediaOnly || meaningfulCount === 0) {
+    return {
+      isMediaOnly: false,
+      children: rawChildren,
+    }
   }
-})
 
-const isMediaOnlyParagraph = computed(() => mediaParagraphInfo.value.isMediaOnly)
-
-const customHtmlTagsSet = computed<Set<string>>(() => getCachedCustomHtmlTagsSet(resolvedCustomHtmlTags.value))
-
-const renderedChildren = computed(() => {
-  const info = mediaParagraphInfo.value
-  if (!info.isMediaOnly || info.meaningfulCount <= 1)
-    return props.node.children
-
-  const rawChildren = props.node.children
-  let lastMeaningfulIndex = -1
-  for (let i = rawChildren.length - 1; i >= 0; i--) {
-    if (!isWhitespaceText(rawChildren[i]!)) {
-      lastMeaningfulIndex = i
-      break
+  if (meaningfulCount <= 1) {
+    return {
+      isMediaOnly: true,
+      children: rawChildren,
     }
   }
 
@@ -154,18 +171,17 @@ const renderedChildren = computed(() => {
     } as NodeChild)
   }
 
-  return children
-})
-
-const canRenderPlainTextParagraph = computed(() => {
-  return (inheritedFade?.value === false || mountedFinal) && !(overrides.value as any).text
+  return {
+    isMediaOnly: true,
+    children,
+  }
 })
 
 const plainTextContent = computed(() => {
-  if (!canRenderPlainTextParagraph.value)
+  if (!((inheritedFade?.value === false || mountedFinal) && !(overrides.value as any).text))
     return null
 
-  return getPlainTextContent(renderedChildren.value)
+  return getPlainTextContent(paragraphChildrenState.value.children)
 })
 
 function sigPart(value: unknown): string {
@@ -273,8 +289,8 @@ interface CachedProcessedChild {
 // reference stable so the child component update is skipped.
 const previousChildCache: Array<CachedProcessedChild | undefined> = []
 
-const nodeComponents = computed(() =>
-  getMergedNodeComponents('paragraph', () => ({
+function createParagraphBaseComponents() {
+  return {
     inline_code: InlineCodeNode,
     image: ImageNode,
     link: LinkNode,
@@ -296,8 +312,8 @@ const nodeComponents = computed(() =>
     footnote_anchor: FootnoteAnchorNode,
     footnote_reference: FootnoteReferenceNode,
     text: TextNode,
-  }), overrides.value),
-)
+  }
+}
 
 // Build a processed paragraph child entry directly (handling non-whitelisted
 // custom HTML tags without allocating intermediate objects).
@@ -367,17 +383,17 @@ function setPreviousChildCacheEntry(index: number, entry: CachedProcessedChild |
 }
 
 const processedChildren = computed(() => {
-  const children = renderedChildren.value
+  const children = paragraphChildrenState.value.children
   const len = children.length
   // Trim stale cache entries when the paragraph shrinks (indexes shift or a
   // paragraph is re-parsed into fewer children).
   trimPreviousChildCache(len)
 
   const keyPrefix = props.indexKey || 'paragraph'
-  const components = nodeComponents.value as Record<string, any>
   const activeOverrides = overrides.value as Record<string, unknown>
-  const customTagsSet = customHtmlTagsSet.value
-  const htmlPolicy = resolvedHtmlPolicy.value
+  const components = getMergedNodeComponents('paragraph', createParagraphBaseComponents, overrides.value) as Record<string, any>
+  const customTagsSet = getCachedCustomHtmlTagsSet(getResolvedCustomHtmlTags())
+  const htmlPolicy = getResolvedHtmlPolicy()
 
   const result: ProcessedParagraphChild[] = []
   for (let index = 0; index < len; index++) {
@@ -439,7 +455,7 @@ const processedChildren = computed(() => {
       v-else
       :key="item.key"
     >
-      <template v-if="isMediaOnlyParagraph && isWhitespaceText(item.originalChild)">
+      <template v-if="paragraphChildrenState.isMediaOnly && isWhitespaceText(item.originalChild)">
         {{ getTextContent(item.originalChild) }}
       </template>
       <component
@@ -450,12 +466,12 @@ const processedChildren = computed(() => {
         :loading="(item.child as any).loading"
         :index-key="item.key"
         :custom-id="props.customId"
-        :custom-html-tags="resolvedCustomHtmlTags"
-        :is-dark="nestedRendererProps.isDark"
+        :custom-html-tags="getResolvedCustomHtmlTags()"
+        :is-dark="getNestedRendererProps().isDark"
       >
         <StructuredNodeRenderer
           v-if="item.hasSlotChildren"
-          v-bind="nestedRendererProps"
+          v-bind="getNestedRendererProps()"
           :nodes="(item.child as any).children"
           :index-key="item.key"
           :batch-rendering="false"
@@ -464,7 +480,7 @@ const processedChildren = computed(() => {
         />
         <StructuredNodeRenderer
           v-else-if="item.slotContent"
-          v-bind="nestedRendererProps"
+          v-bind="getNestedRendererProps()"
           :content="item.slotContent"
           :final="!(item.child as any).loading"
           :index-key="`${item.key}-content`"
@@ -480,7 +496,7 @@ const processedChildren = computed(() => {
         :node="item.child"
         :index-key="item.key"
         :custom-id="props.customId"
-        :custom-html-tags="resolvedCustomHtmlTags"
+        :custom-html-tags="getResolvedCustomHtmlTags()"
         :data-markstream-reference-id="item.referenceId"
       />
     </template>

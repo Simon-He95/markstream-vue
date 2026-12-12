@@ -9,12 +9,14 @@ import CodeBlockNode from '../src/components/CodeBlockNode/CodeBlockNode.vue'
 import { resetCodeBlockRuntimeReadyForTest } from '../src/components/CodeBlockNode/runtime'
 import * as streamDiffs from '../src/components/CodeBlockNode/streamDiffs'
 import InlineCodeNode from '../src/components/InlineCodeNode/InlineCodeNode.vue'
+import NodeChildRenderer from '../src/components/NodeChildRenderer/NodeChildRenderer.vue'
 import NodeRenderer from '../src/components/NodeRenderer'
 import ParagraphNode from '../src/components/ParagraphNode/ParagraphNode.vue'
 import TableNode from '../src/components/TableNode/TableNode.vue'
 import TextNode from '../src/components/TextNode/TextNode.vue'
 import { ListNode } from '../src/exports'
 import { removeCustomComponents, setCustomComponents } from '../src/utils/nodeComponents'
+import { MARKSTREAM_NODE_LIFECYCLE_KEY } from '../src/utils/nodeLifecycle'
 import {
   getCachedSelection,
   hasActiveSelection,
@@ -567,6 +569,287 @@ describe('100x inline, list, table, and code-block stability', () => {
       }
       finally {
         staticWrapper.unmount()
+      }
+    })
+
+    it('skips lifecycle ResizeObserver and offsetHeight when markstreamNodeLifecycleActive is false, and uses borderBoxSize when active', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      const rafQueue: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', ((cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      }) as typeof requestAnimationFrame)
+      vi.stubGlobal('cancelAnimationFrame', (() => {}) as typeof cancelAnimationFrame)
+
+      let observeCalls = 0
+      let unobserveCalls = 0
+      let roCallback: ResizeObserverCallback | null = null
+      class TrackingResizeObserver {
+        constructor(cb: ResizeObserverCallback) {
+          roCallback = cb
+        }
+
+        observe() {
+          observeCalls++
+        }
+
+        unobserve() {
+          unobserveCalls++
+        }
+
+        disconnect() {}
+      }
+      vi.stubGlobal('ResizeObserver', TrackingResizeObserver as unknown as typeof ResizeObserver)
+
+      const createEditor = vi.fn(async () => {})
+      const createCodeBlockRuntime = vi.fn(() => ({
+        createEditor,
+        cleanupEditor: vi.fn(),
+        safeClean: vi.fn(),
+        whenVisualReady: async () => true,
+      }))
+      vi.spyOn(streamDiffs, 'getStreamDiffsRuntime').mockResolvedValue({ createCodeBlockRuntime })
+      resetCodeBlockRuntimeReadyForTest()
+
+      const lifecycle = {
+        markPending: vi.fn(),
+        markSettled: vi.fn(),
+        reportHeight: vi.fn(),
+      }
+
+      // 1. Inactive lifecycle: 0 ResizeObserver calls, 0 markPending/reportHeight calls.
+      const inactiveWrapper = mount(CodeBlockNode, {
+        props: {
+          node: {
+            type: 'code_block',
+            language: 'ts',
+            code: 'const x = 1',
+            raw: '```ts\nconst x = 1\n```',
+            loading: false,
+          },
+          loading: false,
+          stream: true,
+        },
+        attrs: { 'index-key': 'cb-inactive' },
+        global: {
+          provide: {
+            [MARKSTREAM_NODE_LIFECYCLE_KEY as symbol]: lifecycle,
+            markstreamNodeLifecycleActive: ref(false),
+            markstreamTextFinal: ref(true),
+          },
+        },
+      })
+
+      try {
+        await vi.waitFor(() => expect(createEditor).toHaveBeenCalledTimes(1))
+        while (rafQueue.length > 0)
+          rafQueue.shift()?.(16.7)
+        await flushAll()
+
+        expect(observeCalls).toBe(0)
+        expect(lifecycle.markPending).not.toHaveBeenCalled()
+        expect(lifecycle.reportHeight).not.toHaveBeenCalled()
+      }
+      finally {
+        inactiveWrapper.unmount()
+      }
+
+      // 2. Active lifecycle: observes via ResizeObserver, reports borderBoxSize without offsetHeight, unobserves on unmount.
+      createEditor.mockClear()
+      const activeWrapper = mount(CodeBlockNode, {
+        props: {
+          node: {
+            type: 'code_block',
+            language: 'ts',
+            code: 'const y = 2',
+            raw: '```ts\nconst y = 2\n```',
+            loading: false,
+          },
+          loading: false,
+          stream: true,
+        },
+        attrs: { 'index-key': 'cb-active' },
+        global: {
+          provide: {
+            [MARKSTREAM_NODE_LIFECYCLE_KEY as symbol]: lifecycle,
+            markstreamNodeLifecycleActive: ref(true),
+            markstreamTextFinal: ref(true),
+          },
+        },
+      })
+
+      try {
+        await nextTick()
+        expect(observeCalls).toBe(1)
+        const containerEl = activeWrapper.get('[data-markstream-code-block="1"]').element as HTMLElement
+        const offsetHeightSpy = vi.spyOn(containerEl, 'offsetHeight', 'get').mockReturnValue(999)
+
+        roCallback?.(
+          [{
+            target: containerEl,
+            borderBoxSize: [{ blockSize: 248.4, inlineSize: 600 }],
+            contentRect: { height: 248.4 },
+          } as unknown as ResizeObserverEntry],
+          {} as ResizeObserver,
+        )
+
+        await vi.waitFor(() => {
+          expect(lifecycle.markPending).toHaveBeenCalledWith('cb-active')
+          expect(lifecycle.reportHeight).toHaveBeenCalledWith('cb-active', 248)
+          expect(lifecycle.markSettled).toHaveBeenCalledWith('cb-active')
+        })
+        expect(offsetHeightSpy).not.toHaveBeenCalled()
+      }
+      finally {
+        activeWrapper.unmount()
+      }
+      expect(unobserveCalls).toBe(1)
+    })
+  })
+
+  describe('lazy TextNode, InlineCodeNode, and NodeChildRenderer Round 3 invariants', () => {
+    it('adopts initial settled Text node without rewrite on first lazy mutation and preserves stream state on remount', async () => {
+      const streamState = new Map<string, string>()
+      const wrapper = mount(TextNode, {
+        props: {
+          node: { type: 'text', content: 'Initial settled', raw: 'Initial settled' },
+        },
+        attrs: {
+          'index-key': 'lazy-text-0',
+        },
+        global: {
+          provide: {
+            markstreamFade: ref(true),
+            markstreamTextFinal: ref(false),
+            markstreamTextStreamState: streamState,
+          },
+        },
+        attachTo: document.body,
+      })
+
+      try {
+        // Initial mount preserves streaming markup and records stream state without creating deltas.
+        expect(streamState.get('lazy-text-0')).toBe('Initial settled')
+        expect(wrapper.find('.text-node-stream-delta').exists()).toBe(false)
+        const settledSpan = wrapper.get('.text-node > span:first-child')
+        const initialTextNode = settledSpan.element.firstChild as Text
+        expect(initialTextNode.nodeType).toBe(Node.TEXT_NODE)
+        expect(initialTextNode.data).toBe('Initial settled')
+
+        // Select text inside the settled node BEFORE the first lazy mutation.
+        const sel = document.getSelection()!
+        const range = document.createRange()
+        range.setStart(initialTextNode, 0)
+        range.setEnd(initialTextNode, 7)
+        sel.removeAllRanges()
+        sel.addRange(range)
+        expect(sel.toString()).toBe('Initial')
+
+        // First mutation lazily instantiates controller seeded with 'Initial settled',
+        // adopts initialTextNode without rewrite, and fades only the appended word.
+        await wrapper.setProps({
+          node: { type: 'text', content: 'Initial settled delta', raw: 'Initial settled delta' },
+        })
+        await flushAll()
+
+        expect(wrapper.get('.text-node > span:first-child').element.firstChild).toBe(initialTextNode)
+        expect(sel.toString()).toBe('Initial')
+        expect(wrapper.get('.text-node-stream-delta').text()).toBe('delta')
+        expect(streamState.get('lazy-text-0')).toBe('Initial settled delta')
+      }
+      finally {
+        wrapper.unmount()
+      }
+
+      // Virtual-window remount with identical persisted content must NOT re-fade.
+      const remountSame = mount(TextNode, {
+        props: {
+          node: { type: 'text', content: 'Initial settled delta', raw: 'Initial settled delta' },
+        },
+        attrs: { 'index-key': 'lazy-text-0' },
+        global: {
+          provide: {
+            markstreamFade: ref(true),
+            markstreamTextFinal: ref(false),
+            markstreamTextStreamState: streamState,
+          },
+        },
+      })
+      try {
+        expect(remountSame.find('.text-node-stream-delta').exists()).toBe(false)
+        expect(remountSame.text()).toBe('Initial settled delta')
+      }
+      finally {
+        remountSame.unmount()
+      }
+
+      // Virtual-window remount with newly appended suffix only fades the new suffix.
+      const remountExtended = mount(TextNode, {
+        props: {
+          node: { type: 'text', content: 'Initial settled delta more', raw: 'Initial settled delta more' },
+        },
+        attrs: { 'index-key': 'lazy-text-0' },
+        global: {
+          provide: {
+            markstreamFade: ref(true),
+            markstreamTextFinal: ref(false),
+            markstreamTextStreamState: streamState,
+          },
+        },
+      })
+      try {
+        expect(remountExtended.get('.text-node-stream-delta').text()).toBe('more')
+        expect(remountExtended.text()).toBe('Initial settled delta more')
+      }
+      finally {
+        remountExtended.unmount()
+      }
+    })
+
+    it('handles in-place text -> custom-tag transitions on the same NodeChildRenderer instance', async () => {
+      const customId = 'node-child-renderer-dynamic-tag'
+      const MyWidget = defineComponent({
+        props: ['node'],
+        setup(_props, { slots }) {
+          return () => h('aside', { class: 'my-widget' }, slots.default?.())
+        },
+      })
+      setCustomComponents(customId, { 'my-widget': MyWidget as any })
+      const components = {
+        'text': TextNode,
+        'my-widget': MyWidget,
+      }
+
+      const wrapper = mount(NodeChildRenderer, {
+        props: {
+          node: { type: 'text', content: '<my-widget', raw: '<my-widget' },
+          components,
+          customId,
+          indexKey: 'inline-0',
+        },
+      })
+
+      try {
+        expect(wrapper.find('.text-node').exists()).toBe(true)
+        expect(wrapper.find('.my-widget').exists()).toBe(false)
+
+        await wrapper.setProps({
+          node: {
+            type: 'my-widget',
+            raw: '<my-widget>hello</my-widget>',
+            content: 'hello',
+            loading: false,
+            children: [{ type: 'text', content: 'hello', raw: 'hello' }],
+          },
+        })
+        await flushAll()
+
+        expect(wrapper.find('.my-widget').exists()).toBe(true)
+        expect(wrapper.get('.my-widget').text()).toBe('hello')
+      }
+      finally {
+        wrapper.unmount()
+        removeCustomComponents(customId)
       }
     })
   })

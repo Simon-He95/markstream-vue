@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, getCurrentScope, inject, onScopeDispose, ref, useAttrs, watch } from 'vue'
-import { useStreamingTextFade } from '../../composables/useStreamingTextFade'
+import { createStreamingTextFade } from 'markstream-core'
+import { getCurrentScope, inject, onScopeDispose, shallowRef, useAttrs, watch } from 'vue'
 
 const props = defineProps<{
   node: {
@@ -13,128 +13,268 @@ const props = defineProps<{
 const attrs = useAttrs()
 const inheritedFade = inject<{ value?: boolean } | undefined>('markstreamFade', undefined)
 const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
-const textFinal = computed(() => inheritedTextFinal?.value === true)
 const scheduleFinalCleanup = inject<((work: () => void) => void) | undefined>('markstreamFinalCleanup', undefined)
-let alive = true
-onScopeDispose(() => {
-  alive = false
-})
 const inheritedTextStreamState = inject<Map<string, string> | undefined>('markstreamTextStreamState', undefined)
-const explicitFade = computed<boolean | undefined>(() => {
-  const raw = attrs.fade
+const effectScope = getCurrentScope()
+
+let alive = true
+
+function parseExplicitFade(raw: unknown): boolean | undefined {
   if (raw === '' || raw === true || raw === 'true')
     return true
   if (raw === false || raw === 'false')
     return false
   return undefined
-})
-const configuredFade = computed(() => {
-  if (typeof explicitFade.value === 'boolean')
-    return explicitFade.value
+}
+
+function isTextFinal() {
+  return inheritedTextFinal?.value === true
+}
+
+function isConfiguredFade() {
+  const explicit = parseExplicitFade(attrs.fade)
+  if (typeof explicit === 'boolean')
+    return explicit
   if (typeof inheritedFade?.value === 'boolean')
     return inheritedFade.value
   return true
-})
-const codeContent = computed(() => String(props.node.code ?? ''))
-const streamStateKey = computed(() => {
+}
+
+function readStreamStateKey() {
   const raw = attrs['index-key'] ?? attrs.indexKey
   if (raw == null || raw === '')
     return ''
   return String(raw)
-})
+}
+
+function readCodeContent() {
+  return String(props.node.code ?? '')
+}
+
+type FadeController = ReturnType<typeof createStreamingTextFade>
+type FadeSegment = ReturnType<FadeController['getSnapshot']>['segments'][number]
+
+const EMPTY_SEGMENTS: FadeSegment[] = []
 
 // Fast path: when mounted already settled (`final: true`) or with `fade: false`,
 // skip allocating the streaming fade controller until streaming fade actually
-// activates. When `configuredFade` is true, still render the inner `<span>` so
-// cold `final: true` DOM matches streamed `outerHTML` 100%.
-const effectScope = getCurrentScope()
-const EMPTY_SEGMENTS: ReturnType<typeof useStreamingTextFade>['segments']['value'] = []
-const streamingMode = ref(configuredFade.value && !textFinal.value)
-let fadeController: ReturnType<typeof useStreamingTextFade> | null = streamingMode.value
-  ? useStreamingTextFade(props.node.code)
-  : null
+// activates. Even on an open stream (`fade && !final`), defer instantiating
+// `createStreamingTextFade` until persisted state differs or `props.node.code`
+// actually mutates. When `isConfiguredFade()` is true, always keep the inner
+// `<span>` so cold `final: true` DOM matches streamed `outerHTML` 100%.
+let lastRenderedCode = readCodeContent()
+const streamingMode = shallowRef(isConfiguredFade() && !isTextFinal())
+const settledCode = shallowRef(lastRenderedCode)
+const segments = shallowRef<FadeSegment[]>(EMPTY_SEGMENTS)
 
-function ensureStreamingController() {
-  if (!fadeController) {
-    fadeController = effectScope
-      ? (effectScope.run(() => useStreamingTextFade(props.node.code)) ?? useStreamingTextFade(props.node.code))
-      : useStreamingTextFade(props.node.code)
+let controller: FadeController | null = null
+let completedIds: Set<number> | null = null
+let cleanupFrame = 0
+let stateWatchStop: (() => void) | undefined
+let promoteWatchStop: (() => void) | undefined
+
+function cancelQueuedFinish() {
+  if (cleanupFrame) {
+    cancelAnimationFrame(cleanupFrame)
+    cleanupFrame = 0
   }
-  return fadeController
+  completedIds?.clear()
 }
 
-const settledCode = fadeController
-  ? fadeController.settledContent
-  : computed(() => streamingMode.value ? ensureStreamingController().settledContent.value : codeContent.value)
-const segments = fadeController
-  ? fadeController.segments
-  : computed(() => streamingMode.value ? ensureStreamingController().segments.value : EMPTY_SEGMENTS)
-
-function update(content: string, persistedContent?: string, enabled?: boolean) {
-  ensureStreamingController().update(content, persistedContent, enabled)
+function publishControllerState() {
+  if (!controller)
+    return
+  const state = controller.getSnapshot()
+  settledCode.value = state.settledContent
+  segments.value = state.segments
 }
+
 function finish(id: number) {
-  fadeController?.finish(id)
+  if (!controller)
+    return
+  controller.finish(id, false)
+  publishControllerState()
 }
+
 function queueFinish(id: number) {
-  fadeController?.queueFinish(id)
+  if (!controller)
+    return
+  if (!completedIds)
+    completedIds = new Set<number>()
+  completedIds.add(id)
+  if (cleanupFrame)
+    return
+  cleanupFrame = requestAnimationFrame(() => {
+    cleanupFrame = 0
+    if (!controller || !completedIds)
+      return
+    for (const completedId of completedIds)
+      controller.finish(completedId, true)
+    completedIds.clear()
+    controller.settleFinished()
+    publishControllerState()
+  })
 }
-function finishAll(defer?: boolean) {
-  fadeController?.finishAll(defer)
+
+function finishAll(defer = false) {
+  if (!controller)
+    return
+  cancelQueuedFinish()
+  controller.finishAll(defer)
+  publishControllerState()
+}
+
+function updateController(content: string, persistedContent: string | undefined, enabled: boolean) {
+  if (!controller)
+    return
+  if (!enabled)
+    cancelQueuedFinish()
+  const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  controller.update(content, persistedContent, enabled && visible)
+  publishControllerState()
+}
+
+function applyStreamingUpdate(normalized: string, persistedOverride?: string) {
+  const key = readStreamStateKey()
+  const persisted = persistedOverride !== undefined
+    ? persistedOverride
+    : (key ? inheritedTextStreamState?.get(key) : undefined)
+  updateController(normalized, persisted, isConfiguredFade() && !isTextFinal())
+  lastRenderedCode = normalized
+  if (key)
+    inheritedTextStreamState?.set(key, normalized)
+}
+
+function handleStreamingCodeUpdate(normalized: string) {
+  if (isTextFinal() && scheduleFinalCleanup && segments.value.length
+    && normalized === settledCode.value + segments.value.map(segment => segment.content).join('')) {
+    const segment = segments.value.find(segment => !segment.finished)
+    if (segment) {
+      finishAll(true)
+      scheduleFinalCleanup(() => {
+        if (alive)
+          finish(segment.id)
+      })
+    }
+    return
+  }
+  applyStreamingUpdate(normalized)
+}
+
+function ensureStreamingController(seedCode: string) {
+  if (controller)
+    return controller
+
+  controller = createStreamingTextFade(seedCode)
+  const attachWatchers = () => {
+    if (!stateWatchStop) {
+      stateWatchStop = watch(
+        [readStreamStateKey, isConfiguredFade, () => segments.value.length > 0 && isTextFinal()],
+        () => {
+          if (!streamingMode.value)
+            return
+          handleStreamingCodeUpdate(readCodeContent())
+        },
+      )
+    }
+  }
+
+  if (effectScope)
+    effectScope.run(attachWatchers)
+  else
+    attachWatchers()
+
+  return controller
+}
+
+if (streamingMode.value) {
+  const key = readStreamStateKey()
+  const persisted = key ? inheritedTextStreamState?.get(key) : undefined
+  if (persisted !== undefined && persisted !== lastRenderedCode) {
+    ensureStreamingController(lastRenderedCode)
+    applyStreamingUpdate(lastRenderedCode, persisted)
+  }
+  else if (key) {
+    inheritedTextStreamState?.set(key, lastRenderedCode)
+  }
+}
+
+function promoteToStreamingMode() {
+  if (streamingMode.value)
+    return
+  settledCode.value = lastRenderedCode
+  streamingMode.value = true
+  const key = readStreamStateKey()
+  const persisted = key ? inheritedTextStreamState?.get(key) : undefined
+  if (persisted !== undefined && persisted !== lastRenderedCode) {
+    ensureStreamingController(lastRenderedCode)
+    applyStreamingUpdate(lastRenderedCode, persisted)
+  }
+  else if (key) {
+    inheritedTextStreamState?.set(key, lastRenderedCode)
+  }
+  promoteWatchStop?.()
+  promoteWatchStop = undefined
+}
+
+if (!streamingMode.value) {
+  promoteWatchStop = watch(
+    () => isConfiguredFade() && !isTextFinal(),
+    (active) => {
+      if (active)
+        promoteToStreamingMode()
+    },
+  )
 }
 
 watch(
-  [
-    () => props.node.code,
-    streamStateKey,
-    configuredFade,
-    () => streamingMode.value ? (segments.value.length > 0 && textFinal.value) : !textFinal.value,
-  ],
-  ([next]) => {
+  () => props.node.code,
+  (next) => {
+    const normalized = String(next ?? '')
     if (!streamingMode.value) {
-      if (configuredFade.value && !textFinal.value) {
-        streamingMode.value = true
+      if (isConfiguredFade() && !isTextFinal()) {
+        promoteToStreamingMode()
       }
       else {
+        lastRenderedCode = normalized
         return
       }
     }
-    const normalized = String(next ?? '')
-    if (textFinal.value && scheduleFinalCleanup && segments.value.length
-      && normalized === settledCode.value + segments.value.map(segment => segment.content).join('')) {
-      const segment = segments.value.find(segment => !segment.finished)
-      if (segment) {
-        finishAll(true)
-        scheduleFinalCleanup(() => {
-          if (alive)
-            finish(segment.id)
-        })
+    if (!controller) {
+      if (normalized === lastRenderedCode) {
+        const key = readStreamStateKey()
+        if (key)
+          inheritedTextStreamState?.set(key, normalized)
+        return
       }
-      return
+      ensureStreamingController(lastRenderedCode)
     }
-    const key = streamStateKey.value
-    update(normalized, key ? inheritedTextStreamState?.get(key) : undefined, configuredFade.value && !textFinal.value)
-    if (key)
-      inheritedTextStreamState?.set(key, normalized)
+    handleStreamingCodeUpdate(normalized)
   },
-  { immediate: true },
 )
+
+onScopeDispose(() => {
+  alive = false
+  cancelQueuedFinish()
+  stateWatchStop?.()
+  promoteWatchStop?.()
+})
 </script>
 
 <template>
   <code
     class="inline-code"
   >
-    <template v-if="!configuredFade">{{ codeContent }}</template>
+    <template v-if="!isConfiguredFade()">{{ readCodeContent() }}</template>
     <template v-else-if="!streamingMode">
-      <span v-if="codeContent">{{ codeContent }}</span>
+      <span v-if="readCodeContent()">{{ readCodeContent() }}</span>
     </template>
     <template v-else>
       <span v-if="settledCode">{{ settledCode }}</span>
       <span
         v-for="segment in segments"
         :key="segment.id"
-        :class="segment.finished || textFinal ? 'inline-code-stream-final' : 'inline-code-stream-delta'"
+        :class="segment.finished || isTextFinal() ? 'inline-code-stream-final' : 'inline-code-stream-delta'"
         @animationend="queueFinish(segment.id)"
       >
         {{ segment.content }}

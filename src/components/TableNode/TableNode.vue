@@ -122,7 +122,7 @@ function getSimpleCellInfo(cell: TableCellNode, textFastPath: boolean, paragraph
 
   const info: SimpleCellInfo = {
     simpleChildren,
-    plainText: simpleChildren && textFastPath
+    plainText: simpleChildren && textFastPath && !isProxy(simpleChildren) && !simpleChildren.some(isProxy)
       ? getPlainTextContent(simpleChildren)
       : null,
   }

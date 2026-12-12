@@ -516,6 +516,35 @@ describe('100x inline, list, table, and code-block stability', () => {
     }
   })
 
+  it('updates reactive header and body text leaves in a final MarkdownRender table', async () => {
+    const source = '| Header | Heading |\n| --- | --- |\n| initial | cell |'
+    const node = parseMarkdownToStructure(source, getMarkdown('reactive-table-text'), { final: true })[0] as ParsedTableNode
+    const header = node.header.cells[0]!.children
+    const body = node.rows[0]!.cells[0]!.children
+    const headerText = reactive(header[0] as { type: 'text', content: string, raw: string })
+    const bodyText = reactive(body[0] as { type: 'text', content: string, raw: string })
+    header[0] = headerText
+    body[0] = bodyText
+    const nodes = [node]
+    const wrapper = mount(defineComponent({
+      setup: () => () => h(MarkdownRender, { nodes, final: true, fade: true }),
+    }))
+
+    try {
+      await flushAll()
+      expect(wrapper.get('th:first-child').text()).toBe('Header')
+      expect(wrapper.get('td:first-child').text()).toBe('initial')
+      headerText.content = 'Updated header'
+      bodyText.content = 'Updated body'
+      await nextTick()
+      expect(wrapper.get('th:first-child').text()).toBe('Updated header')
+      expect(wrapper.get('td:first-child').text()).toBe('Updated body')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
   describe('codeBlockNode cold first-block frame split', () => {
     it('yields one animation frame between cold stream-diffs load and createEditor while streaming, but not when final:true', async () => {
       vi.stubEnv('NODE_ENV', 'production')

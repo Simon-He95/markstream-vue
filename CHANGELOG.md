@@ -1,3 +1,14 @@
+## [2.0.36](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.35...markstream-vue@2.0.36) (2026-12-12)
+
+### Performance and fixes
+
+- Reduce repeated parsing and allocation during streaming by reusing stable Markdown structure and incrementally processing eligible appends. This release includes `stream-markdown-parser@1.2.34`. ([#869](https://github.com/Simon-He95/markstream-vue/pull/869))
+- Reduce Vue rendering work for long streams, including virtualized timelines, tables, lists, and code blocks. Preserve settled text when a stream resumes, without skipping updates to reactive table cells. ([#869](https://github.com/Simon-He95/markstream-vue/pull/869))
+
+### Documentation
+
+- Document how to share a portable playground reproduction. ([#871](https://github.com/Simon-He95/markstream-vue/pull/871))
+
 ## [2.0.35](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.34...markstream-vue@2.0.35) (2026-12-09)
 
 

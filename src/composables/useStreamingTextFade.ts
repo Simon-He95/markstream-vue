@@ -187,27 +187,31 @@ export function useLazyStreamingTextFade(
     return fade
   }
 
-  function syncStreamState() {
+  function syncStreamState(animate: boolean) {
+    if (!inheritedTextStreamState)
+      return
     const key = getStreamStateKey()
-    const persisted = key ? inheritedTextStreamState?.get(key) : undefined
+    if (!key)
+      return
+    const persisted = animate ? inheritedTextStreamState.get(key) : undefined
     if (persisted !== undefined && persisted !== lastRendered) {
       ensureStreamingController(lastRendered)
       applyStreamingUpdate(lastRendered, persisted)
     }
-    else if (key) {
-      inheritedTextStreamState?.set(key, lastRendered)
+    else {
+      inheritedTextStreamState.set(key, lastRendered)
     }
   }
 
-  if (startsStreaming)
-    syncStreamState()
+  // A finalized remount already displays the full text, even if a previous mount left a shorter prefix.
+  syncStreamState(startsStreaming)
 
   function promoteToStreamingMode() {
     if (streamingMode.value)
       return
     settledContent.value = lastRendered
     streamingMode.value = true
-    syncStreamState()
+    syncStreamState(true)
     promoteWatchStop?.()
     promoteWatchStop = undefined
   }
@@ -229,6 +233,7 @@ export function useLazyStreamingTextFade(
       }
       else {
         lastRendered = normalized
+        syncStreamState(false)
         return
       }
     }

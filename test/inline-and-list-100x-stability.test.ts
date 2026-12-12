@@ -233,14 +233,17 @@ describe('100x inline, list, table, and code-block stability', () => {
 
     it('promotes lazily from cold final:true to streaming fade if final becomes false', async () => {
       const textFinal = ref(true)
+      const streamState = new Map([['final-inline', 'fo']])
       const wrapper = mount(InlineCodeNode, {
         props: {
           node: { type: 'inline_code', code: 'foo', raw: '`foo`' },
         },
+        attrs: { 'index-key': 'final-inline' },
         global: {
           provide: {
             markstreamFade: ref(true),
             markstreamTextFinal: textFinal,
+            markstreamTextStreamState: streamState,
           },
         },
       })
@@ -251,6 +254,7 @@ describe('100x inline, list, table, and code-block stability', () => {
         expect(settled.textContent).toBe('foo')
         textFinal.value = false
         await flushAll()
+        expect(wrapper.find('.inline-code-stream-delta').exists()).toBe(false)
         await wrapper.setProps({
           node: { type: 'inline_code', code: 'foobar', raw: '`foobar`' },
         })
@@ -265,6 +269,29 @@ describe('100x inline, list, table, and code-block stability', () => {
         wrapper.unmount()
       }
     })
+  })
+
+  it('seeds a finalized text remount with visible content before streaming again', async () => {
+    const final = ref(true)
+    const streamState = new Map([['final-text', 'Initial']])
+    const wrapper = mount(TextNode, {
+      props: { node: { type: 'text', content: 'Initial settled', raw: 'Initial settled' } },
+      attrs: { 'index-key': 'final-text' },
+      global: { provide: { markstreamTextFinal: final, markstreamTextStreamState: streamState } },
+    })
+
+    try {
+      await flushAll()
+      const text = wrapper.get('.text-node > span:first-child').element.firstChild
+      final.value = false
+      await wrapper.setProps({ node: { type: 'text', content: 'Initial settled delta', raw: 'Initial settled delta' } })
+      await flushAll()
+      expect(wrapper.get('.text-node > span:first-child').element.firstChild).toBe(text)
+      expect(wrapper.findAll('.text-node-stream-delta').map(node => node.text())).toEqual(['delta'])
+    }
+    finally {
+      wrapper.unmount()
+    }
   })
 
   describe('paragraphNode zero-alloc signatures & fallthrough attrs', () => {

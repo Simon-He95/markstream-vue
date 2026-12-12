@@ -1,6 +1,7 @@
 import type { ParsedNode } from 'stream-markdown-parser'
 import type { ComputedRef, Ref } from 'vue'
 import type { EstimatedNodeHeight } from '../../../internal/heightEstimationExperiment'
+import { toRaw } from 'vue'
 import { clampInfographicPreviewHeight, clampMermaidPreviewHeight, estimateInfographicPreviewHeight, estimateMermaidPreviewHeight } from '../../../utils/diagramHeight'
 
 const HEIGHT_CACHE_WIDTH_BUCKET_PX = 32
@@ -83,6 +84,22 @@ export function getHeightCacheWidthBucket(width: unknown) {
   return Math.round(numeric / HEIGHT_CACHE_WIDTH_BUCKET_PX)
 }
 
+function countHardLines(source: string) {
+  let count = 1
+  for (let i = 0; i < source.length; i++) {
+    const code = source.charCodeAt(i)
+    if (code === 10) {
+      count++
+    }
+    else if (code === 13) {
+      count++
+      if (source.charCodeAt(i + 1) === 10)
+        i++
+    }
+  }
+  return count
+}
+
 export function estimateTextFallbackHeight(
   text: string,
   width: number,
@@ -94,7 +111,7 @@ export function estimateTextFallbackHeight(
     return minHeight
 
   const charsPerLine = Math.max(18, Math.floor(Math.max(320, width) / 8))
-  const hardLines = source.split(/\r?\n/).length
+  const hardLines = countHardLines(source)
   const softLines = Math.ceil(source.length / charsPerLine)
   const lines = Math.max(1, hardLines, softLines)
 
@@ -107,7 +124,7 @@ function estimateParagraphFallbackHeight(text: string, width: number) {
     return 28
 
   const charsPerLine = Math.max(18, Math.floor(Math.max(320, width) / 8))
-  const hardLines = source.split(/\r?\n/).length
+  const hardLines = countHardLines(source)
   const softLines = Math.ceil(source.length / charsPerLine)
   const lines = Math.max(1, hardLines, softLines)
   if (lines <= 1)
@@ -380,18 +397,34 @@ export function estimateStaticNodeHeightFallback(node: ParsedNode | undefined, w
 }
 
 export function useHeightModel(options: HeightModelOptions) {
-  let fallbackHeightPrefixDirty = true
-  // -1: no dirty range recorded yet; 0: everything stale; k>0: stale from k.
-  let fallbackHeightPrefixInvalidFrom = -1
-  const fallbackHeightPrefixCache: number[] = [0]
-  let fallbackHeightPrefixCacheKey = ''
-  let fallbackHeightPrefixAverageNodeHeight = -1
+  // Dual-Fenwick height index for `heightEstimationActive` mode:
+  // Each node i has either a fixed height F(i) (measured / estimated / heading /
+  // trusted small paragraph) or a clampable height max(avg, T(i)) where T(i) is
+  // the integer static fallback height.
+  // - If avg >= T(i): contributes (fixed=0, clamped=1) -> 1 * avg
+  // - If avg < T(i):  contributes (fixed=T(i), clamped=0) -> T(i)
+  // Keeping `estFixedSum` and `estClampedCount` as Fenwick trees makes single-node
+  // measurements, range sums, and offset lookups O(log N), while averageNodeHeight
+  // drift only updates nodes whose integer threshold T(i) crosses floor(avg).
+  let estTreeSize = 0
+  let estTreeCap = 0
+  let estFixedSum = new Float64Array(0)
+  let estClampedCount = new Int32Array(0)
+  let estNodeFixedVal = new Float64Array(0)
+  let estNodeClamped = new Uint8Array(0)
+  let estNodeThreshold = new Int32Array(0)
+  let estNodeMeasuredCache = new Float64Array(0)
+  let estNodeEstimatedCache = new Float64Array(0)
+  const estNodeRefCache: Array<ParsedNode | undefined> = []
+  const thresholdBuckets = new Map<number, Set<number>>()
 
-  // Static fallback estimation cache keyed by the parsed node object. The
-  // stream parser reuses the exact same objects for the stable prefix across
-  // streaming commits, so a cached estimation stays valid for the lifetime of
-  // that node reference. Consumer-supplied nodes can mutate in place, so the
-  // renderer disables this cache for that input mode.
+  let estDirty = true
+  let estDirtyFrom = 0
+  const estDirtySingles = new Set<number>()
+  let estCacheKey = ''
+  let estActiveAvg = -1
+
+  // Static fallback estimation cache keyed by the parsed node object.
   const staticFallbackHeightCache = new WeakMap<object, { width: number, height: number }>()
 
   function getStaticFallbackNodeHeight(node: ParsedNode | undefined, width: number) {
@@ -408,24 +441,313 @@ export function useHeightModel(options: HeightModelOptions) {
     return height
   }
 
-  /**
-   * Mark the fallback height prefix stale from `fromIndex` onward.
-   *
-   * Streaming appends only change the dirty tail (and new nodes are appended
-   * at the end), so callers can pass the parser's dirty start or a measured
-   * node index to keep the prefix rebuild incremental (O(dirty tail)) instead
-   * of a full O(N) rebuild on every commit. Omitting the index (or passing 0)
-   * falls back to a full invalidation, which is required whenever the model's
-   * structural configuration changes.
-   */
-  function markFallbackHeightPrefixDirty(fromIndex = 0) {
-    fallbackHeightPrefixDirty = true
-    if (fromIndex <= 0) {
-      fallbackHeightPrefixInvalidFrom = 0
+  function estFenwickAddFloat(index: number, delta: number) {
+    if (delta === 0)
+      return
+    for (let i = index + 1; i <= estTreeSize; i += i & -i)
+      estFixedSum[i] += delta
+  }
+
+  function estFenwickAddInt(index: number, delta: number) {
+    if (delta === 0)
+      return
+    for (let i = index + 1; i <= estTreeSize; i += i & -i)
+      estClampedCount[i] += delta
+  }
+
+  function estFenwickQueryFloat(endExclusive: number) {
+    let sum = 0
+    for (let i = endExclusive; i > 0; i -= i & -i)
+      sum += estFixedSum[i]
+    return sum
+  }
+
+  function estFenwickQueryInt(endExclusive: number) {
+    let sum = 0
+    for (let i = endExclusive; i > 0; i -= i & -i)
+      sum += estClampedCount[i]
+    return sum
+  }
+
+  function estFenwickRangeFloat(start: number, end: number) {
+    if (end <= start)
+      return 0
+    const endSum = estFenwickQueryFloat(end)
+    return start <= 0 ? endSum : endSum - estFenwickQueryFloat(start)
+  }
+
+  function estFenwickRangeInt(start: number, end: number) {
+    if (end <= start)
+      return 0
+    const endSum = estFenwickQueryInt(end)
+    return start <= 0 ? endSum : endSum - estFenwickQueryInt(start)
+  }
+
+  function ensureEstCapacity(needed: number) {
+    if (needed <= estTreeCap)
+      return
+    let nextCap = estTreeCap > 0 ? estTreeCap : 64
+    while (nextCap < needed)
+      nextCap <<= 1
+
+    const nextFixedSum = new Float64Array(nextCap + 1)
+    const nextClampedCount = new Int32Array(nextCap + 1)
+    const nextNodeFixedVal = new Float64Array(nextCap)
+    const nextNodeClamped = new Uint8Array(nextCap)
+    const nextNodeThreshold = new Int32Array(nextCap)
+    const nextNodeMeasuredCache = new Float64Array(nextCap)
+    const nextNodeEstimatedCache = new Float64Array(nextCap)
+
+    if (estTreeSize > 0) {
+      nextFixedSum.set(estFixedSum.subarray(0, estTreeSize + 1))
+      nextClampedCount.set(estClampedCount.subarray(0, estTreeSize + 1))
+      nextNodeFixedVal.set(estNodeFixedVal.subarray(0, estTreeSize))
+      nextNodeClamped.set(estNodeClamped.subarray(0, estTreeSize))
+      nextNodeThreshold.set(estNodeThreshold.subarray(0, estTreeSize))
+      nextNodeMeasuredCache.set(estNodeMeasuredCache.subarray(0, estTreeSize))
+      nextNodeEstimatedCache.set(estNodeEstimatedCache.subarray(0, estTreeSize))
+    }
+
+    estFixedSum = nextFixedSum
+    estClampedCount = nextClampedCount
+    estNodeFixedVal = nextNodeFixedVal
+    estNodeClamped = nextNodeClamped
+    estNodeThreshold = nextNodeThreshold
+    estNodeMeasuredCache = nextNodeMeasuredCache
+    estNodeEstimatedCache = nextNodeEstimatedCache
+    estTreeCap = nextCap
+  }
+
+  function addThresholdBucket(threshold: number, index: number) {
+    let set = thresholdBuckets.get(threshold)
+    if (!set) {
+      set = new Set<number>()
+      thresholdBuckets.set(threshold, set)
+    }
+    set.add(index)
+  }
+
+  function removeThresholdBucket(threshold: number, index: number) {
+    const set = thresholdBuckets.get(threshold)
+    if (!set)
+      return
+    set.delete(index)
+    if (set.size === 0)
+      thresholdBuckets.delete(threshold)
+  }
+
+  function classifyNodeHeight(
+    index: number,
+    width: number,
+    hasCustomParagraphComponent: boolean,
+    nodes: ParsedNode[],
+    estimates: readonly (EstimatedNodeHeight | null)[],
+    rawHeights: Record<number, number>,
+  ): { fixed: number, threshold: number, measured: number, estimated: number } {
+    const measured = rawHeights[index]
+    const measuredVal = Number.isFinite(measured) && measured > 0 ? measured : 0
+    if (measuredVal > 0)
+      return { fixed: measuredVal, threshold: 0, measured: measuredVal, estimated: 0 }
+
+    const node = nodes[index]
+    const type = (node as HeightFallbackNode | undefined)?.type
+    const estimate = estimates[index]
+    const estimated = estimate?.height
+    const estimatedVal = !shouldSkipCustomParagraphEstimate(type, estimate, hasCustomParagraphComponent)
+      && Number.isFinite(estimated)
+      && estimated! > 0
+      ? estimated!
+      : 0
+    if (estimatedVal > 0) {
+      return { fixed: estimatedVal, threshold: 0, measured: 0, estimated: estimatedVal }
+    }
+
+    const staticHeight = getStaticFallbackNodeHeight(node, width)
+    if (
+      type === 'heading'
+      || (
+        type === 'paragraph'
+        && staticHeight <= 28
+        && canTrustParagraphStaticFallback(
+          node as HeightFallbackNode,
+          hasCustomParagraphComponent,
+        )
+      )
+    ) {
+      return { fixed: staticHeight, threshold: 0, measured: 0, estimated: 0 }
+    }
+
+    const threshold = Math.max(1, Math.ceil(staticHeight))
+    return { fixed: 0, threshold, measured: 0, estimated: 0 }
+  }
+
+  function updateEstNode(
+    index: number,
+    avg: number,
+    width: number,
+    hasCustomParagraphComponent: boolean,
+    nodes: ParsedNode[],
+    estimates: readonly (EstimatedNodeHeight | null)[],
+    rawHeights: Record<number, number>,
+    canCacheNodeRef: boolean,
+  ) {
+    const node = nodes[index]
+    const rawMeasured = rawHeights[index]
+    const measuredVal = Number.isFinite(rawMeasured) && rawMeasured > 0 ? rawMeasured : 0
+    const estObj = estimates[index]
+    const estVal = estObj && Number.isFinite(estObj.height) && estObj.height > 0 ? estObj.height : 0
+    if (
+      canCacheNodeRef
+      && estNodeRefCache[index] === node
+      && estNodeMeasuredCache[index] === measuredVal
+      && estNodeEstimatedCache[index] === estVal
+    ) {
       return
     }
-    if (fallbackHeightPrefixInvalidFrom < 0 || fromIndex < fallbackHeightPrefixInvalidFrom)
-      fallbackHeightPrefixInvalidFrom = fromIndex
+
+    const oldFixed = estNodeFixedVal[index]
+    const oldClamped = estNodeClamped[index]
+    const oldThreshold = estNodeThreshold[index]
+
+    const { fixed, threshold } = classifyNodeHeight(index, width, hasCustomParagraphComponent, nodes, estimates, rawHeights)
+    estNodeRefCache[index] = node
+    estNodeMeasuredCache[index] = measuredVal
+    estNodeEstimatedCache[index] = estVal
+
+    let newFixed: number
+    let newClamped: number
+    if (threshold > 0) {
+      if (avg >= threshold) {
+        newFixed = 0
+        newClamped = 1
+      }
+      else {
+        newFixed = threshold
+        newClamped = 0
+      }
+    }
+    else {
+      newFixed = fixed
+      newClamped = 0
+    }
+
+    if (oldThreshold !== threshold) {
+      if (oldThreshold > 0)
+        removeThresholdBucket(oldThreshold, index)
+      if (threshold > 0)
+        addThresholdBucket(threshold, index)
+      estNodeThreshold[index] = threshold
+    }
+
+    if (newFixed !== oldFixed) {
+      estNodeFixedVal[index] = newFixed
+      estFenwickAddFloat(index, newFixed - oldFixed)
+    }
+    if (newClamped !== oldClamped) {
+      estNodeClamped[index] = newClamped
+      estFenwickAddInt(index, newClamped - oldClamped)
+    }
+  }
+
+  function applyAvgThresholdTransition(prevAvg: number, nextAvg: number, limit: number) {
+    const oldFloor = Math.floor(prevAvg)
+    const newFloor = Math.floor(nextAvg)
+    if (oldFloor === newFloor || thresholdBuckets.size === 0)
+      return
+
+    if (newFloor > oldFloor) {
+      const span = newFloor - oldFloor
+      if (thresholdBuckets.size <= span) {
+        for (const [threshold, indices] of thresholdBuckets) {
+          if (threshold > oldFloor && threshold <= newFloor) {
+            for (const index of indices) {
+              if (index >= limit || estNodeClamped[index] === 1)
+                continue
+              estNodeFixedVal[index] = 0
+              estNodeClamped[index] = 1
+              estFenwickAddFloat(index, -threshold)
+              estFenwickAddInt(index, 1)
+            }
+          }
+        }
+      }
+      else {
+        for (let threshold = oldFloor + 1; threshold <= newFloor; threshold++) {
+          const indices = thresholdBuckets.get(threshold)
+          if (!indices)
+            continue
+          for (const index of indices) {
+            if (index >= limit || estNodeClamped[index] === 1)
+              continue
+            estNodeFixedVal[index] = 0
+            estNodeClamped[index] = 1
+            estFenwickAddFloat(index, -threshold)
+            estFenwickAddInt(index, 1)
+          }
+        }
+      }
+    }
+    else {
+      const span = oldFloor - newFloor
+      if (thresholdBuckets.size <= span) {
+        for (const [threshold, indices] of thresholdBuckets) {
+          if (threshold > newFloor && threshold <= oldFloor) {
+            for (const index of indices) {
+              if (index >= limit || estNodeClamped[index] === 0)
+                continue
+              estNodeFixedVal[index] = threshold
+              estNodeClamped[index] = 0
+              estFenwickAddFloat(index, threshold)
+              estFenwickAddInt(index, -1)
+            }
+          }
+        }
+      }
+      else {
+        for (let threshold = newFloor + 1; threshold <= oldFloor; threshold++) {
+          const indices = thresholdBuckets.get(threshold)
+          if (!indices)
+            continue
+          for (const index of indices) {
+            if (index >= limit || estNodeClamped[index] === 0)
+              continue
+            estNodeFixedVal[index] = threshold
+            estNodeClamped[index] = 0
+            estFenwickAddFloat(index, threshold)
+            estFenwickAddInt(index, -1)
+          }
+        }
+      }
+    }
+  }
+
+  function resetEstTree() {
+    estTreeSize = 0
+    estNodeRefCache.length = 0
+    thresholdBuckets.clear()
+    estDirty = true
+    estDirtyFrom = 0
+    estDirtySingles.clear()
+  }
+
+  /**
+   * Mark the fallback height index stale from `fromIndex` onward, or only for
+   * a single index when `singleIndex === true` (O(log N) update).
+   */
+  function markFallbackHeightPrefixDirty(fromIndex = 0, singleIndex = false) {
+    estDirty = true
+    if (singleIndex) {
+      if (fromIndex >= 0 && fromIndex < estDirtyFrom)
+        estDirtySingles.add(fromIndex)
+      return
+    }
+    if (fromIndex <= 0) {
+      estDirtyFrom = 0
+      estDirtySingles.clear()
+      return
+    }
+    if (fromIndex < estDirtyFrom)
+      estDirtyFrom = fromIndex
   }
 
   function getFallbackNodeHeight(index: number) {
@@ -467,63 +789,141 @@ export function useHeightModel(options: HeightModelOptions) {
     return Math.max(options.averageNodeHeight.value, staticHeight)
   }
 
-  function getFallbackHeightPrefix() {
-    const total = options.parsedNodes.value.length
+  function syncEstimationTree() {
+    const nodes = options.parsedNodes.value
+    const total = nodes.length
     const key = options.getPrefixCacheKeyParts().join(':')
-    const prefix = fallbackHeightPrefixCache
+    const avg = options.averageNodeHeight.value
 
-    // Structural configuration (width bucket, estimation mode, themes, custom
-    // paragraph component, ...) invalidates the whole prefix.
-    if (fallbackHeightPrefixCacheKey !== key) {
-      fallbackHeightPrefixCacheKey = key
-      markFallbackHeightPrefixDirty(0)
+    if (estCacheKey !== key) {
+      estCacheKey = key
+      resetEstTree()
     }
 
-    // The average height feeds fallback heights for nodes that have neither a
-    // measured nor an estimated height. Snapshot it so average drift (normally
-    // caused by new measurements) invalidates only when it actually moves.
-    const averageNodeHeight = options.averageNodeHeight.value
-    if (fallbackHeightPrefixAverageNodeHeight !== averageNodeHeight) {
-      fallbackHeightPrefixAverageNodeHeight = averageNodeHeight
-      markFallbackHeightPrefixDirty(0)
+    if (total <= 0) {
+      if (estTreeSize > 0)
+        resetEstTree()
+      estActiveAvg = avg
+      estDirty = false
+      estDirtyFrom = 0
+      return avg
     }
 
-    // Shrinking the dataset: retained prefix sums stay valid, drop the tail.
-    if (prefix.length > total + 1) {
-      prefix.length = total + 1
-      if (fallbackHeightPrefixInvalidFrom >= 0 && fallbackHeightPrefixInvalidFrom >= prefix.length - 1)
-        fallbackHeightPrefixDirty = false
+    // Dataset shrunk: full rebuild (rare).
+    if (total < estTreeSize) {
+      resetEstTree()
     }
 
-    const cachedLength = prefix.length - 1
-    if (!fallbackHeightPrefixDirty) {
-      if (cachedLength === total)
-        return prefix
-      // Pure append with no explicit stale range: resume from the cached end.
-      // The retained prefix stays valid because appends never mutate earlier
-      // nodes and the parser's dirty-start notifications cover rewrites.
-      fallbackHeightPrefixInvalidFrom = cachedLength
+    const prevSize = estTreeSize
+    const width = options.getContainerWidth() || 640
+    const hasCustomParagraphComponent = Boolean(options.hasCustomParagraphComponent?.())
+    const estimates = options.estimatedNodeHeights.value
+    const rawHeights = toRaw(options.nodeHeights)
+    const canCacheNodeRef = options.shouldCacheStaticFallbackHeight?.() !== false
+
+    if (prevSize === 0 || estDirtyFrom === 0) {
+      // Full build in O(N) linear time (zero log-N factor per node!).
+      ensureEstCapacity(total)
+      thresholdBuckets.clear()
+      estTreeSize = total
+      estActiveAvg = avg
+      estFixedSum.fill(0, 0, total + 1)
+      estClampedCount.fill(0, 0, total + 1)
+      estNodeRefCache.length = total
+
+      for (let i = 0; i < total; i++) {
+        const { fixed, threshold, measured, estimated } = classifyNodeHeight(i, width, hasCustomParagraphComponent, nodes, estimates, rawHeights)
+        estNodeRefCache[i] = nodes[i]
+        estNodeMeasuredCache[i] = measured
+        estNodeEstimatedCache[i] = estimated
+        let fVal: number
+        let cVal: number
+        if (threshold > 0) {
+          addThresholdBucket(threshold, i)
+          if (avg >= threshold) {
+            fVal = 0
+            cVal = 1
+          }
+          else {
+            fVal = threshold
+            cVal = 0
+          }
+        }
+        else {
+          fVal = fixed
+          cVal = 0
+        }
+        estNodeFixedVal[i] = fVal
+        estNodeClamped[i] = cVal
+        estNodeThreshold[i] = threshold
+        estFixedSum[i + 1] += fVal
+        estClampedCount[i + 1] += cVal
+        const parent = (i + 1) + ((i + 1) & -(i + 1))
+        if (parent <= total) {
+          estFixedSum[parent] += estFixedSum[i + 1]
+          estClampedCount[parent] += estClampedCount[i + 1]
+        }
+      }
+
+      estDirty = false
+      estDirtyFrom = total
+      estDirtySingles.clear()
+      return avg
     }
 
-    // Never recompute entries that were never computed: the retained prefix
-    // [0, cachedLength) is always authoritative for its own range.
-    const startIndex = Math.min(fallbackHeightPrefixInvalidFrom, cachedLength)
-
-    if (prefix.length < total + 1)
-      prefix.length = total + 1
-
-    for (let i = startIndex; i < total; i++) {
-      prefix[i + 1] = prefix[i] + (
-        options.heightEstimationActive.value
-          ? getFallbackNodeHeight(i)
-          : (options.nodeHeights[i] ?? averageNodeHeight)
-      )
+    // Incremental path: handle averageNodeHeight threshold crossings first on [0, prevSize).
+    if (estActiveAvg !== avg) {
+      applyAvgThresholdTransition(estActiveAvg, avg, prevSize)
+      estActiveAvg = avg
     }
 
-    fallbackHeightPrefixDirty = false
-    fallbackHeightPrefixInvalidFrom = total
+    // Grow Fenwick arrays incrementally if nodes were appended.
+    if (total > prevSize) {
+      ensureEstCapacity(total)
+      estFixedSum.fill(0, prevSize + 1, total + 1)
+      estClampedCount.fill(0, prevSize + 1, total + 1)
+      estNodeFixedVal.fill(0, prevSize, total)
+      estNodeClamped.fill(0, prevSize, total)
+      estNodeThreshold.fill(0, prevSize, total)
+      estNodeMeasuredCache.fill(0, prevSize, total)
+      estNodeEstimatedCache.fill(0, prevSize, total)
+      estNodeRefCache.length = total
+      for (let i = prevSize; i < total; i++)
+        estNodeRefCache[i] = undefined
 
-    return prefix
+      // Populate new Fenwick slots whose covered range crosses `prevSize`.
+      for (let treeIndex = prevSize + 1; treeIndex <= total; treeIndex++) {
+        const rangeStart = treeIndex - (treeIndex & -treeIndex)
+        if (rangeStart >= prevSize)
+          continue
+        estFixedSum[treeIndex] += estFenwickRangeFloat(rangeStart, prevSize)
+        estClampedCount[treeIndex] += estFenwickRangeInt(rangeStart, prevSize)
+      }
+
+      estTreeSize = total
+      if (estDirtyFrom > prevSize)
+        estDirtyFrom = prevSize
+    }
+
+    if (!estDirty && estDirtyFrom >= total && estDirtySingles.size === 0)
+      return avg
+
+    const rangeStart = Math.min(estDirtyFrom, total)
+    if (estDirtySingles.size > 0) {
+      for (const idx of estDirtySingles) {
+        if (idx >= 0 && idx < rangeStart)
+          updateEstNode(idx, avg, width, hasCustomParagraphComponent, nodes, estimates, rawHeights, canCacheNodeRef)
+      }
+      estDirtySingles.clear()
+    }
+
+    for (let i = rangeStart; i < total; i++) {
+      updateEstNode(i, avg, width, hasCustomParagraphComponent, nodes, estimates, rawHeights, canCacheNodeRef)
+    }
+
+    estDirty = false
+    estDirtyFrom = total
+    return avg
   }
 
   function estimateHeightRangeFromPrefix(start: number, end: number) {
@@ -533,41 +933,40 @@ export function useHeightModel(options: HeightModelOptions) {
     if (boundedStart >= boundedEnd)
       return 0
 
-    const prefix = getFallbackHeightPrefix()
-    return (prefix[boundedEnd] ?? 0) - (prefix[boundedStart] ?? 0)
+    const avg = syncEstimationTree()
+    return estFenwickRangeFloat(boundedStart, boundedEnd)
+      + estFenwickRangeInt(boundedStart, boundedEnd) * avg
   }
 
   function estimateIndexForOffsetFromPrefix(offsetPx: number) {
-    const nodes = options.parsedNodes.value
-    const total = nodes.length
+    const total = options.parsedNodes.value.length
     if (total <= 0)
       return 0
     if (offsetPx <= 0)
       return 0
 
-    const prefix = getFallbackHeightPrefix()
-    const totalHeight = prefix[total] ?? 0
-    if (offsetPx >= totalHeight)
-      return total - 1
+    const avg = syncEstimationTree()
+    let pos = 0
+    let accFixed = 0
+    let accClamped = 0
+    let bit = 1
+    while ((bit << 1) <= total)
+      bit <<= 1
 
-    let low = 0
-    let high = total - 1
-    let answer = total - 1
-
-    while (low <= high) {
-      const mid = (low + high) >> 1
-      const midEnd = prefix[mid + 1] ?? 0
-
-      if (midEnd >= offsetPx) {
-        answer = mid
-        high = mid - 1
+    while (bit > 0) {
+      const next = pos + bit
+      if (next <= total) {
+        const nextHeight = (accFixed + estFixedSum[next]) + (accClamped + estClampedCount[next]) * avg
+        if (nextHeight < offsetPx) {
+          pos = next
+          accFixed += estFixedSum[next]
+          accClamped += estClampedCount[next]
+        }
       }
-      else {
-        low = mid + 1
-      }
+      bit >>= 1
     }
 
-    return answer
+    return Math.min(pos, total - 1)
   }
 
   function estimateHeightRange(start: number, end: number) {
@@ -607,28 +1006,28 @@ export function useHeightModel(options: HeightModelOptions) {
       const avg = options.averageNodeHeight.value
       const sumTree = options.heightSumTree.value
       const countTree = options.heightKnownTree.value
-      const prefix = (endExclusive: number) => {
-        if (endExclusive <= 0)
-          return 0
-        const sumKnown = options.fenwickRangeSum(sumTree, 0, endExclusive)
-        const countKnown = options.fenwickRangeSum(countTree, 0, endExclusive)
-        return sumKnown + (endExclusive - countKnown) * avg
-      }
-      let low = 0
-      let high = nodes.length - 1
-      let ans = nodes.length - 1
-      while (low <= high) {
-        const mid = (low + high) >> 1
-        const height = prefix(mid + 1)
-        if (height >= offsetPx) {
-          ans = mid
-          high = mid - 1
+      const total = nodes.length
+      let pos = 0
+      let accSum = 0
+      let accCount = 0
+      let bit = 1
+      while ((bit << 1) <= total)
+        bit <<= 1
+      while (bit > 0) {
+        const next = pos + bit
+        if (next <= total) {
+          const nextSum = accSum + sumTree[next]
+          const nextCount = accCount + countTree[next]
+          const nextHeight = nextSum + (next - nextCount) * avg
+          if (nextHeight < offsetPx) {
+            pos = next
+            accSum = nextSum
+            accCount = nextCount
+          }
         }
-        else {
-          low = mid + 1
-        }
+        bit >>= 1
       }
-      return ans
+      return Math.min(pos, total - 1)
     }
     let remaining = offsetPx
     for (let i = 0; i < nodes.length; i++) {
@@ -647,8 +1046,7 @@ export function useHeightModel(options: HeightModelOptions) {
     if (offsetPx <= 0)
       return Math.max(0, nodes.length - 1)
     if (options.heightEstimationActive.value) {
-      const prefix = getFallbackHeightPrefix()
-      const totalHeight = prefix[nodes.length] ?? 0
+      const totalHeight = estimateHeightRangeFromPrefix(0, nodes.length)
       return estimateIndexForOffsetFromPrefix(Math.max(0, totalHeight - offsetPx))
     }
     if (options.heightTreeSize.value === nodes.length) {

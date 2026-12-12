@@ -26,8 +26,8 @@ export function applyFixStrongTokens(md: MarkdownIt) {
 
 function fixStrongTokens(tokens: MarkdownToken[]): MarkdownToken[] {
   let strongIndex = 0
-  const cleansStrong = new Set<number>()
-  const cleansEm = new Set<number>()
+  let cleansStrong: Set<number> | null = null
+  let cleansEm: Set<number> | null = null
   let emIndex = 0
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]
@@ -35,37 +35,34 @@ function fixStrongTokens(tokens: MarkdownToken[]): MarkdownToken[] {
     if (type === 'strong_open') {
       strongIndex++
       const markup = String(t.markup ?? '')
-      let j = i - 1
-      while (j >= 0 && tokens[j].type === 'text' && tokens[j].content === '') {
-        j--
-      }
-      const preToken = tokens[j]
-      let k = i + 1
-      while (k < tokens.length && tokens[k].type === 'text' && tokens[k].content === '') {
-        k++
-      }
-      const postToken = tokens[k]
+      if (markup === '__') {
+        let j = i - 1
+        while (j >= 0 && tokens[j].type === 'text' && tokens[j].content === '') {
+          j--
+        }
+        const preToken = tokens[j]
+        let k = i + 1
+        while (k < tokens.length && tokens[k].type === 'text' && tokens[k].content === '') {
+          k++
+        }
+        const postToken = tokens[k]
 
-      // Only *literal* underscore text next to the delimiter means the run was
-      // meant literally (e.g. the intraword underscores of `HR_负责人`). A
-      // neighbouring `_`/`__` token is the other delimiter of a real pair, so
-      // nesting such as `___text___` / `**___text___**` must keep its
-      // emphasis/strong tokens instead of degrading to literal text.
-      if (markup === '__' && (preToken?.content?.endsWith('_') || postToken?.content?.startsWith('_'))) {
-        t.type = 'text'
-        t.tag = ''
-        t.content = markup
-        t.raw = markup
-        t.markup = ''
-        t.attrs = null
-        t.map = null
-        t.info = ''
-        t.meta = null
-        cleansStrong.add(strongIndex)
+        if (preToken?.content?.endsWith('_') || postToken?.content?.startsWith('_')) {
+          t.type = 'text'
+          t.tag = ''
+          t.content = markup
+          t.raw = markup
+          t.markup = ''
+          t.attrs = null
+          t.map = null
+          t.info = ''
+          t.meta = null
+          ;(cleansStrong ??= new Set()).add(strongIndex)
+        }
       }
     }
     else if (type === 'strong_close') {
-      if (cleansStrong.has(strongIndex) && t.markup === '__') {
+      if (cleansStrong?.has(strongIndex) && t.markup === '__') {
         t.type = 'text'
         t.content = t.markup
         t.raw = String(t.markup ?? '')
@@ -83,33 +80,35 @@ function fixStrongTokens(tokens: MarkdownToken[]): MarkdownToken[] {
     else if (type === 'em_open') {
       emIndex++
       const markup = String(t.markup ?? '')
-      let j = i - 1
-      while (j >= 0 && tokens[j].type === 'text' && tokens[j].content === '') {
-        j--
-      }
-      const preToken = tokens[j]
-      let k = i + 1
-      while (k < tokens.length && tokens[k].type === 'text' && tokens[k].content === '') {
-        k++
-      }
-      const postToken = tokens[k]
-      // Same rule as the `strong_open` branch above: a neighbouring `_`/`__`
-      // delimiter token is a real pairing delimiter, not a literal underscore.
-      if (markup === '_' && (preToken?.content?.endsWith('_') || postToken?.content?.startsWith('_'))) {
-        t.type = 'text'
-        t.tag = ''
-        t.content = markup
-        t.raw = markup
-        t.markup = ''
-        t.attrs = null
-        t.map = null
-        t.info = ''
-        t.meta = null
-        cleansEm.add(emIndex)
+      if (markup === '_') {
+        let j = i - 1
+        while (j >= 0 && tokens[j].type === 'text' && tokens[j].content === '') {
+          j--
+        }
+        const preToken = tokens[j]
+        let k = i + 1
+        while (k < tokens.length && tokens[k].type === 'text' && tokens[k].content === '') {
+          k++
+        }
+        const postToken = tokens[k]
+        // Same rule as the `strong_open` branch above: a neighbouring `_`/`__`
+        // delimiter token is a real pairing delimiter, not a literal underscore.
+        if (preToken?.content?.endsWith('_') || postToken?.content?.startsWith('_')) {
+          t.type = 'text'
+          t.tag = ''
+          t.content = markup
+          t.raw = markup
+          t.markup = ''
+          t.attrs = null
+          t.map = null
+          t.info = ''
+          t.meta = null
+          ;(cleansEm ??= new Set()).add(emIndex)
+        }
       }
     }
     else if (type === 'em_close') {
-      if (cleansEm.has(emIndex) && t.markup === '_') {
+      if (cleansEm?.has(emIndex) && t.markup === '_') {
         t.type = 'text'
         t.content = t.markup
         t.raw = String(t.markup ?? '')
@@ -129,10 +128,11 @@ function fixStrongTokens(tokens: MarkdownToken[]): MarkdownToken[] {
     return tokens
   const i = tokens.length - 4
   const token = tokens[i]
-  let fixedTokens = [...tokens]
+  let fixedTokens = tokens
   const nextToken = tokens[i + 1]
   const tokenContent = String(token.content ?? '')
   if (token.type === 'link_open' && tokens[i - 1]?.type === 'em_open' && tokens[i - 2]?.type === 'text' && tokens[i - 2].content?.endsWith('*')) {
+    fixedTokens = [...tokens]
     const textContent = String(tokens[i - 2].content ?? '').slice(0, -1)
 
     const replaceTokens = [
@@ -174,6 +174,7 @@ function fixStrongTokens(tokens: MarkdownToken[]): MarkdownToken[] {
     fixedTokens.splice(i - 2, 6, ...replaceTokens)
   }
   else if (token.type === 'text' && tokenContent.endsWith('*') && nextToken.type === 'em_open') {
+    fixedTokens = [...tokens]
     // 解析有问题，要合并 emphasis 和 前面的 * 为 strong
     const _nextToken = tokens[i + 2]
     const count = _nextToken?.type === 'text' ? 4 : 3
@@ -234,6 +235,16 @@ function fixStrongTokens(tokens: MarkdownToken[]): MarkdownToken[] {
 
 function mergeBrokenStrongAroundMathInline(tokens: MarkdownToken[]): MarkdownToken[] {
   if (tokens.length < 7)
+    return tokens
+
+  let hasMathInline = false
+  for (let i = 4; i < tokens.length - 2; i++) {
+    if (tokens[i]?.type === 'math_inline') {
+      hasMathInline = true
+      break
+    }
+  }
+  if (!hasMathInline)
     return tokens
 
   const out: MarkdownToken[] = []

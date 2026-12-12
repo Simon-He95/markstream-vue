@@ -6,12 +6,21 @@ import type {
   ParseOptions,
 } from '../../types'
 import type { ParseInlineTokensFn } from '../inline-parsers/inline-parser-types'
+import type { LinkifyDemotionContext } from '../linkifyHeuristics'
+import { isCacheStableLinkValidator } from '../../plugins/linkTokenMetadata'
 import { createLinkifyDemotionContextTracker } from '../linkifyHeuristics'
 import { applyNodeSourceMap } from '../node-source-map'
+import { isParseContext } from '../parse-context'
 import { cloneTokenWithMutableChildren } from '../token-copy'
 import { parseCommonBlockToken } from './block-token-parser'
 import { parseBlockquote } from './blockquote-parser'
 import { containerTokenHandlers } from './container-token-handlers'
+
+function linkifyContextToMask(context?: LinkifyDemotionContext): number {
+  if (!context)
+    return 0
+  return (context.filename ? 1 : 0) | (context.explicitFilename ? 2 : 0) | (context.marketTicker ? 4 : 0)
+}
 
 function trimInlineTokenTail(token: MarkdownToken) {
   const rawContent = String(token.content ?? '')
@@ -111,6 +120,20 @@ export function parseList(
   const token = tokens[index]
   const listItems: ListItemNode[] = []
   const linkifyContext = createLinkifyDemotionContextTracker(options, true)
+  const parseContext = isParseContext(options) ? options : undefined
+  const runtime = parseContext?.runtime
+  const includeSourceMap = options?.includeSourceMap === true
+  const isFinal = !!options?.final
+  const canUseCache = Boolean(
+    runtime
+    && !isFinal
+    && !options?.preTransformTokens
+    && !options?.postTransformTokens
+    && !options?.customHtmlTags?.length
+    && !runtime.tokenizerHasRefDefSyntax
+    && isCacheStableLinkValidator(options?.validateLink),
+  )
+  const inheritedMask = linkifyContextToMask(parseContext?.linkifyDemotionContext)
   let j = index + 1
 
   while (
@@ -119,11 +142,41 @@ export function parseList(
     && tokens[j].type !== 'ordered_list_close'
   ) {
     if (tokens[j].type === 'list_item_open') {
-      // if (tokens[j].markup === '*') {
-      //   j++
-      //   continue
-      // }
+      const openToken = tokens[j]
+      const seedMask = inheritedMask | linkifyContextToMask(linkifyContext.snapshot())
+      if (canUseCache) {
+        const cached = runtime!.listItemNodeCache.get(openToken)
+        if (
+          cached
+          && j + cached.tokenCount <= tokens.length
+          && tokens[j + cached.tokenCount - 1] === cached.endToken
+          && cached.includeSourceMap === includeSourceMap
+          && cached.requireClosingStrong === options?.requireClosingStrong
+          && cached.validateLink === options?.validateLink
+          && cached.final === isFinal
+          && cached.seedLinkifyMask === seedMask
+        ) {
+          listItems.push(cached.node)
+          for (let t = 0; t < cached.triggerRaws.length; t++)
+            linkifyContext.remember(cached.triggerRaws[t])
+          j += cached.tokenCount
+          continue
+        }
+      }
+
       const itemChildren: ParsedNode[] = []
+      const triggerRaws: string[] = []
+      let currentMask = seedMask
+      const rememberChildRaw = (raw: string) => {
+        linkifyContext.remember(raw)
+        if (canUseCache) {
+          const nextMask = inheritedMask | linkifyContextToMask(linkifyContext.snapshot())
+          if (nextMask !== currentMask) {
+            triggerRaws.push(raw)
+            currentMask = nextMask
+          }
+        }
+      }
       let k = j + 1
       while (k < tokens.length && tokens[k].type !== 'list_item_close') {
         // Handle different block types inside list items
@@ -143,17 +196,17 @@ export function parseList(
             children: parseInlineTokens(contentToken.children || [], paragraphRaw, preToken, linkifyContext.options()),
             raw: paragraphRaw,
           }
-          if (options?.includeSourceMap)
+          if (includeSourceMap)
             applyNodeSourceMap(paragraphNode, tokens[k], options)
           itemChildren.push(paragraphNode)
-          linkifyContext.remember(paragraphRaw)
+          rememberChildRaw(paragraphRaw)
           k += 3 // Skip paragraph_open, inline, paragraph_close
         }
         else if (tokens[k].type === 'blockquote_open') {
           // Parse blockquote within list item
           const [blockquoteNode, newIndex] = parseBlockquote(tokens, k, linkifyContext.options(), parseInlineTokens)
           itemChildren.push(blockquoteNode)
-          linkifyContext.remember(blockquoteNode.raw)
+          rememberChildRaw(blockquoteNode.raw)
           k = newIndex
         }
         else if (
@@ -162,14 +215,14 @@ export function parseList(
         ) {
           const [nestedListNode, newIndex] = parseList(tokens, k, linkifyContext.options(), parseInlineTokens)
           itemChildren.push(nestedListNode)
-          linkifyContext.remember(nestedListNode.raw)
+          rememberChildRaw(nestedListNode.raw)
           k = newIndex
         }
         else {
           const handled = parseCommonBlockToken(tokens, k, linkifyContext.options(), containerTokenHandlers, parseInlineTokens)
           if (handled) {
             itemChildren.push(handled[0])
-            linkifyContext.remember(handled[0].raw)
+            rememberChildRaw(handled[0].raw)
             k = handled[1]
           }
           else {
@@ -178,13 +231,30 @@ export function parseList(
         }
       }
 
+      const itemRaw = itemChildren.length === 1
+        ? itemChildren[0].raw
+        : itemChildren.map(child => child.raw).join('')
       const listItemNode: ListItemNode = {
         type: 'list_item',
         children: itemChildren,
-        raw: itemChildren.map(child => child.raw).join(''),
+        raw: itemRaw,
       }
-      if (options?.includeSourceMap)
-        applyNodeSourceMap(listItemNode, tokens[j], options)
+      if (includeSourceMap)
+        applyNodeSourceMap(listItemNode, openToken, options)
+      if (canUseCache && tokens[k]?.type === 'list_item_close') {
+        runtime!.listItemNodeCache.set(openToken, {
+          endToken: tokens[k],
+          tokenCount: (k + 1) - j,
+          includeSourceMap,
+          requireClosingStrong: options?.requireClosingStrong,
+          validateLink: options?.validateLink,
+          final: isFinal,
+          seedLinkifyMask: seedMask,
+          afterLinkifyMask: currentMask,
+          triggerRaws,
+          node: listItemNode,
+        })
+      }
       listItems.push(listItemNode)
 
       j = k + 1 // Move past list_item_close
@@ -192,6 +262,13 @@ export function parseList(
     else {
       j += 1
     }
+  }
+
+  let listRaw = ''
+  if (listItems.length > 0) {
+    listRaw = listItems[0].raw
+    for (let idx = 1; idx < listItems.length; idx++)
+      listRaw += `\n${listItems[idx].raw}`
   }
 
   const listNode: ListNode = {
@@ -209,10 +286,10 @@ export function parseList(
       return undefined
     })(),
     items: listItems,
-    raw: listItems.map(item => item.raw).join('\n'),
+    raw: listRaw,
   }
 
-  if (options?.includeSourceMap)
+  if (includeSourceMap)
     applyNodeSourceMap(listNode, token, options)
 
   return [listNode, j + 1] // Move past list_close

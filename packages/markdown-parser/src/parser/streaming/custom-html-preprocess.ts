@@ -21,6 +21,44 @@ function getClosingTagBlankLineRe(tag: string): RegExp {
   return re
 }
 
+const simpleCloseTagReCache = new Map<string, RegExp>()
+function getSimpleCloseTagRe(tag: string): RegExp {
+  let re = simpleCloseTagReCache.get(tag)
+  if (!re) {
+    re = new RegExp(String.raw`<\s*\/\s*${escapeTagForRegExp(tag)}\s*>`, 'i')
+    if (simpleCloseTagReCache.size >= 64)
+      simpleCloseTagReCache.clear()
+    simpleCloseTagReCache.set(tag, re)
+  }
+  return re
+}
+
+const closeTagBeforeBlockMarkerReCache = new Map<string, RegExp>()
+const BLOCK_MARKER_LOOKAHEAD = '(?=[\\t ]*(?:#{1,6}[\\t ]+|>|(?:[*+-]|\\d+[.)])[\\t ]+|(?:`{3,}|~{3,})|\\||\\$\\$|:{3,}|\\[\\^[^\\]]+\\]:|(?:-{3,}|\\*{3,}|_{3,})))'
+function getCloseTagBeforeBlockMarkerRe(tag: string): RegExp {
+  let re = closeTagBeforeBlockMarkerReCache.get(tag)
+  if (!re) {
+    re = new RegExp(String.raw`(<\s*\/\s*${escapeTagForRegExp(tag)}\s*>)${BLOCK_MARKER_LOOKAHEAD}`, 'gi')
+    if (closeTagBeforeBlockMarkerReCache.size >= 64)
+      closeTagBeforeBlockMarkerReCache.clear()
+    closeTagBeforeBlockMarkerReCache.set(tag, re)
+  }
+  return re
+}
+
+const anyCustomTagPresenceReCache = new Map<string, RegExp>()
+function getAnyCustomTagPresenceRe(tags: readonly string[]): RegExp {
+  const key = tags.join('\0')
+  let re = anyCustomTagPresenceReCache.get(key)
+  if (!re) {
+    re = new RegExp(String.raw`<\s*\/?\s*(?:${tags.map(escapeTagForRegExp).join('|')})(?=[\s/>]|$)`, 'i')
+    if (anyCustomTagPresenceReCache.size >= 32)
+      anyCustomTagPresenceReCache.clear()
+    anyCustomTagPresenceReCache.set(key, re)
+  }
+  return re
+}
+
 function stripDanglingHtmlLikeTail(markdown: string) {
   const isWs = (ch: string) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
 
@@ -320,14 +358,16 @@ function ensureBlankLineBeforeInlineMultilineCustomHtmlBlocks(markdown: string, 
         continue
       }
 
-      const sameLineCloseRe = new RegExp(String.raw`<\s*\/\s*${escapeTagForRegExp(tagName)}\s*>`, 'i')
-      const selfClosing = /\/\s*>$/.test(tagSlice)
-      const closesOnSameLine = sameLineCloseRe.test(line.slice(i + closeIdxRel + 1))
-      const closesLater = sameLineCloseRe.test(markdown.slice(lineStart + i + closeIdxRel + 1))
-      const continuesOnLaterLine = /[\r\n]/.test(markdown.slice(lineStart + i + closeIdxRel + 1))
-
-      if (hasRenderablePrefix && tagSet.has(tagName) && !selfClosing && !closesOnSameLine && (closesLater || continuesOnLaterLine))
-        return i
+      if (hasRenderablePrefix && tagSet.has(tagName) && !/\/\s*>$/.test(tagSlice)) {
+        const sameLineCloseRe = getSimpleCloseTagRe(tagName)
+        const closesOnSameLine = sameLineCloseRe.test(line.slice(i + closeIdxRel + 1))
+        if (!closesOnSameLine) {
+          const restStart = lineStart + i + closeIdxRel + 1
+          const continuesOnLaterLine = markdown.includes('\n', restStart) || markdown.includes('\r', restStart)
+          if (continuesOnLaterLine || sameLineCloseRe.test(markdown.slice(restStart)))
+            return i
+        }
+      }
 
       hasRenderablePrefix = true
       i += closeIdxRel + 1
@@ -585,15 +625,7 @@ function ensureBlankLineAfterCustomHtmlCloseBeforeBlockMarkerSameLine(markdown: 
     return { markerChar: ch as '`' | '~', markerLen: len, rest: line.slice(j) }
   }
 
-  const closeTagRes = Array.from(tagSet).map((tag) => {
-    // Insert a blank line after the close tag when the remaining same-line
-    // content begins with a block-level marker (e.g. "## ", "- ", "> ", "```", "|", "$$", ":::").
-    //
-    // Note: this is intentionally conservative and only targets constructs that
-    // require line-start to be recognized by markdown-it.
-    const blockMarkerLookahead = '(?=[\\t ]*(?:#{1,6}[\\t ]+|>|(?:[*+-]|\\d+[.)])[\\t ]+|(?:`{3,}|~{3,})|\\||\\$\\$|:{3,}|\\[\\^[^\\]]+\\]:|(?:-{3,}|\\*{3,}|_{3,})))'
-    return new RegExp(String.raw`(<\s*\/\s*${escapeTagForRegExp(tag)}\s*>)${blockMarkerLookahead}`, 'gi')
-  })
+  const closeTagRes = Array.from(tagSet, tag => getCloseTagBeforeBlockMarkerRe(tag))
 
   let inFence = false
   let fenceChar: '`' | '~' | '' = ''
@@ -856,8 +888,7 @@ function ensureBlankLineBeforeCustomHtmlBlocks(markdown: string, tags: string[])
     const gt = trimmed.indexOf('>', i)
     if (gt !== -1) {
       const after = trimmed.slice(gt + 1)
-      const closeRe = new RegExp(`<\\s*\\/\\s*${escapeTagForRegExp(name)}\\s*>`, 'i')
-      if (closeRe.test(after))
+      if (getSimpleCloseTagRe(name).test(after))
         return { type: 'open' as const, name, complete: true as const }
     }
 
@@ -1075,7 +1106,7 @@ export function normalizeStreamingCustomHtmlSource(
   if (customHtmlTags?.length && safeMarkdown.includes('<')) {
     const tags = normalizeCustomHtmlTags(customHtmlTags)
 
-    if (tags.length) {
+    if (tags.length && getAnyCustomTagPresenceRe(tags).test(safeMarkdown)) {
       safeMarkdown = ensureBlankLineBeforeInlineMultilineCustomHtmlBlocks(safeMarkdown, tags)
       safeMarkdown = normalizeCustomHtmlOpeningTagSameLine(safeMarkdown, tags)
       safeMarkdown = ensureBlankLineBeforeCustomHtmlBlocks(safeMarkdown, tags)

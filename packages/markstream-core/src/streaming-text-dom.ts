@@ -62,7 +62,21 @@ export function createStreamingTextDom(host: HTMLElement, initial: string, scope
     }
     return false
   }
-  const selectedDelta = () => [...deltas.values()].some(selected)
+  function selectedDelta() {
+    if (deltas.size === 0)
+      return false
+    const selection = document.getSelection()
+    if (!selection || selection.isCollapsed)
+      return false
+    const rangeCount = selection.rangeCount
+    for (const element of deltas.values()) {
+      for (let i = 0; i < rangeCount; i++) {
+        if (selection.getRangeAt(i).intersectsNode(element))
+          return true
+      }
+    }
+    return false
+  }
   function watchSelection() {
     if (!watching)
       document.addEventListener('selectionchange', selectionChanged)
@@ -84,38 +98,54 @@ export function createStreamingTextDom(host: HTMLElement, initial: string, scope
   }
   function publish() {
     const state = controller.getSnapshot()
-    if (!state.settledContent.startsWith(settled)) {
-      if (!initialNode) {
-        initialNode = document.createTextNode('')
-        host.insertBefore(initialNode, host.firstChild)
-      }
-      initialNode.textContent = state.settledContent
-      for (const child of Array.from(host.childNodes)) {
-        if (child !== initialNode)
-          child.remove()
-      }
-      deltas.clear()
-      tail = undefined
-    }
-    else if (state.settledContent.length > settled.length) {
-      const append = state.settledContent.slice(settled.length)
-      if (tail && !selected(tail)) {
-        tail.appendData(append)
+    if (state.settledContent !== settled) {
+      if (state.settledContent.length < settled.length || !state.settledContent.startsWith(settled)) {
+        if (!initialNode) {
+          initialNode = document.createTextNode('')
+          host.insertBefore(initialNode, host.firstChild)
+        }
+        initialNode.textContent = state.settledContent
+        for (const child of Array.from(host.childNodes)) {
+          if (child !== initialNode)
+            child.remove()
+        }
+        deltas.clear()
+        tail = undefined
       }
       else {
-        tail = document.createTextNode(append)
-        host.insertBefore(tail, deltas.values().next().value ?? suffix ?? null)
+        const append = state.settledContent.slice(settled.length)
+        if (tail && !selected(tail)) {
+          tail.appendData(append)
+        }
+        else {
+          tail = document.createTextNode(append)
+          host.insertBefore(tail, deltas.values().next().value ?? suffix ?? null)
+        }
+      }
+      settled = state.settledContent
+    }
+    const segments = state.segments
+    if (deltas.size > 0) {
+      if (segments.length === 0) {
+        for (const element of deltas.values())
+          element.remove()
+        deltas.clear()
+      }
+      else {
+        // Segment IDs and Map insertion order are both strictly increasing, so
+        // a two-pointer scan removes settled deltas with zero Set allocations.
+        let segIdx = 0
+        for (const [id, element] of deltas) {
+          while (segIdx < segments.length && segments[segIdx]!.id < id)
+            segIdx++
+          if (segIdx >= segments.length || segments[segIdx]!.id !== id) {
+            element.remove()
+            deltas.delete(id)
+          }
+        }
       }
     }
-    settled = state.settledContent
-    const ids = new Set(state.segments.map(segment => segment.id))
-    for (const [id, element] of deltas) {
-      if (!ids.has(id)) {
-        element.remove()
-        deltas.delete(id)
-      }
-    }
-    for (const segment of state.segments) {
+    for (const segment of segments) {
       let element = deltas.get(segment.id)
       if (!element) {
         element = document.createElement('span')

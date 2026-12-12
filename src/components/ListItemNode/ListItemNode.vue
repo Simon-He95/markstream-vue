@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { getPlainTextContent, resolveSimpleInlineChildren } from 'markstream-core'
-import { computed, provide } from 'vue'
+import { computed, inject, provide } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
+import ListNode from '../ListNode/ListNode.vue'
 import NodeRenderer from '../NodeRenderer'
 import SimpleInlineRenderer from '../SimpleInlineRenderer'
 
@@ -41,6 +42,9 @@ defineEmits<{
 
 const itemNode = computed(() => props.node ?? props.item)
 const customComponents = useCustomNodeComponents(() => props.customId)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const mountedFinal = inheritedTextFinal?.value === true
+const nestedListComponent = computed(() => (customComponents.value as any).list || ListNode)
 const hasParagraphOverride = computed(() =>
   Boolean((customComponents.value as any).paragraph),
 )
@@ -76,7 +80,7 @@ const simpleBlockWithNestedLists = computed(() => {
     : null
 })
 function canRenderPlainTextInline() {
-  return props.fade === false && !hasTextOverride.value
+  return (props.fade === false || mountedFinal) && !hasTextOverride.value
 }
 const simpleBlockPlainText = computed(() => {
   if (!canRenderPlainTextInline())
@@ -91,22 +95,16 @@ const simpleNestedParagraphPlainText = computed(() => {
   return getPlainTextContent(simpleBlockWithNestedLists.value?.paragraphChildren)
 })
 
-const EMPTY_LI_VALUE_ATTRS = Object.freeze({}) as Record<string, never>
-
-const liValueAttrs = computed(() => {
-  const { value } = props
-
-  return typeof value === 'number' && Number.isFinite(value)
-    ? { value }
-    : EMPTY_LI_VALUE_ATTRS
-})
-
 provide('markstreamShowTooltips', computed(() => props.showTooltips))
 provide('markstreamFade', computed(() => props.fade))
 </script>
 
 <template>
-  <li class="list-item" dir="auto" v-bind="liValueAttrs">
+  <li
+    class="list-item"
+    dir="auto"
+    :value="typeof props.value === 'number' && Number.isFinite(props.value) ? props.value : undefined"
+  >
     <p
       v-if="simpleBlockChildren"
       dir="auto"
@@ -141,19 +139,17 @@ provide('markstreamFade', computed(() => props.fade))
           :index-key="`list-item-${props.indexKey}-paragraph`"
         />
       </p>
-      <NodeRenderer
+      <component
+        :is="nestedListComponent"
         v-for="(nestedList, nestedIndex) in simpleBlockWithNestedLists.nestedLists"
         :key="nestedIndex"
-        :nodes="[nestedList]"
+        :node="(nestedList as any)"
         :custom-id="props.customId"
         :index-key="`list-item-${props.indexKey}-nested-${nestedIndex}`"
         :show-tooltips="props.showTooltips"
         :typewriter="props.typewriter"
         :fade="props.fade"
         :is-dark="props.isDark"
-        :batch-rendering="false"
-        :defer-nodes-until-visible="false"
-        :render-as-fragment="true"
         @copy="$emit('copy', $event)"
       />
     </template>

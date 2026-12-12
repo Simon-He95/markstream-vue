@@ -2,9 +2,13 @@
 import type { HtmlPolicy } from 'stream-markdown-parser'
 import type { Component } from 'vue'
 import type { NodeRendererProps } from '../../types/node-renderer-props'
-import { computed, inject } from 'vue'
+import { inject } from 'vue'
 import { getCustomNodeAttrs } from '../../utils/htmlRenderer'
-import { isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
+import {
+  isReservedNodeComponentKey,
+  MARKSTREAM_CUSTOM_COMPONENTS_KEY,
+  mergeCustomNodeComponents,
+} from '../../utils/nodeComponents'
 import { StructuredNodeRenderer } from '../NodeRenderer/structuredAsyncComponent'
 
 interface NodeChild {
@@ -23,48 +27,53 @@ const props = withDefaults(defineProps<{
   fallbackToText: false,
 })
 
-const overrides = useCustomNodeComponents(() => props.customId)
+// Grab raw injections unconditionally in setup with 0 `computed()` allocations.
+// Reserved built-in types (text, strong, emphasis, inline_code, link, ...) skip
+// reading reactive override/policy refs on render, while dynamic checks preserve
+// reactivity when an index-keyed child transitions from `text` to a custom tag.
+const appScopedOverrides = inject(MARKSTREAM_CUSTOM_COMPONENTS_KEY, undefined)
 const inheritedHtmlPolicy = inject<{ value?: HtmlPolicy } | undefined>('markstreamHtmlPolicy', undefined)
 const inheritedNestedRendererProps = inject<{ value?: Partial<NodeRendererProps> } | undefined>('markstreamNestedRendererProps', undefined)
-const resolvedHtmlPolicy = computed<HtmlPolicy>(() => inheritedHtmlPolicy?.value ?? 'safe')
-const nestedRendererProps = computed<Partial<NodeRendererProps>>(() => {
+
+function resolveComponent(): Component | undefined {
+  return props.components[String(props.node.type)]
+}
+
+function rendersCustomNode(): boolean {
+  const type = String(props.node.type)
+  if (isReservedNodeComponentKey(type))
+    return false
+  if (!props.components[type])
+    return false
+  const overrides = mergeCustomNodeComponents(props.customId, appScopedOverrides?.value)
+  return Boolean((overrides as any)[type])
+}
+
+function getNestedRendererProps(): Partial<NodeRendererProps> {
   const inherited = inheritedNestedRendererProps?.value ?? {}
   return {
     ...inherited,
     customId: props.customId ?? inherited.customId,
-    htmlPolicy: resolvedHtmlPolicy.value,
+    htmlPolicy: inheritedHtmlPolicy?.value ?? 'safe',
   }
-})
-
-const component = computed(() => props.components[String(props.node.type)])
-const rendersCustomNode = computed(() => Boolean(
-  component.value
-  && (overrides.value as any)[props.node.type]
-  && !isReservedNodeComponentKey(String(props.node.type)),
-))
-const customAttrs = computed(() => rendersCustomNode.value
-  ? getCustomNodeAttrs(props.node as any, resolvedHtmlPolicy.value)
-  : undefined)
-const hasSlotChildren = computed(() => Array.isArray((props.node as any).children) && (props.node as any).children.length > 0)
-const slotContent = computed(() => String((props.node as any).content ?? ''))
-const fallbackText = computed(() => String((props.node as any).content ?? props.node.raw ?? ''))
+}
 </script>
 
 <template>
   <component
-    :is="component"
-    v-if="component && rendersCustomNode"
-    v-bind="customAttrs"
+    :is="resolveComponent()"
+    v-if="rendersCustomNode()"
+    v-bind="getCustomNodeAttrs(node as any, inheritedHtmlPolicy?.value ?? 'safe')"
     :node="node"
     :loading="(node as any).loading"
     :index-key="indexKey"
     :custom-id="customId"
-    :is-dark="nestedRendererProps.isDark"
+    :is-dark="getNestedRendererProps().isDark"
     :data-markstream-reference-id="node.type === 'reference' ? String(node.id) : undefined"
   >
     <StructuredNodeRenderer
-      v-if="hasSlotChildren"
-      v-bind="nestedRendererProps"
+      v-if="Array.isArray((node as any).children) && (node as any).children.length > 0"
+      v-bind="getNestedRendererProps()"
       :nodes="(node as any).children"
       :index-key="indexKey"
       :batch-rendering="false"
@@ -72,9 +81,9 @@ const fallbackText = computed(() => String((props.node as any).content ?? props.
       :render-as-fragment="true"
     />
     <StructuredNodeRenderer
-      v-else-if="slotContent"
-      v-bind="nestedRendererProps"
-      :content="slotContent"
+      v-else-if="String((node as any).content ?? '')"
+      v-bind="getNestedRendererProps()"
+      :content="String((node as any).content ?? '')"
       :final="!(node as any).loading"
       :index-key="`${indexKey || 'child'}-content`"
       :smooth-streaming="false"
@@ -84,12 +93,12 @@ const fallbackText = computed(() => String((props.node as any).content ?? props.
     />
   </component>
   <component
-    :is="component"
-    v-else-if="component"
+    :is="resolveComponent()"
+    v-else-if="resolveComponent()"
     :node="node"
     :custom-id="customId"
     :index-key="indexKey"
     :data-markstream-reference-id="node.type === 'reference' ? String(node.id) : undefined"
   />
-  <span v-else-if="fallbackToText">{{ fallbackText }}</span>
+  <span v-else-if="fallbackToText">{{ String((node as any).content ?? node.raw ?? '') }}</span>
 </template>

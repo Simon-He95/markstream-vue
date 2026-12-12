@@ -1,5 +1,5 @@
-import type { MarkdownIt } from '../markdown-it-types'
-import type { MarkdownToken, ParsedNode, ParseOptions } from '../types'
+import type { MarkdownIt, Token } from '../markdown-it-types'
+import type { ListItemNode, MarkdownToken, ParsedNode, ParseOptions, TableRowNode } from '../types'
 import type { LinkifyDemotionContext } from './linkifyHeuristics'
 
 export interface ExplicitBracketMathContext {
@@ -22,6 +22,29 @@ export interface ExplicitBracketMathStreamState {
   lineBuffer: string
 }
 
+export interface SafeMarkdownGroundScannerState {
+  scannedOffset: number
+  inFence: boolean
+  fenceChar: '`' | '~' | ''
+  fenceLen: number
+  inDollarMath: boolean
+  inBracketMath: boolean
+  inComment: boolean
+  inDeclaration: boolean
+  inPI: boolean
+  customBlockStack: string[]
+  standardHtmlStack: string[]
+  lineBuffer: string
+  lastGroundBlankOffset: number
+  lastGroundBlankPrevLineEnd: number
+}
+
+export interface SafeMarkdownCustomHtmlCheckpoint {
+  rawOffset: number
+  safeOffset: number
+  scanner: SafeMarkdownGroundScannerState
+}
+
 export interface SafeMarkdownRuntimeState {
   source: string
   safeMarkdown: string
@@ -29,6 +52,62 @@ export interface SafeMarkdownRuntimeState {
   unchangedRawTail?: string
   cannotBeStandaloneHtml?: boolean
   noMathBoundaryOpener?: boolean
+  customHtmlCheckpoint?: SafeMarkdownCustomHtmlCheckpoint
+}
+
+export interface SettledBlockPrefixState {
+  source: string
+  cutCharOffset: number
+  cutLine: number
+  cutTokenCount: number
+  assembledTokens: Token[]
+  prefixReferences?: Record<string, unknown>
+}
+
+export interface GrowingListPrefixState {
+  source: string
+  listOpenTokenIndex: number
+  listOpenToken: Token
+  cutTokenIndex: number
+  cutCharOffset: number
+  cutLine: number
+  assembledTokens: Token[]
+  prefixReferences?: Record<string, unknown>
+}
+
+export interface CachedListItemEntry {
+  endToken: MarkdownToken
+  tokenCount: number
+  includeSourceMap: boolean
+  requireClosingStrong: boolean | undefined
+  validateLink: ParseOptions['validateLink']
+  final: boolean
+  seedLinkifyMask: number
+  afterLinkifyMask: number
+  triggerRaws: string[]
+  node: ListItemNode
+}
+
+export interface CachedTableRowsEntry {
+  headerKey: string
+  final: boolean
+  requireClosingStrong: boolean | undefined
+  validateLink: ParseOptions['validateLink']
+  customHtmlTagsKey: string
+  linkifyMask: number
+  rows: Array<{ rowKey: string, node: TableRowNode }>
+}
+
+export interface SettledHtmlPrefixState {
+  prePassCount: number
+  prePassNodesSnapshot: ParsedNode[]
+  postPassNodes: ParsedNode[]
+  sourceCursorEnd: number
+  source: string
+  includeSourceMap: boolean
+  customHtmlTags: string
+  requireClosingStrong: boolean | undefined
+  validateLink: ParseOptions['validateLink']
 }
 
 export interface TolerantMathBoundaryRuntimeState {
@@ -45,6 +124,7 @@ export interface TolerantMathBoundaryRuntimeState {
 export interface PendingExplicitMathTailRuntimeState {
   source: string
   state: ExplicitBracketMathStreamState
+  closedOpenMath: boolean
 }
 
 export interface StructuredStreamGroupBoundary {
@@ -68,6 +148,10 @@ export interface StructuredStreamRuntimeState {
   hasTopLevelHtml?: boolean
   contexts?: (LinkifyDemotionContext | undefined)[]
   linkifyDemotionContext?: LinkifyDemotionContext
+  customHtmlBlockCursors?: number[]
+  customHtmlTags?: string
+  hasReferences?: boolean
+  referenceDefinitions?: Record<string, unknown>
   stableGroupCount: number
   requireClosingStrong: boolean | undefined
   validateLink: ParseOptions['validateLink']
@@ -100,6 +184,9 @@ export interface SourceLineOffsetsRuntimeState {
  * the cached one, the cache is rebuilt from scratch.
  */
 export function getCachedSourceLineOffsets(runtime: ParserRuntime, source: string): number[] {
+  if (runtime.inSliceTokenize)
+    return computeSourceLineOffsets(source)
+
   const cached = runtime.sourceLineOffsets
 
   if (cached?.source === source)
@@ -176,6 +263,15 @@ export class ParserRuntime {
   chunkUpdate?: { previous: string, source: string, chunk: string, safeChunk?: string, start: number, tokenStart: number, coreSourceStart: number | null, appended: boolean }
   tokenizerSource?: string
   tokenizerReferenceBoundary?: number
+  lastTokenizerTokenStart?: number
+  inSliceTokenize = false
+  streamTokenizerSynced = false
+  settledBlockPrefix?: SettledBlockPrefixState
+  growingListPrefix?: GrowingListPrefixState
+  tokenizerHasFootnoteSyntax?: boolean
+  tokenizerHasRefDefSyntax?: boolean
+  tokenizerHasTaskListSyntax?: boolean
+  tokenizerScanCursor?: number
   structuredStream?: StructuredStreamRuntimeState
   /**
    * Number of reused (stable) prefix nodes when the last
@@ -184,13 +280,18 @@ export class ParserRuntime {
    */
   structuredReuseTailStart?: number
   htmlPassIdentityPreserving = false
+  settledHtmlPrefix?: SettledHtmlPrefixState
+  lastProcessCustomHtmlBlockCursors?: number[]
+  lastReturnedTopLevelNodes?: ParsedNode[]
   /**
    * Stitched `<details>` output cache keyed by the pre-pass details opener
    * html_block node. Reused prefix details keep the same opener object across
    * appends, so combineStructuredDetailsHtmlBlocks can skip re-parsing and
    * re-rendering the (unchanged) middle of closed details on every append.
    */
-  detailsStitchCache = new WeakMap<object, { openRaw: string, explicitClose: boolean, closeSliceEnd: number, middleSource: string, node: ParsedNode }>()
+  detailsStitchCache = new WeakMap<object, { openRaw: string, openStart: number, closeRaw: string, explicitClose: boolean, closeSliceEnd: number, middleSource: string, mergedRaw: string, node: ParsedNode }>()
+  listItemNodeCache = new WeakMap<object, CachedListItemEntry>()
+  tableRowCache = new Map<number, CachedTableRowsEntry>()
   siblingHtmlChildren?: SiblingHtmlChildrenRuntimeState
   nodeSourceRanges = new WeakMap<object, { start: number, end: number }>()
   sourceLineOffsets?: SourceLineOffsetsRuntimeState
@@ -291,6 +392,9 @@ export class ParserRuntime {
 
     this.tokenizerSource = undefined
     this.tokenizerReferenceBoundary = undefined
+    this.lastTokenizerTokenStart = undefined
+    this.streamTokenizerSynced = false
+    this.growingListPrefix = undefined
     this.resettingStream = true
     try {
       reset.call(stream)
@@ -309,6 +413,7 @@ export class ParserRuntime {
   handleExternalStreamReset() {
     this.tokenizerSource = undefined
     this.tokenizerReferenceBoundary = undefined
+    this.lastTokenizerTokenStart = undefined
     this.streamStateActive = false
     this.streamResetInCurrentRootParse = true
     this.clearDocumentCaches()
@@ -332,10 +437,24 @@ export class ParserRuntime {
     this.pendingExplicitMathTail = undefined
     this.streamParseEnvs.clear()
     this.topLevelStreamParseMode = undefined
+    this.inSliceTokenize = false
+    this.streamTokenizerSynced = false
+    this.settledBlockPrefix = undefined
+    this.growingListPrefix = undefined
+    this.tokenizerHasFootnoteSyntax = undefined
+    this.tokenizerHasRefDefSyntax = undefined
+    this.tokenizerHasTaskListSyntax = undefined
+    this.tokenizerScanCursor = undefined
     this.structuredStream = undefined
+    this.structuredReuseTailStart = undefined
     this.htmlPassIdentityPreserving = false
+    this.settledHtmlPrefix = undefined
+    this.lastProcessCustomHtmlBlockCursors = undefined
+    this.lastReturnedTopLevelNodes = undefined
     this.siblingHtmlChildren = undefined
     this.detailsStitchCache = new WeakMap()
+    this.listItemNodeCache = new WeakMap()
+    this.tableRowCache.clear()
     this.nodeSourceRanges = new WeakMap()
     this.sourceLineOffsets = undefined
     this.sourceRelationPrevious = undefined

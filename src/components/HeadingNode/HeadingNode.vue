@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { getPlainTextContent } from 'markstream-core'
 import { computed, inject } from 'vue'
-import { useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
@@ -43,35 +43,38 @@ const props = defineProps<{
 
 const overrides = useCustomNodeComponents(() => props.customId)
 const inheritedFade = inject<{ value?: boolean } | undefined>('markstreamFade', undefined)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const mountedFinal = inheritedTextFinal?.value === true
 
 const plainTextContent = computed(() => {
-  if (inheritedFade?.value !== false || (overrides.value as any).text)
+  if ((inheritedFade?.value !== false && !mountedFinal) || (overrides.value as any).text)
     return null
 
   return getPlainTextContent(props.node.children)
 })
 
-const nodeComponents = computed(() => ({
-  text: TextNode,
-  inline_code: InlineCodeNode,
-  link: LinkNode,
-  image: ImageNode,
-  strong: StrongNode,
-  emphasis: EmphasisNode,
-  strikethrough: StrikethroughNode,
-  highlight: HighlightNode,
-  insert: InsertNode,
-  subscript: SubscriptNode,
-  superscript: SuperscriptNode,
-  emoji: EmojiNode,
-  checkbox: CheckboxNode,
-  checkbox_input: CheckboxNode,
-  footnote_reference: FootnoteReferenceNode,
-  hardbreak: HardBreakNode,
-  math_inline: MathInlineNodeAsync,
-  reference: ReferenceNode,
-  ...overrides.value,
-}))
+const nodeComponents = computed(() =>
+  getMergedNodeComponents('heading', () => ({
+    text: TextNode,
+    inline_code: InlineCodeNode,
+    link: LinkNode,
+    image: ImageNode,
+    strong: StrongNode,
+    emphasis: EmphasisNode,
+    strikethrough: StrikethroughNode,
+    highlight: HighlightNode,
+    insert: InsertNode,
+    subscript: SubscriptNode,
+    superscript: SuperscriptNode,
+    emoji: EmojiNode,
+    checkbox: CheckboxNode,
+    checkbox_input: CheckboxNode,
+    footnote_reference: FootnoteReferenceNode,
+    hardbreak: HardBreakNode,
+    math_inline: MathInlineNodeAsync,
+    reference: ReferenceNode,
+  }), overrides.value),
+)
 </script>
 
 <template>

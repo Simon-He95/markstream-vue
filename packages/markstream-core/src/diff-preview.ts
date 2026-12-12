@@ -257,28 +257,78 @@ function hasPatchLines(lines: string[], language: unknown, raw: unknown) {
     || (isExplicitDiffLanguage(language, raw) && (hasRemoved || hasAdded))
 }
 
+let sharedLcsScoreBuffer = new Uint32Array(0)
+const MAX_SHARED_LCS_BUFFER_CELLS = 262_144
+
+function acquireLcsScoreBuffer(cellCount: number, originalLength: number, columns: number): Uint32Array {
+  let scores: Uint32Array
+  if (cellCount <= MAX_SHARED_LCS_BUFFER_CELLS) {
+    if (sharedLcsScoreBuffer.length < cellCount)
+      sharedLcsScoreBuffer = new Uint32Array(cellCount)
+    scores = sharedLcsScoreBuffer
+    // Only the sentinel bottom row and rightmost column are read before being written.
+    scores.fill(0, originalLength * columns, cellCount)
+    for (let r = 0; r < originalLength; r++)
+      scores[r * columns + (columns - 1)] = 0
+  }
+  else {
+    scores = new Uint32Array(cellCount)
+  }
+  return scores
+}
+
 function computeMatches(original: string[], modified: string[], cache?: DiffMatchCache): SourceLineMatch[] {
-  // Incremental reuse for append-only streaming: when the new sources are a
-  // pure suffix-append of the previously computed pair AND none of the appended
-  // lines appears in the other side's previous content, the cached matches stay
-  // optimal and only the appended tail needs a fresh LCS. The result is exact
-  // (identical to a full recompute), so streaming stays consistent with the
-  // settled render — the dominant cost becomes the tail size instead of the
-  // whole changed region on every frame.
+  // Incremental reuse for append-only streaming:
+  // 1) Fast exact upper-bound extension: when `original` is unchanged and every
+  //    appended modified line matches `original` contiguously right after the
+  //    previous last match, LCS length increases by `deltaModified.length`
+  //    (the theoretical maximum), so extending the match list is provably optimal
+  //    in O(delta) without running DP.
+  // 2) Isolated-tail extension: when none of the appended lines appears in the
+  //    other side's previous content, only the appended tail needs a fresh LCS.
   if (
     cache
     && isLinePrefix(cache.original, original)
     && isLinePrefix(cache.modified, modified)
   ) {
-    const deltaOriginal = original.slice(cache.original.length)
-    const deltaModified = modified.slice(cache.modified.length)
+    const prevOrigLen = cache.original.length
+    const prevModLen = cache.modified.length
+    const deltaModLen = modified.length - prevModLen
+    if (prevOrigLen === original.length && deltaModLen > 0 && cache.matches.length > 0) {
+      const lastMatch = cache.matches[cache.matches.length - 1]!
+      const nextOrig = lastMatch.originalIndex + 1
+      if (nextOrig + deltaModLen <= original.length) {
+        let contiguous = true
+        for (let k = 0; k < deltaModLen; k++) {
+          if (original[nextOrig + k] !== modified[prevModLen + k]) {
+            contiguous = false
+            break
+          }
+        }
+        if (contiguous) {
+          const matches = cache.matches.slice()
+          for (let k = 0; k < deltaModLen; k++) {
+            const line = modified[prevModLen + k]!
+            matches.push({ originalIndex: nextOrig + k, modifiedIndex: prevModLen + k })
+            cache.modifiedLines.add(line)
+          }
+          cache.original = original
+          cache.modified = modified
+          cache.matches = matches
+          return matches
+        }
+      }
+    }
+
+    const deltaOriginal = original.slice(prevOrigLen)
+    const deltaModified = modified.slice(prevModLen)
     const isolated = deltaOriginal.every(line => !cache.modifiedLines.has(line))
       && deltaModified.every(line => !cache.originalLines.has(line))
     if (isolated) {
       const matches = cache.matches.concat(
         computeLcs(deltaOriginal, deltaModified).map(match => ({
-          originalIndex: match.originalIndex + cache.original.length,
-          modifiedIndex: match.modifiedIndex + cache.modified.length,
+          originalIndex: match.originalIndex + prevOrigLen,
+          modifiedIndex: match.modifiedIndex + prevModLen,
         })),
       )
       // The prefix check above makes it safe to extend the existing line sets.
@@ -343,18 +393,28 @@ function computeLcs(original: string[], modified: string[]): SourceLineMatch[] {
   for (let i = 0; i < originalLength; i++)
     originalIds[i] = lineIds.get(original[start + i]) ?? 0
   const columns = modifiedLength + 1
-  const scores = new Uint32Array((originalLength + 1) * (modifiedLength + 1))
+  const cellCount = (originalLength + 1) * columns
+  const scores = acquireLcsScoreBuffer(cellCount, originalLength, columns)
   for (let originalIndex = originalLength - 1; originalIndex >= 0; originalIndex--) {
+    const origId = originalIds[originalIndex]
+    const rowOffset = originalIndex * columns
+    const nextRowOffset = rowOffset + columns
+    if (origId === 0) {
+      for (let modifiedIndex = modifiedLength - 1; modifiedIndex >= 0; modifiedIndex--) {
+        const down = scores[nextRowOffset + modifiedIndex]
+        const right = scores[rowOffset + modifiedIndex + 1]
+        scores[rowOffset + modifiedIndex] = down >= right ? down : right
+      }
+      continue
+    }
     for (let modifiedIndex = modifiedLength - 1; modifiedIndex >= 0; modifiedIndex--) {
-      const scoreIndex = originalIndex * columns + modifiedIndex
-      if (originalIds[originalIndex] === modifiedIds[modifiedIndex]) {
-        scores[scoreIndex] = scores[(originalIndex + 1) * columns + modifiedIndex + 1] + 1
+      if (origId === modifiedIds[modifiedIndex]) {
+        scores[rowOffset + modifiedIndex] = scores[nextRowOffset + modifiedIndex + 1] + 1
       }
       else {
-        scores[scoreIndex] = Math.max(
-          scores[(originalIndex + 1) * columns + modifiedIndex],
-          scores[originalIndex * columns + modifiedIndex + 1],
-        )
+        const down = scores[nextRowOffset + modifiedIndex]
+        const right = scores[rowOffset + modifiedIndex + 1]
+        scores[rowOffset + modifiedIndex] = down >= right ? down : right
       }
     }
   }
@@ -482,10 +542,11 @@ function buildInlineSourcePreviewLines(
 
   const suffix: DiffPreviewLine[] = []
   while (originalEnd >= start && modifiedEnd >= start && original[originalEnd] === modified[modifiedEnd]) {
-    suffix.unshift(makeLine(modified[modifiedEnd], 'context', `inline-suffix-${modifiedEnd}`, modifiedEnd + 1))
+    suffix.push(makeLine(modified[modifiedEnd], 'context', `inline-suffix-${modifiedEnd}`, modifiedEnd + 1))
     originalEnd--
     modifiedEnd--
   }
+  suffix.reverse()
 
   for (let index = start; index <= originalEnd; index++) {
     result.push(makeLine(original[index], 'removed', `inline-removed-source-${index}`, index + 1, shouldPreserveBlankKind(original, index)))
@@ -643,9 +704,11 @@ function collapseDiffPanes(
 
   return panes.map((pane, paneIndex) => {
     const lines: DiffPreviewLine[] = []
+    const paneLines = pane.lines
     let sourceIndex = 0
     for (const range of collapsedRanges) {
-      lines.push(...pane.lines.slice(sourceIndex, range.start))
+      for (let k = sourceIndex; k < range.start; k++)
+        lines.push(paneLines[k]!)
       lines.push({
         code: paneIndex === 0 ? `${range.count} unmodified lines` : '',
         kind: 'collapsed',
@@ -657,7 +720,8 @@ function collapseDiffPanes(
       })
       sourceIndex = range.end
     }
-    lines.push(...pane.lines.slice(sourceIndex))
+    for (let k = sourceIndex; k < paneLines.length; k++)
+      lines.push(paneLines[k]!)
     return { ...pane, lines }
   })
 }
@@ -665,7 +729,6 @@ function collapseDiffPanes(
 export function buildDiffPreviewPanes(options: BuildDiffPreviewOptions): DiffPreviewPane[] {
   const loading = options.loading === true
   const inline = options.inline === true
-  const codeLines = splitSource(options.code, loading)
   const originalCode = options.originalCode
   const updatedCode = options.updatedCode
   const hasSourcePair = originalCode != null || updatedCode != null
@@ -677,7 +740,7 @@ export function buildDiffPreviewPanes(options: BuildDiffPreviewOptions): DiffPre
           originalCode,
           updatedCode,
         )
-      : buildInlinePatchPreviewLines(codeLines)
+      : buildInlinePatchPreviewLines(splitSource(options.code, loading))
 
     return collapseDiffPanes([
       {
@@ -688,6 +751,17 @@ export function buildDiffPreviewPanes(options: BuildDiffPreviewOptions): DiffPre
     ], options.hideUnchangedRegions)
   }
 
+  if (hasSourcePair && !options.code) {
+    return buildSideBySideSourcePreviewPanes(
+      originalCode,
+      updatedCode,
+      loading,
+      options.hideUnchangedRegions,
+      options.matchCache,
+    )
+  }
+
+  const codeLines = splitSource(options.code, loading)
   if (!hasPatchLines(codeLines, options.language, options.raw) && hasSourcePair) {
     return buildSideBySideSourcePreviewPanes(
       originalCode,
@@ -699,25 +773,29 @@ export function buildDiffPreviewPanes(options: BuildDiffPreviewOptions): DiffPre
   }
 
   const { original, modified } = buildSplitPatchPanes(codeLines)
+  for (let index = 0; index < original.length; index++) {
+    const line = original[index]!
+    line.key = `original-${index}`
+    if (line.kind === 'metadata' || line.kind === 'spacer')
+      line.number = ''
+  }
+  for (let index = 0; index < modified.length; index++) {
+    const line = modified[index]!
+    line.key = `modified-${index}`
+    if (line.kind === 'metadata' || line.kind === 'spacer')
+      line.number = ''
+  }
 
   return collapseDiffPanes([
     {
       key: 'original',
       className: 'markstream-pre__diff-pane--original',
-      lines: original.map((line, index) => ({
-        ...line,
-        key: `original-${index}`,
-        number: line.kind === 'metadata' || line.kind === 'spacer' ? '' : line.number,
-      })),
+      lines: original,
     },
     {
       key: 'modified',
       className: 'markstream-pre__diff-pane--modified',
-      lines: modified.map((line, index) => ({
-        ...line,
-        key: `modified-${index}`,
-        number: line.kind === 'metadata' || line.kind === 'spacer' ? '' : line.number,
-      })),
+      lines: modified,
     },
   ], options.hideUnchangedRegions)
 }

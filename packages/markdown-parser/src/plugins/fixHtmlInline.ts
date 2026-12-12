@@ -563,6 +563,23 @@ function fixStreamingHtmlInlineChildren(
   if (!children.length)
     return { children }
 
+  let hasHtmlCandidate = false
+  for (let idx = 0; idx < children.length; idx++) {
+    const child = children[idx]
+    if (!child)
+      continue
+    if (child.type === 'html_inline' || child.type === 'html_block') {
+      hasHtmlCandidate = true
+      break
+    }
+    if (child.type === 'text' && typeof child.content === 'string' && child.content.includes('<')) {
+      hasHtmlCandidate = true
+      break
+    }
+  }
+  if (!hasHtmlCandidate)
+    return { children }
+
   const out: MarkdownToken[] = []
   let pending: {
     tag: string

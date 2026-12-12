@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { HtmlPolicy } from 'stream-markdown-parser'
+import type { ComputedRef } from 'vue'
 import type { NodeRendererProps } from '../../types/node-renderer-props'
 import { getPlainTextContent } from 'markstream-core'
-import { normalizeCustomHtmlTags } from 'stream-markdown-parser'
-import { computed, inject } from 'vue'
+import { computed, getCurrentScope, inject } from 'vue'
 import { getCustomNodeAttrs, getHtmlTagFromContent, shouldRenderUnknownHtmlTagAsText } from '../../utils/htmlRenderer'
-import { isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getCachedCustomHtmlTagsSet, getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
@@ -51,71 +51,105 @@ const props = defineProps<{
 const overrides = useCustomNodeComponents(() => props.customId)
 const inheritedHtmlPolicy = inject<{ value?: HtmlPolicy } | undefined>('markstreamHtmlPolicy', undefined)
 const inheritedFade = inject<{ value?: boolean } | undefined>('markstreamFade', undefined)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const mountedFinal = inheritedTextFinal?.value === true
 const inheritedParseOptions = inject<{ value?: NodeRendererProps['parseOptions'] } | undefined>('markstreamParseOptions', undefined)
 const inheritedCustomMarkdownIt = inject<{ value?: NodeRendererProps['customMarkdownIt'] } | undefined>('markstreamCustomMarkdownIt', undefined)
 const inheritedNestedRendererProps = inject<{ value?: Partial<NodeRendererProps> } | undefined>('markstreamNestedRendererProps', undefined)
-const resolvedHtmlPolicy = computed<HtmlPolicy>(() => inheritedHtmlPolicy?.value ?? 'safe')
-const resolvedParseOptions = computed(() => props.parseOptions ?? inheritedParseOptions?.value)
-const resolvedCustomMarkdownIt = computed(() => props.customMarkdownIt ?? inheritedCustomMarkdownIt?.value)
-const resolvedCustomHtmlTags = computed(() => props.customHtmlTags ?? inheritedNestedRendererProps?.value?.customHtmlTags)
-const nestedRendererProps = computed<Partial<NodeRendererProps>>(() => {
-  const inherited = inheritedNestedRendererProps?.value ?? {}
-  return {
-    ...inherited,
-    customId: props.customId ?? inherited.customId,
-    customHtmlTags: resolvedCustomHtmlTags.value,
-    parseOptions: resolvedParseOptions.value,
-    customMarkdownIt: resolvedCustomMarkdownIt.value,
-    htmlPolicy: resolvedHtmlPolicy.value,
+const effectScope = getCurrentScope()
+
+function getResolvedHtmlPolicy(): HtmlPolicy {
+  return inheritedHtmlPolicy?.value ?? 'safe'
+}
+
+function getResolvedCustomHtmlTags() {
+  return props.customHtmlTags ?? inheritedNestedRendererProps?.value?.customHtmlTags
+}
+
+let nestedRendererPropsRef: ComputedRef<Partial<NodeRendererProps>> | null = null
+
+function getNestedRendererProps(): Partial<NodeRendererProps> {
+  if (!nestedRendererPropsRef) {
+    const create = () => computed<Partial<NodeRendererProps>>(() => {
+      const inherited = inheritedNestedRendererProps?.value ?? {}
+      return {
+        ...inherited,
+        customId: props.customId ?? inherited.customId,
+        customHtmlTags: getResolvedCustomHtmlTags(),
+        parseOptions: props.parseOptions ?? inheritedParseOptions?.value,
+        customMarkdownIt: props.customMarkdownIt ?? inheritedCustomMarkdownIt?.value,
+        htmlPolicy: getResolvedHtmlPolicy(),
+      }
+    })
+    nestedRendererPropsRef = effectScope ? (effectScope.run(create) ?? create()) : create()
   }
-})
+  return nestedRendererPropsRef.value
+}
 
 function isWhitespaceText(child: NodeChild) {
   return child.type === 'text' && String((child as any).content ?? '').trim() === ''
 }
 
-function getTextContent(child: NodeChild) {
-  return String((child as any).content ?? '')
-}
-
-function getMeaningfulLinkChildren(child: NodeChild) {
-  if (child.type !== 'link' || !Array.isArray((child as any).children))
-    return []
-
-  return (child as any).children.filter((linkChild: NodeChild) => !isWhitespaceText(linkChild))
-}
-
 function isImageOnlyLink(child: NodeChild) {
-  const linkChildren = getMeaningfulLinkChildren(child)
-  return linkChildren.length === 1 && linkChildren[0]?.type === 'image'
+  if (child.type !== 'link')
+    return false
+  const linkChildren = (child as any).children
+  if (!Array.isArray(linkChildren) || linkChildren.length === 0)
+    return false
+
+  let foundImage = false
+  for (let i = 0; i < linkChildren.length; i++) {
+    const linkChild = linkChildren[i] as NodeChild
+    if (isWhitespaceText(linkChild))
+      continue
+    if (linkChild.type !== 'image' || foundImage)
+      return false
+    foundImage = true
+  }
+  return foundImage
 }
 
-const meaningfulChildren = computed(() => props.node.children.filter(child => !isWhitespaceText(child)))
+const paragraphChildrenState = computed(() => {
+  const rawChildren = props.node.children
+  let meaningfulCount = 0
+  let lastMeaningfulIndex = -1
+  let isMediaOnly = true
 
-const isMediaOnlyParagraph = computed(() => (
-  meaningfulChildren.value.length > 0
-  && meaningfulChildren.value.every(child => child.type === 'image' || isImageOnlyLink(child))
-))
+  for (let i = 0; i < rawChildren.length; i++) {
+    const child = rawChildren[i]!
+    if (isWhitespaceText(child))
+      continue
+    meaningfulCount++
+    lastMeaningfulIndex = i
+    if (child.type !== 'image' && !isImageOnlyLink(child)) {
+      isMediaOnly = false
+      break
+    }
+  }
 
-const customHtmlTagsSet = computed<Set<string>>(() => {
-  return new Set(normalizeCustomHtmlTags(resolvedCustomHtmlTags.value))
-})
+  if (!isMediaOnly || meaningfulCount === 0) {
+    return {
+      isMediaOnly: false,
+      children: rawChildren,
+    }
+  }
 
-const renderedChildren = computed(() => {
-  if (!isMediaOnlyParagraph.value || meaningfulChildren.value.length <= 1)
-    return props.node.children
+  if (meaningfulCount <= 1) {
+    return {
+      isMediaOnly: true,
+      children: rawChildren,
+    }
+  }
 
   const children: NodeChild[] = []
-  for (let i = 0; i < props.node.children.length; i++) {
-    const child = props.node.children[i]
+  for (let i = 0; i < rawChildren.length; i++) {
+    const child = rawChildren[i]!
     if (!isWhitespaceText(child)) {
       children.push(child)
       continue
     }
 
-    const hasPrevious = children.length > 0
-    const hasNext = props.node.children.slice(i + 1).some(nextChild => !isWhitespaceText(nextChild))
-    if (!hasPrevious || !hasNext)
+    if (children.length === 0 || i >= lastMeaningfulIndex)
       continue
 
     children.push({
@@ -125,89 +159,85 @@ const renderedChildren = computed(() => {
     } as NodeChild)
   }
 
-  return children
-})
-
-const canRenderPlainTextParagraph = computed(() => {
-  return inheritedFade?.value === false && !(overrides.value as any).text
+  return {
+    isMediaOnly: true,
+    children,
+  }
 })
 
 const plainTextContent = computed(() => {
-  if (!canRenderPlainTextParagraph.value)
+  if (!((inheritedFade?.value === false || mountedFinal) && !(overrides.value as any).text))
     return null
 
-  return getPlainTextContent(renderedChildren.value)
+  return getPlainTextContent(paragraphChildrenState.value.children)
 })
 
-function getChildProps(child: NodeChild, index: number) {
-  return {
-    'node': child,
-    'index-key': `${props.indexKey}-${index}`,
-    'custom-id': props.customId,
-    'custom-html-tags': resolvedCustomHtmlTags.value,
-    ...(child.type === 'reference'
-      ? { 'data-markstream-reference-id': String(child.id) }
-      : {}),
-  }
+function sigPart(value: unknown): string {
+  return value == null ? '' : String(value)
 }
 
 // Content signature for built-in inline children. The stream parser re-creates
 // every inline child object of the tail paragraph on each commit, so unchanged
 // built-ins keep their previous `node` prop reference. Custom renderers are not
 // memoized because they may consume arbitrary node fields.
-function getChildrenRenderSignature(children: unknown) {
-  if (!Array.isArray(children))
+function getChildrenRenderSignature(children: unknown, activeOverrides: Record<string, unknown>): string | null {
+  if (!Array.isArray(children) || children.length === 0)
     return ''
 
-  const signatures: string[] = []
-  for (const child of children) {
+  let result = ''
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]
     if (!child || typeof child !== 'object')
       return null
-    const signature = getChildRenderSignature(child as NodeChild)
+    const signature = getChildRenderSignature(child as NodeChild, activeOverrides)
     if (signature == null)
       return null
-    signatures.push(signature)
+    result = i === 0 ? signature : `${result}\u0002${signature}`
   }
-  return signatures.join('\u0002')
+  return result
 }
 
-function getChildRenderSignature(child: NodeChild): string | null {
-  const record = child as Record<string, unknown>
-  const type = String(record.type)
+function sigAttrs(attrs: unknown): string {
+  return attrs == null ? 'null' : JSON.stringify(attrs)
+}
+
+function getChildRenderSignature(child: NodeChild, activeOverrides: Record<string, unknown>): string | null {
+  const r = child as Record<string, unknown>
+  const type = String(r.type)
 
   // Custom renderers can consume arbitrary node fields, so their nodes cannot
   // be safely memoized with a fixed built-in signature.
-  if ((overrides.value as any)[type])
+  if (activeOverrides[type])
     return null
 
-  const children = getChildrenRenderSignature(record.children)
+  const children = getChildrenRenderSignature(r.children, activeOverrides)
   if (children == null)
     return null
 
-  const common = [type, record.loading, children]
+  const p = `${type}\u0001${sigPart(r.loading)}\u0001${children}`
   switch (type) {
     case 'text':
-      return [...common, record.content, record.center].join('\u0001')
+      return `${p}\u0001${sigPart(r.content)}\u0001${sigPart(r.center)}`
     case 'inline_code':
-      return [...common, record.code].join('\u0001')
+      return `${p}\u0001${sigPart(r.code)}`
     case 'image':
-      return [...common, record.src, record.alt, record.title].join('\u0001')
+      return `${p}\u0001${sigPart(r.src)}\u0001${sigPart(r.alt)}\u0001${sigPart(r.title)}`
     case 'link':
-      return [...common, record.href, record.title, record.text, JSON.stringify(record.attrs ?? null)].join('\u0001')
+      return `${p}\u0001${sigPart(r.href)}\u0001${sigPart(r.title)}\u0001${sigPart(r.text)}\u0001${sigAttrs(r.attrs)}`
     case 'html_inline':
     case 'html_block':
-      return [...common, record.tag, record.content, record.autoClosed, JSON.stringify(record.attrs ?? null)].join('\u0001')
+      return `${p}\u0001${sigPart(r.tag)}\u0001${sigPart(r.content)}\u0001${sigPart(r.autoClosed)}\u0001${sigAttrs(r.attrs)}`
     case 'emoji':
-      return [...common, record.name, record.markup].join('\u0001')
+      return `${p}\u0001${sigPart(r.name)}\u0001${sigPart(r.markup)}`
     case 'checkbox':
     case 'checkbox_input':
-      return [...common, record.checked].join('\u0001')
+      return `${p}\u0001${sigPart(r.checked)}`
     case 'math_inline':
-      return [...common, record.content, record.markup].join('\u0001')
+      return `${p}\u0001${sigPart(r.content)}\u0001${sigPart(r.markup)}`
     case 'reference':
     case 'footnote_anchor':
     case 'footnote_reference':
-      return [...common, record.id].join('\u0001')
+      return `${p}\u0001${sigPart(r.id)}`
     case 'hardbreak':
     case 'emphasis':
     case 'strong':
@@ -216,102 +246,235 @@ function getChildRenderSignature(child: NodeChild): string | null {
     case 'insert':
     case 'subscript':
     case 'superscript':
-      return common.join('\u0001')
+      return p
     default:
       return null
   }
 }
 
-// Per-render child cache: index → { child, sig }. The parser hands us a new
+interface ProcessedParagraphChild {
+  child: NodeChild
+  component: any
+  isCustomComponent: boolean
+  index: number
+  key: string
+  customAttrs: Record<string, unknown> | undefined
+  hasSlotChildren: boolean
+  slotContent: string
+  referenceId: string | undefined
+  originalChild: NodeChild
+}
+
+interface CachedProcessedChild {
+  child: NodeChild
+  sig: string
+  entry: ProcessedParagraphChild
+}
+
+interface ParagraphCacheContext {
+  keyPrefix: string | number
+  components: unknown
+  customTagsSet: Set<string>
+  htmlPolicy: HtmlPolicy
+}
+
+// Per-render child cache: index → cached entry. The parser hands us a new
 // object for every inline child on each streaming commit; handing components
 // the previous (content-identical) child object keeps their `node` prop
 // reference stable so the child component update is skipped.
-const previousChildCache = new Map<number, { child: NodeChild, sig: string }>()
+const previousChildCache: Array<CachedProcessedChild | undefined> = []
 
-const nodeComponents = computed(() => ({
-  inline_code: InlineCodeNode,
-  image: ImageNode,
-  link: LinkNode,
-  hardbreak: HardBreakNode,
-  emphasis: EmphasisNode,
-  strong: StrongNode,
-  strikethrough: StrikethroughNode,
-  highlight: HighlightNode,
-  insert: InsertNode,
-  subscript: SubscriptNode,
-  superscript: SuperscriptNode,
-  html_inline: HtmlInlineNode,
-  html_block: HtmlBlockNode,
-  emoji: EmojiNode,
-  checkbox: CheckboxNode,
-  math_inline: MathInlineNodeAsync,
-  checkbox_input: CheckboxNode,
-  reference: ReferenceNode,
-  footnote_anchor: FootnoteAnchorNode,
-  footnote_reference: FootnoteReferenceNode,
-  text: TextNode,
-  ...overrides.value,
-}))
-
-// Process children to handle non-whitelisted custom HTML tags
-function processChild(child: NodeChild): { child: NodeChild, component: any, isCustomComponent: boolean } {
-  if (child.type === 'html_block' || child.type === 'html_inline') {
-    const tag = String((child as any).tag ?? '').trim().toLowerCase()
-      || getHtmlTagFromContent((child as any).content)
-
-    if (tag && !customHtmlTagsSet.value.has(tag) && shouldRenderUnknownHtmlTagAsText((child as any).content ?? (child as any).raw, tag)) {
-      const rawContent = String((child as any).content ?? (child as any).raw ?? '')
-
-      return {
-        child: {
-          type: 'text',
-          content: rawContent,
-          raw: rawContent,
-        } as NodeChild,
-        component: TextNode,
-        isCustomComponent: false,
-      }
-    }
-  }
-
+function createParagraphBaseComponents() {
   return {
-    child,
-    component: (nodeComponents.value as any)[child.type],
-    isCustomComponent: Boolean((overrides.value as any)[child.type] && !isReservedNodeComponentKey(String(child.type))),
+    inline_code: InlineCodeNode,
+    image: ImageNode,
+    link: LinkNode,
+    hardbreak: HardBreakNode,
+    emphasis: EmphasisNode,
+    strong: StrongNode,
+    strikethrough: StrikethroughNode,
+    highlight: HighlightNode,
+    insert: InsertNode,
+    subscript: SubscriptNode,
+    superscript: SuperscriptNode,
+    html_inline: HtmlInlineNode,
+    html_block: HtmlBlockNode,
+    emoji: EmojiNode,
+    checkbox: CheckboxNode,
+    math_inline: MathInlineNodeAsync,
+    checkbox_input: CheckboxNode,
+    reference: ReferenceNode,
+    footnote_anchor: FootnoteAnchorNode,
+    footnote_reference: FootnoteReferenceNode,
+    text: TextNode,
   }
 }
 
-const processedChildren = computed(() => {
-  const children = renderedChildren.value
-  // Trim stale cache entries when the paragraph shrinks (indexes shift or a
-  // paragraph is re-parsed into fewer children).
-  if (previousChildCache.size > children.length) {
-    for (const key of previousChildCache.keys()) {
-      if (key >= children.length)
-        previousChildCache.delete(key)
+// Build a processed paragraph child entry directly (handling non-whitelisted
+// custom HTML tags without allocating intermediate objects).
+function buildProcessedChild(
+  stableChild: NodeChild,
+  index: number,
+  keyPrefix: string | number,
+  components: Record<string, any>,
+  activeOverrides: Record<string, unknown>,
+  customTagsSet: Set<string>,
+  htmlPolicy: HtmlPolicy,
+): ProcessedParagraphChild {
+  let renderedChild = stableChild
+  let component: any
+  let isCustomComponent = false
+
+  if (stableChild.type === 'html_block' || stableChild.type === 'html_inline') {
+    const tag = String((stableChild as any).tag ?? '').trim().toLowerCase()
+      || getHtmlTagFromContent((stableChild as any).content)
+
+    if (tag && !customTagsSet.has(tag) && shouldRenderUnknownHtmlTagAsText((stableChild as any).content ?? (stableChild as any).raw, tag)) {
+      const rawContent = String((stableChild as any).content ?? (stableChild as any).raw ?? '')
+      renderedChild = {
+        type: 'text',
+        content: rawContent,
+        raw: rawContent,
+      } as NodeChild
+      component = TextNode
     }
   }
-  return children.map((child, index) => {
-    const sig = getChildRenderSignature(child)
-    const previous = previousChildCache.get(index)
-    const stableChild = sig != null && previous?.sig === sig ? previous.child : child
-    if (sig == null)
-      previousChildCache.delete(index)
-    else
-      previousChildCache.set(index, { child: stableChild, sig })
-    const processed = processChild(stableChild)
-    return {
-      ...processed,
-      index,
-      key: `${props.indexKey || 'paragraph'}-${index}`,
-      customAttrs: processed.isCustomComponent
-        ? getCustomNodeAttrs(processed.child as any, resolvedHtmlPolicy.value)
-        : undefined,
-      hasSlotChildren: Array.isArray((processed.child as any).children) && (processed.child as any).children.length > 0,
-      slotContent: String((processed.child as any).content ?? ''),
-      originalChild: stableChild,
+  if (!component) {
+    component = components[stableChild.type]
+    isCustomComponent = Boolean(activeOverrides[stableChild.type] && !isReservedNodeComponentKey(String(stableChild.type)))
+  }
+
+  return {
+    child: renderedChild,
+    component,
+    isCustomComponent,
+    index,
+    key: `${keyPrefix}-${index}`,
+    customAttrs: isCustomComponent
+      ? getCustomNodeAttrs(renderedChild as any, htmlPolicy)
+      : undefined,
+    hasSlotChildren: isCustomComponent
+      ? Array.isArray((renderedChild as any).children) && (renderedChild as any).children.length > 0
+      : false,
+    slotContent: isCustomComponent
+      ? String((renderedChild as any).content ?? '')
+      : '',
+    referenceId: renderedChild.type === 'reference' ? String((renderedChild as any).id) : undefined,
+    originalChild: stableChild,
+  }
+}
+
+interface InitialProcessedRenderSnapshot {
+  children: NodeChild[]
+  entries: ProcessedParagraphChild[]
+  activeOverrides: Record<string, unknown>
+}
+
+let initialRenderSnapshot: InitialProcessedRenderSnapshot | null = null
+let lastCacheContext: ParagraphCacheContext | null = null
+let hasHydratedChildCache = false
+
+function recordInitialSnapshot(snapshot: InitialProcessedRenderSnapshot, ctx: ParagraphCacheContext) {
+  initialRenderSnapshot = snapshot
+  lastCacheContext = ctx
+}
+
+function seedChildCacheFromInitialSnapshot() {
+  const snapshot = initialRenderSnapshot
+  initialRenderSnapshot = null
+  hasHydratedChildCache = true
+  if (!snapshot)
+    return
+
+  const { children, entries, activeOverrides } = snapshot
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!
+    const sig = getChildRenderSignature(child, activeOverrides)
+    previousChildCache[i] = sig == null ? undefined : { child, sig, entry: entries[i]! }
+  }
+}
+
+function updateCacheState(len: number, ctx: ParagraphCacheContext): boolean {
+  const sameContext = Boolean(
+    lastCacheContext
+    && lastCacheContext.keyPrefix === ctx.keyPrefix
+    && lastCacheContext.components === ctx.components
+    && lastCacheContext.customTagsSet === ctx.customTagsSet
+    && lastCacheContext.htmlPolicy === ctx.htmlPolicy,
+  )
+  lastCacheContext = ctx
+  if (previousChildCache.length > len)
+    previousChildCache.length = len
+  return sameContext
+}
+
+function setPreviousChildCacheEntry(index: number, entry: CachedProcessedChild | undefined) {
+  previousChildCache[index] = entry
+}
+
+const processedChildren = computed(() => {
+  const children = paragraphChildrenState.value.children
+  const len = children.length
+  const keyPrefix = props.indexKey || 'paragraph'
+  const activeOverrides = overrides.value as Record<string, unknown>
+  const components = getMergedNodeComponents('paragraph', createParagraphBaseComponents, overrides.value) as Record<string, any>
+  const customTagsSet = getCachedCustomHtmlTagsSet(getResolvedCustomHtmlTags())
+  const htmlPolicy = getResolvedHtmlPolicy()
+  const ctx: ParagraphCacheContext = { keyPrefix, components, customTagsSet, htmlPolicy }
+
+  // First-mount fast path: most paragraphs are already complete when mounted
+  // and never mutate afterward. Skip signature string generation and cache
+  // wrapper allocation on initial mount, lazily seeding `previousChildCache`
+  // from this snapshot only if the paragraph re-evaluates on a later update.
+  if (!hasHydratedChildCache && !initialRenderSnapshot) {
+    const result: ProcessedParagraphChild[] = []
+    for (let index = 0; index < len; index++) {
+      result.push(buildProcessedChild(
+        children[index]!,
+        index,
+        keyPrefix,
+        components,
+        activeOverrides,
+        customTagsSet,
+        htmlPolicy,
+      ))
     }
-  })
+    recordInitialSnapshot({ children, entries: result, activeOverrides }, ctx)
+    return result
+  }
+
+  if (!hasHydratedChildCache)
+    seedChildCacheFromInitialSnapshot()
+
+  const sameContext = updateCacheState(len, ctx)
+
+  const result: ProcessedParagraphChild[] = []
+  for (let index = 0; index < len; index++) {
+    const child = children[index]!
+    const sig = getChildRenderSignature(child, activeOverrides)
+    const previous = previousChildCache[index]
+    if (sig != null && sameContext && previous && previous.sig === sig) {
+      result.push(previous.entry)
+      continue
+    }
+
+    const stableChild = sig != null && previous?.sig === sig ? previous.child : child
+    const entry = buildProcessedChild(
+      stableChild,
+      index,
+      keyPrefix,
+      components,
+      activeOverrides,
+      customTagsSet,
+      htmlPolicy,
+    )
+    setPreviousChildCacheEntry(
+      index,
+      sig == null ? undefined : { child: stableChild, sig, entry },
+    )
+    result.push(entry)
+  }
+  return result
 })
 </script>
 
@@ -327,8 +490,8 @@ const processedChildren = computed(() => {
       v-else
       :key="item.key"
     >
-      <template v-if="isMediaOnlyParagraph && isWhitespaceText(item.originalChild)">
-        {{ getTextContent(item.originalChild) }}
+      <template v-if="paragraphChildrenState.isMediaOnly && isWhitespaceText(item.originalChild)">
+        {{ String((item.originalChild as any).content ?? '') }}
       </template>
       <component
         :is="item.component"
@@ -338,12 +501,12 @@ const processedChildren = computed(() => {
         :loading="(item.child as any).loading"
         :index-key="item.key"
         :custom-id="props.customId"
-        :custom-html-tags="resolvedCustomHtmlTags"
-        :is-dark="nestedRendererProps.isDark"
+        :custom-html-tags="getResolvedCustomHtmlTags()"
+        :is-dark="getNestedRendererProps().isDark"
       >
         <StructuredNodeRenderer
           v-if="item.hasSlotChildren"
-          v-bind="nestedRendererProps"
+          v-bind="getNestedRendererProps()"
           :nodes="(item.child as any).children"
           :index-key="item.key"
           :batch-rendering="false"
@@ -352,7 +515,7 @@ const processedChildren = computed(() => {
         />
         <StructuredNodeRenderer
           v-else-if="item.slotContent"
-          v-bind="nestedRendererProps"
+          v-bind="getNestedRendererProps()"
           :content="item.slotContent"
           :final="!(item.child as any).loading"
           :index-key="`${item.key}-content`"
@@ -365,7 +528,11 @@ const processedChildren = computed(() => {
       <component
         :is="item.component"
         v-else
-        v-bind="getChildProps(item.child, item.index)"
+        :node="item.child"
+        :index-key="item.key"
+        :custom-id="props.customId"
+        :custom-html-tags="getResolvedCustomHtmlTags()"
+        :data-markstream-reference-id="item.referenceId"
       />
     </template>
   </p>

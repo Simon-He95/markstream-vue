@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed, inject, onScopeDispose, ref, useAttrs, watch } from 'vue'
-import { useStreamingTextFade } from '../../composables/useStreamingTextFade'
+import { shallowRef, watch } from 'vue'
+import { useLazyStreamingTextFade } from '../../composables/useStreamingTextFade'
+import {
+  getCachedSelection,
+  hasActiveSelection,
+  hasSelectionRange,
+  invalidateSelectionState,
+} from '../../utils/selectionState'
 
 const props = defineProps<{
   node: {
@@ -11,69 +17,35 @@ const props = defineProps<{
   }
 }>()
 defineEmits(['copy'])
-const attrs = useAttrs()
-const inheritedFade = inject<{ value?: boolean } | undefined>('markstreamFade', undefined)
-const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
-const textFinal = computed(() => inheritedTextFinal?.value === true)
-const scheduleFinalCleanup = inject<((work: () => void) => void) | undefined>('markstreamFinalCleanup', undefined)
-let alive = true
-const inheritedTextStreamState = inject<Map<string, string> | undefined>('markstreamTextStreamState', undefined)
-const explicitFade = computed<boolean | undefined>(() => {
-  const raw = attrs.fade
-  if (raw === '' || raw === true || raw === 'true')
-    return true
-  if (raw === false || raw === 'false')
-    return false
-  return undefined
-})
-const fadeEnabled = computed(() => {
-  if (typeof explicitFade.value === 'boolean')
-    return explicitFade.value
-  if (typeof inheritedFade?.value === 'boolean')
-    return inheritedFade.value
-  return true
-})
-const streamStateKey = computed(() => {
-  const raw = attrs['index-key'] ?? attrs.indexKey
-  if (raw == null || raw === '')
-    return ''
-  return String(raw)
-})
-const { settledContent, segments, update, finish, queueFinish, finishAll, settleFinished } = useStreamingTextFade(props.node.content)
-// Selection-safe settled-text rendering. Browsers collapse a Selection
-// anchored inside a text node as soon as that node is mutated (nodeValue/
-// data) OR replaced (verified in Chromium). The settle path used to merge
-// the delta into the settled text, which re-rendered it with a NEW Text
-// node — the streaming-selection bug (same class as VectoJS KNOWN_ISSUES:110).
-// The settled node is therefore written ONCE and never touched again: each
-// delta settle appends the increment as a NEW sibling text node, so existing
-// nodes keep their identity and content forever.
-//
-// Coalesce appended increments unless doing so would disturb a selection.
-const settledTextEl = ref<HTMLElement | null>(null)
-const settledAppendsEl = ref<HTMLElement | null>(null)
-const streamedDeltaEls = ref<HTMLElement[]>([])
-const finalSuffix = ref('')
+
+const SETTLED_APPENDS_COALESCE_THRESHOLD = 4
+
+const settledTextEl = shallowRef<HTMLElement | null>(null)
+const settledAppendsEl = shallowRef<HTMLElement | null>(null)
+const streamedDeltaEls = shallowRef<HTMLElement[]>([])
+const finalSuffix = shallowRef('')
+
 let frozenSettledText = ''
 let settledTextNode: Text | null = null
 let pendingSelectedContent: string | null = null
 let settleAfterSelection = false
 let watchedSelectionDocument: Document | undefined
-
-const SETTLED_APPENDS_COALESCE_THRESHOLD = 4
+let syncWatchStop: (() => void) | undefined
 
 function selectionTouches(element: Element) {
-  const selection = document.getSelection?.()
-  if (!selection || selection.rangeCount === 0)
+  if (!hasSelectionRange())
+    return false
+  const selection = getCachedSelection()
+  if (!selection)
     return false
   const { anchorNode, focusNode } = selection
   return (anchorNode != null && element.contains(anchorNode))
     || (focusNode != null && element.contains(focusNode))
 }
 
-function coalesceSettledAppends(appendsEl: HTMLElement) {
+function coalesceSettledAppends(appendsEl: HTMLElement, final: boolean) {
   // Keep final-drain chunks immutable so layout can retain the shaped prefix.
-  if (textFinal.value)
+  if (final)
     return
   if (appendsEl.childNodes.length <= SETTLED_APPENDS_COALESCE_THRESHOLD)
     return
@@ -85,11 +57,11 @@ function coalesceSettledAppends(appendsEl: HTMLElement) {
   appendsEl.textContent = merged
 }
 
-function syncSettledText() {
+function syncSettledText(rawText: string, final: boolean) {
   const el = settledTextEl.value
   if (!el)
     return
-  const text = String(settledContent.value ?? '')
+  const text = String(rawText ?? '')
   const appendsEl = settledAppendsEl.value
 
   if (!settledTextNode) {
@@ -122,22 +94,20 @@ function syncSettledText() {
     // Keep the initial text frozen. An unselected final tail can grow in place.
     const delta = text.slice(frozenSettledText.length)
     const tail = appendsEl.lastChild
-    if (textFinal.value && tail?.nodeType === 3 && !selectionTouches(appendsEl))
+    if (final && tail?.nodeType === 3 && !selectionTouches(appendsEl))
       (tail as Text).appendData(delta)
     else
       appendsEl.appendChild(document.createTextNode(delta))
     frozenSettledText = text
-    coalesceSettledAppends(appendsEl)
+    coalesceSettledAppends(appendsEl, final)
   }
 }
 
-watch([settledContent, settledTextEl, settledAppendsEl], syncSettledText, { immediate: true })
-
 function selectionIntersectsDelta() {
-  if (!streamedDeltaEls.value.length)
+  if (!streamedDeltaEls.value.length || !hasActiveSelection())
     return false
-  const selection = document.getSelection?.()
-  if (!selection || selection.isCollapsed)
+  const selection = getCachedSelection()
+  if (!selection)
     return false
   for (let index = 0; index < selection.rangeCount; index++) {
     const range = selection.getRangeAt(index)
@@ -156,59 +126,64 @@ function deferSelectedFinish() {
   return selected
 }
 
-function finishSegment(id: number) {
-  finish(id, deferSelectedFinish())
-}
-
-function applyStreamingUpdate(normalized: string) {
-  const key = streamStateKey.value
-  update(normalized, key ? inheritedTextStreamState?.get(key) : undefined, fadeEnabled.value && !textFinal.value)
-  if (key)
-    inheritedTextStreamState?.set(key, normalized)
-}
-
-watch(
-  [() => props.node.content, streamStateKey, fadeEnabled, () => segments.value.length > 0 && textFinal.value],
-  ([next]) => {
-    const normalized = String(next ?? '')
-    if (textFinal.value && scheduleFinalCleanup && segments.value.length
-      && normalized === settledContent.value + segments.value.map(segment => segment.content).join('')) {
-      const segment = segments.value.find(segment => !segment.finished)
-      if (segment) {
-        finishAll(true)
-        scheduleFinalCleanup(() => {
-          if (alive)
-            finishSegment(segment.id)
-        })
+const {
+  settledContent,
+  segments,
+  isTextFinal,
+  applyStreamingUpdate,
+  queueFinish: queueFadeFinish,
+  settleFinished,
+} = useLazyStreamingTextFade(
+  () => String(props.node.content ?? ''),
+  {
+    keepSettledDom: true,
+    onControllerInit(settledRef, getTextFinal) {
+      // Adopt the existing mounted `settledTextEl.firstChild` BEFORE any mutation
+      // update runs so selection anchored in initial settled text is preserved.
+      if (!syncWatchStop) {
+        syncWatchStop = watch(
+          [settledRef, settledTextEl, settledAppendsEl],
+          () => syncSettledText(settledRef.value, getTextFinal()),
+          { immediate: true },
+        )
       }
-      return
-    }
-    if (selectionIntersectsDelta()) {
-      const rendered = textFinal.value
-        ? settledContent.value + segments.value.map(segment => segment.content).join('')
-        : ''
-      if (!textFinal.value || normalized.startsWith(rendered)) {
-        pendingSelectedContent = normalized
-        // Keep selected nodes untouched, but reveal the final suffix immediately.
-        finalSuffix.value = textFinal.value ? normalized.slice(rendered.length) : ''
-        watchSelectionRelease()
-        return
+    },
+    onBeforeUpdate(normalized, final) {
+      if (selectionIntersectsDelta()) {
+        const rendered = final
+          ? settledContent.value + segments.value.map(segment => segment.content).join('')
+          : ''
+        if (!final || normalized.startsWith(rendered)) {
+          pendingSelectedContent = normalized
+          // Keep selected nodes untouched, but reveal the final suffix immediately.
+          finalSuffix.value = final ? normalized.slice(rendered.length) : ''
+          watchSelectionRelease()
+          return true
+        }
       }
-    }
-    finalSuffix.value = ''
-    pendingSelectedContent = null
-    settleAfterSelection = false
-    applyStreamingUpdate(normalized)
+      finalSuffix.value = ''
+      pendingSelectedContent = null
+      settleAfterSelection = false
+      return false
+    },
+    onFinishSegment(id, finishFn) {
+      finishFn(id, deferSelectedFinish())
+    },
+    onDispose() {
+      syncWatchStop?.()
+      stopWatchingSelectionRelease()
+    },
   },
-  { immediate: true },
 )
 
-// Template-bound value: rendered by SSR and never changed on the client, so
-// Vue never patches this text node after mount (patching would mutate it and
-// collapse a selection). All client updates flow through syncSettledText.
-const frozenTemplateContent = ref(settledContent.value)
+const frozenTemplateContent = settledContent.value
+
+function queueFinish(id: number) {
+  queueFadeFinish(id, deferSelectedFinish)
+}
 
 function handleSelectionChange() {
+  invalidateSelectionState()
   if (selectionIntersectsDelta())
     return
   stopWatchingSelectionRelease()
@@ -237,11 +212,6 @@ function stopWatchingSelectionRelease() {
   watchedSelectionDocument?.removeEventListener('selectionchange', handleSelectionChange)
   watchedSelectionDocument = undefined
 }
-
-onScopeDispose(() => {
-  alive = false
-  stopWatchingSelectionRelease()
-})
 </script>
 
 <template>
@@ -261,8 +231,8 @@ onScopeDispose(() => {
       v-for="segment in segments"
       :key="segment.id"
       ref="streamedDeltaEls"
-      :class="textFinal || segment.finished ? 'text-node-stream-final' : 'text-node-stream-delta'"
-      @animationend="queueFinish(segment.id, deferSelectedFinish)"
+      :class="isTextFinal() || segment.finished ? 'text-node-stream-final' : 'text-node-stream-delta'"
+      @animationend="queueFinish(segment.id)"
     >
       {{ segment.content }}
     </span>{{ finalSuffix }}

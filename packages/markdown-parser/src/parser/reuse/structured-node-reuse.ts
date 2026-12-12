@@ -2,6 +2,7 @@ import type { Token } from '../../markdown-it-types'
 import type { MarkdownToken, ParsedNode, ParseOptions } from '../../types'
 import type { ParseContext } from '../parse-context'
 import type { ParserRuntime, StructuredStreamRuntimeState } from '../runtime'
+import { normalizeCustomHtmlTags } from '../../customHtmlTags'
 import { isCacheStableLinkValidator, readSyntheticLinkOrigin } from '../../plugins/linkTokenMetadata'
 import { getTopLevelStreamParseMode, shouldUseTopLevelStreamParse } from '../streaming/tokenizer'
 
@@ -72,6 +73,107 @@ const FINAL_INVARIANT_BLOCK_TOKENS = new Set([
   'blockquote_open',
   'blockquote_close',
 ])
+
+const FINAL_UNSAFE_INLINE_TEXT_RE = /[\\`*_~[\]]|<[a-z/!?]|\$(?!\d)|\(\s*$/i
+
+export function hasNoLoadingDescendants(node: ParsedNode | undefined): boolean {
+  if (!node || typeof node !== 'object')
+    return true
+  const fields = node as ParsedNode & {
+    loading?: boolean
+    children?: ParsedNode[]
+    items?: ParsedNode[]
+    rows?: ParsedNode[]
+    header?: ParsedNode
+    cells?: ParsedNode[]
+  }
+  if (fields.loading === true)
+    return false
+  if (Array.isArray(fields.children)) {
+    for (let i = 0; i < fields.children.length; i++) {
+      if (!hasNoLoadingDescendants(fields.children[i]))
+        return false
+    }
+  }
+  if (Array.isArray(fields.items)) {
+    for (let i = 0; i < fields.items.length; i++) {
+      if (!hasNoLoadingDescendants(fields.items[i]))
+        return false
+    }
+  }
+  if (Array.isArray(fields.rows)) {
+    for (let i = 0; i < fields.rows.length; i++) {
+      if (!hasNoLoadingDescendants(fields.rows[i]))
+        return false
+    }
+  }
+  if (fields.header && !hasNoLoadingDescendants(fields.header))
+    return false
+  if (Array.isArray(fields.cells)) {
+    for (let i = 0; i < fields.cells.length; i++) {
+      if (!hasNoLoadingDescendants(fields.cells[i]))
+        return false
+    }
+  }
+  return true
+}
+
+function areInlineTokenChildrenFinalInvariant(
+  children: MarkdownToken[] | null | undefined,
+  allowHtmlBlockLoading = false,
+): boolean {
+  if (!Array.isArray(children))
+    return true
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]
+    if (!child)
+      continue
+    if ((child as { loading?: boolean }).loading === true && !(allowHtmlBlockLoading && child.type === 'html_block'))
+      return false
+    if (child.meta?.unclosed === true)
+      return false
+    if (child.type === 'text') {
+      const content = String(child.content ?? '')
+      if (FINAL_UNSAFE_INLINE_TEXT_RE.test(content))
+        return false
+    }
+    else if (child.type === 'html_inline') {
+      const content = String(child.content ?? '')
+      if (!content.includes('>'))
+        return false
+    }
+    else if (child.type === 'link') {
+      const origin = readSyntheticLinkOrigin(child)
+      if (origin !== 'explicit' && origin !== 'linkify' && origin !== 'autolink')
+        return false
+    }
+    if (Array.isArray(child.children) && !areInlineTokenChildrenFinalInvariant(child.children as MarkdownToken[], allowHtmlBlockLoading))
+      return false
+  }
+  return true
+}
+
+export function areTokensFinalInvariant(
+  tokens: ReadonlyArray<Token | MarkdownToken>,
+  start: number,
+  end: number,
+  allowHtmlBlockLoading = false,
+): boolean {
+  for (let i = start; i < end; i++) {
+    const token = tokens[i] as MarkdownToken | undefined
+    if (!token)
+      continue
+    if (token.loading === true && !(allowHtmlBlockLoading && token.type === 'html_block'))
+      return false
+    if (token.meta?.unclosed === true)
+      return false
+    if (token.type === 'inline') {
+      if (!areInlineTokenChildrenFinalInvariant(token.children as MarkdownToken[] | null, allowHtmlBlockLoading))
+        return false
+    }
+  }
+  return true
+}
 
 export function reuseFinalizedStreamNodes(runtime: ParserRuntime, source: string, options: ParseContext) {
   const previous = runtime.structuredStream
@@ -268,8 +370,38 @@ export function canReuseStructuredStreamNodes(options: ParseOptions) {
     && !options.preTransformTokens
     && !options.postTransformTokens
     && !options.postTransformNodes
-    && !options.customHtmlTags?.length
     && options.includeSourceMap !== true
+}
+
+function sameReferenceDefinitions(
+  left: Record<string, unknown> | undefined,
+  right: Record<string, unknown> | undefined,
+) {
+  if (left === right)
+    return true
+  if (!left && !right)
+    return true
+  const leftKeys = left ? Object.keys(left) : []
+  const rightKeys = right ? Object.keys(right) : []
+  if (leftKeys.length !== rightKeys.length)
+    return false
+  for (let i = 0; i < leftKeys.length; i++) {
+    const key = leftKeys[i]!
+    const leftVal = left?.[key] as { href?: string, title?: string } | undefined
+    const rightVal = right?.[key] as { href?: string, title?: string } | undefined
+    if (leftVal === rightVal)
+      continue
+    if (!leftVal || !rightVal || leftVal.href !== rightVal.href || leftVal.title !== rightVal.title)
+      return false
+  }
+  return true
+}
+
+function isUnclosedCustomTagNode(node: ParsedNode | undefined, customTagSet: Set<string>) {
+  if (!node)
+    return false
+  const fields = node as ParsedNode & { loading?: boolean }
+  return fields.loading === true && customTagSet.has(String(node.type ?? '').toLowerCase())
 }
 
 function sameTokenMap(left: Token | MarkdownToken | undefined, right: Token | MarkdownToken | undefined) {
@@ -344,10 +476,14 @@ function updateStructuredStreamCache(
   tokens: MarkdownToken[],
   groups: ReusableTopLevelTokenGroups,
   nodes: ParsedNode[],
-  options: ParseOptions,
+  options: ParseContext,
   linkifyDemotionContexts?: ParseContext['linkifyDemotionResultContexts'],
   linkifyDemotionContextOffset = 0,
   fallbackLinkifyDemotionContext?: ParseContext['linkifyDemotionSeedContext'],
+  reusedBoundaryPrefixCount = 0,
+  previousBoundaries?: StructuredStreamRuntimeState['groupBoundaries'],
+  previousContexts?: StructuredStreamRuntimeState['contexts'],
+  previousCustomHtmlBlockCursors?: StructuredStreamRuntimeState['customHtmlBlockCursors'],
 ) {
   const groupStarts = groups.starts
   if (groupStarts.length === 0 || nodes.length !== groupStarts.length) {
@@ -355,21 +491,85 @@ function updateStructuredStreamCache(
     return
   }
 
-  const groupBoundaries = groupStarts.map((start, index) => {
+  const totalGroups = groupStarts.length
+  const copyCount = previousBoundaries
+    ? Math.min(reusedBoundaryPrefixCount, previousBoundaries.length, totalGroups)
+    : 0
+  let groupBoundaries: StructuredStreamRuntimeState['groupBoundaries']
+  if (previousBoundaries && copyCount > 0) {
+    groupBoundaries = previousBoundaries
+    groupBoundaries.length = copyCount
+  }
+  else {
+    groupBoundaries = new Array<StructuredStreamRuntimeState['groupBoundaries'][number]>(totalGroups)
+  }
+  for (let index = copyCount; index < totalGroups; index++) {
+    const start = groupStarts[index]!
     const end = groupStarts[index + 1] ?? tokens.length
-    return {
+    groupBoundaries[index] = {
       firstToken: tokens[start],
       lastToken: tokens[end - 1],
       tokenCount: end - start,
     }
-  })
+  }
 
-  const stableGroupCount = groups.mixed
+  const contextCopyCount = previousContexts
+    ? Math.min(copyCount, previousContexts.length, totalGroups)
+    : 0
+  let contexts: NonNullable<StructuredStreamRuntimeState['contexts']>
+  if (previousContexts && contextCopyCount > 0) {
+    contexts = previousContexts
+    contexts.length = contextCopyCount
+  }
+  else {
+    contexts = new Array<NonNullable<StructuredStreamRuntimeState['contexts']>[number]>(totalGroups)
+  }
+  for (let index = contextCopyCount; index < totalGroups; index++) {
+    const localIdx = index - linkifyDemotionContextOffset
+    contexts[index] = localIdx >= 0 ? linkifyDemotionContexts?.[localIdx] : fallbackLinkifyDemotionContext
+  }
+
+  const customHtmlTagsKey = (options.customHtmlTags ?? []).join('\0')
+  let customHtmlBlockCursors: number[] | undefined
+  if (customHtmlTagsKey) {
+    const tailCursors = runtime.lastProcessCustomHtmlBlockCursors
+    if (tailCursors && tailCursors.length === totalGroups - linkifyDemotionContextOffset) {
+      const cursorCopyCount = previousCustomHtmlBlockCursors
+        ? Math.min(copyCount, previousCustomHtmlBlockCursors.length, totalGroups)
+        : 0
+      if (previousCustomHtmlBlockCursors && cursorCopyCount > 0) {
+        customHtmlBlockCursors = previousCustomHtmlBlockCursors
+        customHtmlBlockCursors.length = cursorCopyCount
+      }
+      else {
+        customHtmlBlockCursors = new Array<number>(totalGroups)
+      }
+      for (let index = cursorCopyCount; index < totalGroups; index++) {
+        const localIdx = index - linkifyDemotionContextOffset
+        customHtmlBlockCursors[index] = localIdx >= 0 ? (tailCursors[localIdx] ?? 0) : 0
+      }
+    }
+  }
+
+  let stableGroupCount = groups.mixed
     ? Math.max(0, groupStarts.length - 1)
     : sourceEndsWithBlankLine(source) ? groupStarts.length : Math.max(0, groupStarts.length - 1)
-  const linkifyContextIndex = stableGroupCount - linkifyDemotionContextOffset - 1
-  const linkifyDemotionContext = linkifyContextIndex >= 0
-    ? linkifyDemotionContexts?.[linkifyContextIndex]
+
+  if (customHtmlTagsKey && stableGroupCount > copyCount) {
+    const normalizedTags = normalizeCustomHtmlTags(options.customHtmlTags)
+    if (normalizedTags.length > 0) {
+      const customTagSet = new Set(normalizedTags)
+      for (let index = copyCount; index < stableGroupCount; index++) {
+        if (isUnclosedCustomTagNode(nodes[index], customTagSet)) {
+          stableGroupCount = index
+          break
+        }
+      }
+    }
+  }
+
+  const linkifyDemotionContext = stableGroupCount > 0
+    ? contexts[stableGroupCount - 1]
     : fallbackLinkifyDemotionContext
 
   runtime.structuredStream = {
@@ -380,12 +580,14 @@ function updateStructuredStreamCache(
     mixed: groups.mixed,
     source,
     nodes,
-    ...(runtime.chunkUpdate
-      ? {
-          hasTopLevelHtml: nodes.some(node => node.type === 'html_block'),
-          contexts: linkifyDemotionContexts,
-        }
-      : {}),
+    hasTopLevelHtml: runtime.chunkUpdate
+      ? nodes.some(node => node.type === 'html_block')
+      : undefined,
+    contexts,
+    customHtmlBlockCursors,
+    customHtmlTags: customHtmlTagsKey,
+    referenceDefinitions: options.referenceDefinitions,
+    hasReferences: Boolean(options.referenceDefinitions && Object.keys(options.referenceDefinitions).length > 0),
     linkifyDemotionContext,
     stableGroupCount,
     requireClosingStrong: options.requireClosingStrong,
@@ -516,27 +718,85 @@ export function processTopLevelTokensWithReuse(
     return result
   }
   const mode = getTopLevelStreamParseMode(runtime)
-  // markdown-it-ts returns the SAME cached token array (with the same prefix
-  // token objects) across append/tail parses, so identity proves the prefix is
-  // unchanged without re-scanning any prefix token.
-  const prefixUnchanged = !!previous
+  // markdown-it-ts (and our slice tokenizers) return the SAME cached token
+  // array across append/tail parses, so array identity proves the untouched
+  // prefix is unchanged without re-scanning prefix tokens.
+  const sameTokenArray = !!previous
     && (mode === 'append' || mode === 'tail')
+    && tokens === previous.tokens
+  const prefixUnchanged = sameTokenArray
     && previous.tokenCount !== undefined
     && previous.tokenCount <= tokens.length
-    && tokens === previous.tokens
 
   let groups: ReusableTopLevelTokenGroups | null
   if (prefixUnchanged) {
     // Incremental scan: prefix groups were validated on the previous call and
     // the token array identity guarantees they are unchanged, so only the new
-    // tail tokens need scanning.
+    // tail tokens need scanning. When a growing multi-token block (e.g. a list
+    // or table) spans across `previous.tokenCount`, fall back to scanning from
+    // the first group touched by `lastTokenizerTokenStart` rather than token 0.
     const tailGroups = getReusableTopLevelTokenGroups(tokens, options.validateLink, previous.tokenCount)
-    groups = tailGroups
-      ? {
-          starts: previous.groupStarts.concat(tailGroups.starts),
-          mixed: previous.mixed || tailGroups.mixed,
+    if (tailGroups) {
+      groups = {
+        starts: previous.groupStarts.concat(tailGroups.starts),
+        mixed: previous.mixed || tailGroups.mixed,
+      }
+    }
+    else {
+      const tokenStart = runtime.lastTokenizerTokenStart ?? 0
+      let untouchedGroups = 0
+      if (tokenStart > 0 && previous.groupStarts.length > 0) {
+        untouchedGroups = previous.groupStarts.length
+        while (untouchedGroups > 0 && previous.groupStarts[untouchedGroups - 1]! >= tokenStart)
+          untouchedGroups--
+        if (untouchedGroups > 0 && tokenStart < previous.tokenCount
+          && previous.groupStarts[untouchedGroups] !== tokenStart) {
+          untouchedGroups--
         }
-      : getReusableTopLevelTokenGroups(tokens, options.validateLink)
+      }
+      if (untouchedGroups > 0) {
+        const scanFrom = previous.groupStarts[untouchedGroups] ?? tokenStart
+        const dirtyGroups = getReusableTopLevelTokenGroups(tokens, options.validateLink, scanFrom)
+        groups = dirtyGroups
+          ? {
+              starts: previous.groupStarts.slice(0, untouchedGroups).concat(dirtyGroups.starts),
+              mixed: previous.mixed || dirtyGroups.mixed,
+            }
+          : null
+      }
+      else {
+        groups = getReusableTopLevelTokenGroups(tokens, options.validateLink)
+      }
+    }
+  }
+  else if (
+    sameTokenArray
+    && runtime.lastTokenizerTokenStart != null
+    && runtime.lastTokenizerTokenStart > 0
+    && runtime.lastTokenizerTokenStart <= tokens.length
+    && previous.groupStarts.length > 0
+  ) {
+    const tokenStart = runtime.lastTokenizerTokenStart
+    let untouchedGroups = previous.groupStarts.length
+    while (untouchedGroups > 0 && previous.groupStarts[untouchedGroups - 1]! >= tokenStart)
+      untouchedGroups--
+    if (untouchedGroups > 0 && tokenStart < previous.tokenCount
+      && previous.groupStarts[untouchedGroups] !== tokenStart) {
+      untouchedGroups--
+    }
+    if (untouchedGroups > 0) {
+      const scanFrom = previous.groupStarts[untouchedGroups] ?? tokenStart
+      const dirtyGroups = getReusableTopLevelTokenGroups(tokens, options.validateLink, scanFrom)
+      groups = dirtyGroups
+        ? {
+            starts: previous.groupStarts.slice(0, untouchedGroups).concat(dirtyGroups.starts),
+            mixed: previous.mixed || dirtyGroups.mixed,
+          }
+        : null
+    }
+    else {
+      groups = getReusableTopLevelTokenGroups(tokens, options.validateLink)
+    }
   }
   else {
     groups = getReusableTopLevelTokenGroups(tokens, options.validateLink)
@@ -547,43 +807,90 @@ export function processTopLevelTokensWithReuse(
   }
 
   const groupStarts = groups.starts
-  const stableGroupCount = previous && groups.mixed
+  const customHtmlTagsKey = (options.customHtmlTags ?? []).join('\0')
+  const isIncrementalMode = mode === 'append' || mode === 'tail'
+  const isShapeReusableFallbackMode = (mode === 'full' || mode === 'sync')
+    && !!previous
+    && !runtime.tokenizerHasFootnoteSyntax
+    && !source.includes(']:', Math.max(0, previous.source.length - 1))
+    && sameReferenceDefinitions(previous.referenceDefinitions, options.referenceDefinitions)
+
+  let effectiveStableGroupCount = previous && groups.mixed
     ? Math.min(previous.stableGroupCount, Math.max(0, previous.groupBoundaries.length - 1))
     : previous?.stableGroupCount ?? 0
+
+  if (isShapeReusableFallbackMode && !isIncrementalMode)
+    effectiveStableGroupCount = Math.min(effectiveStableGroupCount, Math.max(0, groupStarts.length - 1))
+
   if (
     previous
-    && stableGroupCount > 0
+    && effectiveStableGroupCount > 0
+    && previous.customHtmlTags === customHtmlTagsKey
     && previous.requireClosingStrong === options.requireClosingStrong
     && previous.validateLink === options.validateLink
     && runtime.sourceExtends(previous.source, source)
-    && groupStarts.length >= stableGroupCount
-    && (mode === 'append' || mode === 'tail')
-    && hasStableStructuredStreamGroupBoundaries(previous, tokens, groupStarts, stableGroupCount)
+    && groupStarts.length >= effectiveStableGroupCount
+    && (isIncrementalMode || isShapeReusableFallbackMode)
   ) {
-    const tailStart = groupStarts[stableGroupCount] ?? tokens.length
-    const tailOptions = {
-      ...options,
-      linkifyDemotionSeedContext: previous.linkifyDemotionContext,
-    } as ParseContext
-    const tailNodes = callbacks.processTokens(tokens.slice(tailStart), tailOptions)
-    const expectedTailNodes = groupStarts.length - stableGroupCount
+    let seedCustomHtmlBlockCursor = 0
+    if (customHtmlTagsKey) {
+      if (!previous.customHtmlBlockCursors) {
+        effectiveStableGroupCount = 0
+      }
+      else {
+        while (effectiveStableGroupCount > 0) {
+          seedCustomHtmlBlockCursor = previous.customHtmlBlockCursors[effectiveStableGroupCount - 1] ?? 0
+          if (seedCustomHtmlBlockCursor <= 0 || effectiveStableGroupCount >= groupStarts.length)
+            break
+          const tailToken = tokens[groupStarts[effectiveStableGroupCount]]
+          const tailStartLine = tailToken?.map?.[0]
+          const tailSourceOffset = typeof tailStartLine === 'number'
+            ? options.sourceLineOffsets?.[tailStartLine]
+            : undefined
+          if (tailSourceOffset !== undefined && tailSourceOffset >= seedCustomHtmlBlockCursor)
+            break
+          effectiveStableGroupCount--
+        }
+      }
+    }
 
-    if (tailNodes.length === expectedTailNodes) {
-      const result = previous.nodes.slice(0, stableGroupCount).concat(tailNodes)
-      runtime.structuredReuseTailStart = stableGroupCount
-      callbacks.recordReusedTopLevelNodes?.(stableGroupCount)
-      updateStructuredStreamCache(
-        runtime,
-        source,
-        tokens,
-        groups,
-        result,
-        options,
-        tailOptions.linkifyDemotionResultContexts,
-        stableGroupCount,
-        previous.linkifyDemotionContext,
-      )
-      return result
+    if (
+      effectiveStableGroupCount > 0
+      && hasStableStructuredStreamGroupBoundaries(previous, tokens, groupStarts, effectiveStableGroupCount)
+    ) {
+      const tailStart = groupStarts[effectiveStableGroupCount] ?? tokens.length
+      const seedLinkifyContext = effectiveStableGroupCount > 0
+        ? (previous.contexts?.[effectiveStableGroupCount - 1] ?? previous.linkifyDemotionContext)
+        : undefined
+      const tailOptions = {
+        ...options,
+        customHtmlBlockCursor: seedCustomHtmlBlockCursor,
+        linkifyDemotionSeedContext: seedLinkifyContext,
+      } as ParseContext
+      const tailNodes = callbacks.processTokens(tokens.slice(tailStart), tailOptions)
+      const expectedTailNodes = groupStarts.length - effectiveStableGroupCount
+
+      if (tailNodes.length === expectedTailNodes) {
+        const result = previous.nodes.slice(0, effectiveStableGroupCount).concat(tailNodes)
+        runtime.structuredReuseTailStart = effectiveStableGroupCount
+        callbacks.recordReusedTopLevelNodes?.(effectiveStableGroupCount)
+        updateStructuredStreamCache(
+          runtime,
+          source,
+          tokens,
+          groups,
+          result,
+          options,
+          tailOptions.linkifyDemotionResultContexts,
+          effectiveStableGroupCount,
+          seedLinkifyContext,
+          effectiveStableGroupCount,
+          previous.groupBoundaries,
+          previous.contexts,
+          previous.customHtmlBlockCursors,
+        )
+        return result
+      }
     }
   }
 

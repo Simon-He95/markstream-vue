@@ -17,6 +17,9 @@ import PreCodeBlock from '../PreCodeNode/PreCodeBlock.vue'
 import CodeBlockShell from './CodeBlockShell.vue'
 import HtmlPreviewFrame from './HtmlPreviewFrame.vue'
 import {
+  isCodeBlockRuntimeReady,
+} from './runtime'
+import {
   getStreamDiffsRuntime,
 } from './streamDiffs'
 import {
@@ -62,6 +65,8 @@ const effectiveShowLineNumbers = computed(() => {
 
 const attrs = useAttrs()
 const lifecycle = inject(MARKSTREAM_NODE_LIFECYCLE_KEY, null)
+const inheritedLifecycleActive = inject<{ value?: boolean } | undefined>('markstreamNodeLifecycleActive', undefined)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
 const hostScrollManaged = inject<{ value: boolean } | null>('markstreamHostScrollManaged', null)
 const appLanguageIconResolver = inject(MARKSTREAM_LANGUAGE_ICON_RESOLVER_KEY, undefined)
 const lifecycleIndexKey = computed(() => {
@@ -111,7 +116,13 @@ const registerVisibility = useViewportPriority()
 const viewportPriorityOptions = useViewportPriorityOptions()
 const offscreenHeavyNodeDeferral = useOffscreenHeavyNodeDeferral()
 const viewportHandle = shallowRef<ReturnType<typeof registerVisibility> | null>(null)
-const viewportReady = ref(typeof window === 'undefined' || !offscreenHeavyNodeDeferral.value)
+const viewportReady = ref(
+  typeof window === 'undefined'
+  || !offscreenHeavyNodeDeferral.value,
+)
+let deferredVisibilityRafId: number | null = null
+let flushDeferredVisibility: (() => void) | null = null
+let yieldedVisibilityDeferFrame = false
 const existingCode = getCurrentInstance()?.vnode.el?.textContent ?? ''
 const hydratedFromServer = typeof window !== 'undefined'
   && String(props.node.code ?? '').length > 0
@@ -124,6 +135,11 @@ if (typeof window !== 'undefined') {
   watch(
     [() => container.value, offscreenHeavyNodeDeferral],
     ([el, shouldDefer], _oldValue, onCleanup) => {
+      if (deferredVisibilityRafId != null) {
+        safeCancelRaf(deferredVisibilityRafId)
+        deferredVisibilityRafId = null
+      }
+      flushDeferredVisibility = null
       viewportHandle.value?.destroy()
       viewportHandle.value = null
 
@@ -138,40 +154,182 @@ if (typeof window !== 'undefined') {
       }
 
       let active = true
-      const rootMargin = viewportPriorityOptions?.value.heavyBlockMargin
-        ?? viewportPriorityOptions?.value.rootMargin
-        ?? '0px'
-      const handle = registerVisibility(el, {
-        rootMargin,
-        allowIdle: false,
-      })
-
-      viewportHandle.value = handle
-      // Latch readiness once visible so observer reconfiguration does not hide an enhanced block.
-      viewportReady.value = viewportReady.value || handle.isVisible.value
-
-      handle.whenVisible
-        .then(() => {
-          if (active && viewportHandle.value === handle)
-            viewportReady.value = true
+      const attachVisibility = () => {
+        if (!active || isUnmounted)
+          return
+        const rootMargin = viewportPriorityOptions?.value.heavyBlockMargin
+          ?? viewportPriorityOptions?.value.rootMargin
+          ?? '0px'
+        const handle = registerVisibility(el, {
+          rootMargin,
+          allowIdle: false,
         })
-        .catch(() => {})
+
+        viewportHandle.value = handle
+        // Latch readiness once visible so observer reconfiguration does not hide an enhanced block.
+        viewportReady.value = viewportReady.value || handle.isVisible.value
+
+        handle.whenVisible
+          .then(() => {
+            if (active && viewportHandle.value === handle)
+              viewportReady.value = true
+          })
+          .catch(() => {})
+      }
+
+      if (shouldSplitColdRuntimeFrame()) {
+        let attached = false
+        const runAttach = () => {
+          if (attached)
+            return
+          attached = true
+          if (deferredVisibilityRafId != null) {
+            safeCancelRaf(deferredVisibilityRafId)
+            deferredVisibilityRafId = null
+          }
+          if (flushDeferredVisibility === runAttach)
+            flushDeferredVisibility = null
+          yieldedVisibilityDeferFrame = true
+          attachVisibility()
+        }
+        flushDeferredVisibility = runAttach
+        deferredVisibilityRafId = safeRaf(runAttach)
+      }
+      else {
+        attachVisibility()
+      }
 
       onCleanup(() => {
         active = false
-        handle.destroy()
-
-        if (viewportHandle.value === handle)
-          viewportHandle.value = null
+        if (deferredVisibilityRafId != null) {
+          safeCancelRaf(deferredVisibilityRafId)
+          deferredVisibilityRafId = null
+        }
+        flushDeferredVisibility = null
+        viewportHandle.value?.destroy()
+        viewportHandle.value = null
       })
     },
     { immediate: true },
   )
 }
+interface SharedCodeBlockResizeObserverState {
+  ctor: typeof ResizeObserver
+  observer: ResizeObserver
+  callbacks: WeakMap<Element, (height: number) => void>
+}
+
+const SHARED_CODE_BLOCK_RO_KEY = '__MARKSTREAM_CODE_BLOCK_LIFECYCLE_RO__'
+
+function getSharedCodeBlockResizeObserver(): SharedCodeBlockResizeObserverState | null {
+  if (typeof window === 'undefined' || typeof ResizeObserver === 'undefined')
+    return null
+  const g = globalThis as Record<string, unknown>
+  const existing = g[SHARED_CODE_BLOCK_RO_KEY] as SharedCodeBlockResizeObserverState | undefined
+  if (existing && existing.ctor === ResizeObserver)
+    return existing
+
+  const callbacks = new WeakMap<Element, (height: number) => void>()
+  const observer = new ResizeObserver((entries) => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      if (!entry)
+        continue
+      const cb = callbacks.get(entry.target)
+      if (!cb)
+        continue
+      const borderSize = Array.isArray(entry.borderBoxSize)
+        ? entry.borderBoxSize[0]
+        : (entry.borderBoxSize as unknown as ResizeObserverSize | undefined)
+      const height = borderSize?.blockSize || entry.contentRect?.height || 0
+      if (height > 0)
+        cb(height)
+    }
+  })
+  const next: SharedCodeBlockResizeObserverState = {
+    ctor: ResizeObserver,
+    observer,
+    callbacks,
+  }
+  g[SHARED_CODE_BLOCK_RO_KEY] = next
+  return next
+}
+
+function isLifecycleActive() {
+  return Boolean(lifecycle) && (inheritedLifecycleActive ? inheritedLifecycleActive.value === true : true)
+}
+
+let observedContainerHeight = 0
+let observedContainerEl: Element | null = null
+let observedContainerRoState: SharedCodeBlockResizeObserverState | null = null
+let lifecycleSettleRafId: number | null = null
+let lifecycleSettlePendingKey = ''
+
+function stopObservingContainerHeight() {
+  if (observedContainerEl && observedContainerRoState) {
+    try {
+      observedContainerRoState.observer.unobserve(observedContainerEl)
+    }
+    catch {}
+    observedContainerRoState.callbacks.delete(observedContainerEl)
+  }
+  observedContainerEl = null
+  observedContainerRoState = null
+}
+
+function syncObservedContainerHeight() {
+  const el = container.value
+  if (!el || !isLifecycleActive() || isTestRuntime()) {
+    stopObservingContainerHeight()
+    return
+  }
+  if (observedContainerEl === el && observedContainerRoState?.ctor === ResizeObserver)
+    return
+
+  stopObservingContainerHeight()
+  const roState = getSharedCodeBlockResizeObserver()
+  if (!roState)
+    return
+  observedContainerEl = el
+  observedContainerRoState = roState
+  roState.callbacks.set(el, (height) => {
+    observedContainerHeight = height
+  })
+  roState.observer.observe(el)
+}
+
+if (typeof window !== 'undefined') {
+  watch(
+    [() => container.value, () => inheritedLifecycleActive?.value],
+    () => {
+      syncObservedContainerHeight()
+    },
+    { immediate: true },
+  )
+}
+
+function cancelPendingLifecycleSettle(settleSuperseded: boolean) {
+  if (lifecycleSettleRafId != null) {
+    safeCancelRaf(lifecycleSettleRafId)
+    lifecycleSettleRafId = null
+  }
+  const pendingKey = lifecycleSettlePendingKey
+  lifecycleSettlePendingKey = ''
+  if (settleSuperseded && lifecycle && pendingKey)
+    lifecycle.markSettled(pendingKey)
+}
+
 function markLifecyclePending() {
+  if (!isLifecycleActive())
+    return
   const indexKey = lifecycleIndexKey.value
   if (!lifecycle || !indexKey)
     return
+
+  if (lifecycleSettlePendingKey && lifecycleSettlePendingKey !== indexKey)
+    cancelPendingLifecycleSettle(true)
+  else if (lifecycleSettlePendingKey === indexKey)
+    cancelPendingLifecycleSettle(false)
 
   if (lifecyclePendingIndexKey === indexKey)
     return
@@ -189,9 +347,37 @@ function markLifecycleSettled() {
     return
 
   lifecyclePendingIndexKey = ''
-  nextTick(() => {
+  cancelPendingLifecycleSettle(true)
+
+  if (!isLifecycleActive()) {
+    lifecycle.markSettled(indexKey)
+    return
+  }
+
+  if (isTestRuntime() || observedContainerHeight > 0) {
+    nextTick(() => {
+      if (!isUnmounted) {
+        const height = observedContainerHeight > 0
+          ? Math.round(observedContainerHeight)
+          : (container.value?.offsetHeight ?? 0)
+        if (height > 0)
+          lifecycle.reportHeight(indexKey, height)
+      }
+      lifecycle.markSettled(indexKey)
+    })
+    return
+  }
+
+  lifecycleSettlePendingKey = indexKey
+  lifecycleSettleRafId = safeRaf(() => {
+    lifecycleSettleRafId = null
+    if (lifecycleSettlePendingKey !== indexKey)
+      return
+    lifecycleSettlePendingKey = ''
     if (!isUnmounted) {
-      const height = container.value?.offsetHeight ?? 0
+      const height = observedContainerHeight > 0
+        ? Math.round(observedContainerHeight)
+        : (container.value?.offsetHeight ?? 0)
       if (height > 0)
         lifecycle.reportHeight(indexKey, height)
     }
@@ -200,6 +386,7 @@ function markLifecycleSettled() {
 }
 
 function clearLifecyclePending() {
+  cancelPendingLifecycleSettle(true)
   const indexKey = lifecyclePendingIndexKey
   if (!lifecycle || !indexKey)
     return
@@ -208,8 +395,96 @@ function clearLifecyclePending() {
   lifecycle.markSettled(indexKey)
 }
 
+let coldRuntimeSplitRafId: number | null = null
+let coldRuntimeSplitTimeoutId: ReturnType<typeof globalThis.setTimeout> | null = null
+let cancelColdRuntimeSplit: (() => void) | null = null
+let deferredCreationRafId: number | null = null
+let flushDeferredCreation: (() => void) | null = null
+
+function isTestRuntime() {
+  try {
+    return (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV === 'test'
+  }
+  catch {
+    return false
+  }
+}
+
+function shouldSplitColdRuntimeFrame() {
+  return typeof window !== 'undefined'
+    && !isTestRuntime()
+    && inheritedTextFinal?.value !== true
+}
+
+function waitForColdRuntimeFrameSplit() {
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled)
+        return
+      settled = true
+      if (coldRuntimeSplitTimeoutId != null) {
+        globalThis.clearTimeout(coldRuntimeSplitTimeoutId)
+        coldRuntimeSplitTimeoutId = null
+      }
+      if (coldRuntimeSplitRafId != null) {
+        safeCancelRaf(coldRuntimeSplitRafId)
+        coldRuntimeSplitRafId = null
+      }
+      if (cancelColdRuntimeSplit === finish)
+        cancelColdRuntimeSplit = null
+      resolve()
+    }
+    cancelColdRuntimeSplit = finish
+    coldRuntimeSplitTimeoutId = globalThis.setTimeout(finish, 50)
+    coldRuntimeSplitRafId = safeRaf(finish)
+  })
+}
+
+function waitForStreamingEditorCreationDeferral() {
+  flushDeferredCreation?.()
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled)
+        return
+      settled = true
+      if (deferredCreationRafId != null) {
+        safeCancelRaf(deferredCreationRafId)
+        deferredCreationRafId = null
+      }
+      if (flushDeferredCreation === finish)
+        flushDeferredCreation = null
+      resolve()
+    }
+    flushDeferredCreation = finish
+    deferredCreationRafId = safeRaf(finish)
+  })
+}
+
+if (typeof window !== 'undefined' && inheritedTextFinal) {
+  watch(
+    () => inheritedTextFinal.value,
+    (final) => {
+      if (final === true) {
+        flushDeferredVisibility?.()
+        cancelColdRuntimeSplit?.()
+        flushDeferredCreation?.()
+      }
+    },
+  )
+}
+
 onBeforeUnmount(() => {
   isUnmounted = true
+  if (deferredVisibilityRafId != null) {
+    safeCancelRaf(deferredVisibilityRafId)
+    deferredVisibilityRafId = null
+  }
+  flushDeferredVisibility = null
+  stopObservingContainerHeight()
+  cancelColdRuntimeSplit?.()
+  flushDeferredCreation?.()
   clearLifecyclePending()
   viewportHandle.value?.destroy()
   viewportHandle.value = null
@@ -498,6 +773,8 @@ function initializeStreamDiffsHelpers(mod: StreamDiffsModule) {
   return true
 }
 
+let yieldedColdRuntimeFrame = false
+
 async function ensureCodeBlockRuntime() {
   if (typeof window === 'undefined' || isUnmounted)
     return
@@ -508,6 +785,7 @@ async function ensureCodeBlockRuntime() {
 
   const pending = (async () => {
     try {
+      const wasColdRuntime = !isCodeBlockRuntimeReady()
       const mod = await getStreamDiffsRuntime()
       if (isUnmounted)
         return
@@ -517,6 +795,15 @@ async function ensureCodeBlockRuntime() {
         }
         usePreCodeRender.value = true
         return
+      }
+      // During live streaming, yield one animation frame between cold first-time
+      // `stream-diffs` module evaluation and `createEditor()` while `PreCodeBlock`
+      // remains visibly mounted so both do not stack into a single frame drop.
+      if (wasColdRuntime && shouldSplitColdRuntimeFrame()) {
+        yieldedColdRuntimeFrame = true
+        await waitForColdRuntimeFrameSplit()
+        if (isUnmounted)
+          return
       }
       initializeStreamDiffsHelpers(mod)
     }
@@ -547,8 +834,6 @@ const defaultCodeFontSize = ref<number>(
 )
 const codeFontSize = ref<number>(defaultCodeFontSize.value)
 // Set after the enhanced surface renders; drives the pre-fallback metrics.
-const measuredEditorFontSize = ref<number | null>(null)
-const measuredEditorLineHeight = ref<number | null>(null)
 const measuredEditorCharacterWidth = ref<number | null>(null)
 // Set only during the diff fallback → finalized surface handoff. The fallback
 // and finalized surface use different folding DOMs, so the measured finalized
@@ -1141,6 +1426,8 @@ function measureLineHeightFromDom(): number | null {
   return null
 }
 
+const SHARED_DEFAULT_EDITOR_FONT_SIZE_KEY = '__MARKSTREAM_DEFAULT_EDITOR_FONT_SIZE__'
+
 function readActualFontSizeFromEditor(): number | null {
   try {
     const ed = isDiff.value ? getDiffEditorView()?.getModifiedEditor?.() ?? getDiffEditorView() : getEditorView()
@@ -1154,6 +1441,12 @@ function readActualFontSizeFromEditor(): number | null {
     }
   }
   catch {}
+  const useDefaultCache = props.codeBlockOptions?.fontSize == null && !isTestRuntime()
+  if (useDefaultCache) {
+    const cached = (globalThis as Record<string, unknown>)[SHARED_DEFAULT_EDITOR_FONT_SIZE_KEY]
+    if (typeof cached === 'number' && Number.isFinite(cached) && cached > 0)
+      return cached
+  }
   try {
     const root = codeEditor.value as HTMLElement | null
     if (root) {
@@ -1164,8 +1457,12 @@ function readActualFontSizeFromEditor(): number | null {
           if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
             const fs = window.getComputedStyle(surface).fontSize
             const m = fs && fs.match(/^(\d+(?:\.\d+)?)/)
-            if (m)
-              return Number.parseFloat(m[1])
+            if (m) {
+              const parsed = Number.parseFloat(m[1])
+              if (useDefaultCache && Number.isFinite(parsed) && parsed > 0)
+                (globalThis as Record<string, unknown>)[SHARED_DEFAULT_EDITOR_FONT_SIZE_KEY] = parsed
+              return parsed
+            }
           }
         }
         catch {}
@@ -1466,25 +1763,9 @@ function syncFallbackFontMetricsFromEditor() {
 
   const fontSize = readActualFontSizeFromEditor()
   if (fontSize && fontSize > 0) {
-    measuredEditorFontSize.value = fontSize
     codeFontSize.value = fontSize
     defaultCodeFontSize.value = fontSize
   }
-  try {
-    const editor = isDiff.value
-      ? getDiffEditorView()?.getModifiedEditor?.() ?? getDiffEditorView()
-      : getEditorView()
-    const lineHeight = getLineHeightSafe(editor)
-    if (lineHeight && lineHeight > 0)
-      measuredEditorLineHeight.value = lineHeight
-  }
-  catch {}
-  try {
-    const domLineHeight = measureLineHeightFromDom()
-    if (domLineHeight && domLineHeight > 0)
-      measuredEditorLineHeight.value = domLineHeight
-  }
-  catch {}
 }
 
 function shouldFreezeVisibleDiffFallbackMetrics() {
@@ -1658,20 +1939,73 @@ let resizeSyncHandler: (() => void) | null = null
 let lastEditorLayoutWidth = 0
 let lastEditorLayoutHeight = 0
 const SCROLL_PARENT_OVERFLOW_RE = /auto|scroll|overlay/i
+const SHARED_SCROLL_STYLE_CACHE_KEY = '__MARKSTREAM_CODE_BLOCK_SCROLL_STYLE_CACHE__'
+
+interface ScrollOverflowStyleCacheEntry {
+  className: string
+  overflow: string
+  overflowY: string
+  scrollable: boolean
+}
+
+function getSharedScrollStyleCache(): WeakMap<HTMLElement, ScrollOverflowStyleCacheEntry> {
+  const g = globalThis as Record<string, unknown>
+  let cache = g[SHARED_SCROLL_STYLE_CACHE_KEY] as WeakMap<HTMLElement, ScrollOverflowStyleCacheEntry> | undefined
+  if (!cache) {
+    cache = new WeakMap()
+    g[SHARED_SCROLL_STYLE_CACHE_KEY] = cache
+  }
+  return cache
+}
+
+function isBuiltInNonScrollWrapper(el: HTMLElement) {
+  const cls = el.classList
+  if (!cls || cls.length === 0)
+    return false
+  return cls.contains('node-content')
+    || cls.contains('node-slot')
+    || cls.contains('markdown-renderer')
+    || cls.contains('list-item')
+    || cls.contains('list-node')
+    || cls.contains('blockquote-node')
+}
 
 function resolveScrollRootElement(node?: HTMLElement | null) {
   if (typeof window === 'undefined')
     return null
   const doc = node?.ownerDocument ?? document
   const scrollRoot = (doc.scrollingElement || doc.documentElement || doc.body) as HTMLElement | null
+  const styleCache = getSharedScrollStyleCache()
   let current = node?.parentElement ?? null
   while (current) {
     if (current === doc.body || current === scrollRoot)
       break
-    const style = window.getComputedStyle(current)
-    const overflowY = (style.overflowY || '').toLowerCase()
-    const overflow = (style.overflow || '').toLowerCase()
-    if (SCROLL_PARENT_OVERFLOW_RE.test(overflowY) || SCROLL_PARENT_OVERFLOW_RE.test(overflow))
+    const inlineOverflow = current.style?.overflow ?? ''
+    const inlineOverflowY = current.style?.overflowY ?? ''
+    if (!inlineOverflow && !inlineOverflowY && isBuiltInNonScrollWrapper(current)) {
+      current = current.parentElement
+      continue
+    }
+    const className = typeof current.className === 'string' ? current.className : ''
+    let cached = styleCache.get(current)
+    if (
+      !cached
+      || cached.className !== className
+      || cached.overflow !== inlineOverflow
+      || cached.overflowY !== inlineOverflowY
+    ) {
+      const style = window.getComputedStyle(current)
+      const overflowY = (style.overflowY || '').toLowerCase()
+      const overflow = (style.overflow || '').toLowerCase()
+      cached = {
+        className,
+        overflow: inlineOverflow,
+        overflowY: inlineOverflowY,
+        scrollable: SCROLL_PARENT_OVERFLOW_RE.test(overflowY) || SCROLL_PARENT_OVERFLOW_RE.test(overflow),
+      }
+      styleCache.set(current, cached)
+    }
+    if (cached.scrollable)
       return current
     current = current.parentElement
   }
@@ -1720,12 +2054,43 @@ function captureScrollAnchor(block: HTMLElement | null) {
 }
 
 function updateExpandedHeight() {
+  const host = codeEditor.value
+  if (!host)
+    return
+
+  if (!isDiff.value) {
+    const h = computeContentHeight()
+    if (h != null && h > 0) {
+      const allowBelowEstimatedFloor = editorMounted.value && hasMeasuredPlainEditorContentHeight()
+      const nextHeight = resolveHeightWithEstimatedEditorFloor(h, true, { allowBelowEstimatedFloor })
+      const floor = getPendingEstimatedEditorHeightFloor()
+      const targetMinHeight = floor != null ? `${floor}px` : '0px'
+      const targetHeight = `${nextHeight}px`
+      if (
+        host.style.minHeight === targetMinHeight
+        && host.style.height === targetHeight
+        && host.style.maxHeight === 'none'
+        && host.style.overflow === 'visible'
+      ) {
+        return
+      }
+      const restoreScrollAnchor = captureScrollAnchor(container.value)
+      try {
+        host.style.minHeight = targetMinHeight
+        host.style.height = targetHeight
+        host.style.maxHeight = 'none'
+        host.style.overflow = 'visible'
+      }
+      catch {}
+      finally {
+        restoreScrollAnchor?.()
+      }
+      return
+    }
+  }
+
   const restoreScrollAnchor = captureScrollAnchor(container.value)
   try {
-    const container = codeEditor.value
-    if (!container)
-      return
-
     const h = computeContentHeight()
     if (h != null && h > 0) {
       const allowBelowEstimatedFloor = !isDiff.value
@@ -1733,18 +2098,18 @@ function updateExpandedHeight() {
         && hasMeasuredPlainEditorContentHeight()
       const nextHeight = resolveHeightWithEstimatedEditorFloor(h, true, { allowBelowEstimatedFloor })
       const floor = getPendingEstimatedEditorHeightFloor()
-      container.style.minHeight = floor != null ? `${floor}px` : '0px'
-      container.style.height = `${nextHeight}px`
-      container.style.maxHeight = 'none'
-      container.style.overflow = 'visible'
+      host.style.minHeight = floor != null ? `${floor}px` : '0px'
+      host.style.height = `${nextHeight}px`
+      host.style.maxHeight = 'none'
+      host.style.overflow = 'visible'
       return
     }
     const floor = getPendingEstimatedEditorHeightFloor()
     if (floor != null) {
-      container.style.minHeight = `${floor}px`
-      container.style.height = `${floor}px`
-      container.style.maxHeight = 'none'
-      container.style.overflow = 'visible'
+      host.style.minHeight = `${floor}px`
+      host.style.height = `${floor}px`
+      host.style.maxHeight = 'none'
+      host.style.overflow = 'visible'
     }
   }
   catch {}
@@ -1939,7 +2304,10 @@ function applyCollapsedContainerHeight(
   container.style.maxHeight = `${Math.ceil(maxHeight)}px`
   const shouldScroll = options.preserveScrollableOverflow === true
     || resolvedContentHeight > maxHeight + PIXEL_EPSILON
-    || hasScrollableOverflow(container, nextHeight)
+    || (
+      (isDiff.value || wasScrollableBeforeCollapse)
+      && hasScrollableOverflow(container, nextHeight)
+    )
   container.style.overflow = shouldScroll ? 'auto' : 'hidden'
 }
 
@@ -2074,16 +2442,71 @@ interface EditorHostHeightSyncOptions {
 }
 
 function updateCollapsedHeight(options: EditorHostHeightSyncOptions = {}) {
+  const host = codeEditor.value
+  if (!host)
+    return
+
+  const max = getMaxHeightValue()
+
+  // Fast path for plain non-diff code blocks: compute pure-JS content height
+  // first so unchanged frames skip `getBoundingClientRect()` and
+  // `captureScrollAnchor()`, and even changed frames skip the unused `oldHeight`
+  // layout read.
+  if (!isDiff.value && resumeGuardFrames <= 0) {
+    const h0 = computeContentHeight()
+    if (h0 != null && h0 > 0) {
+      const allowBelowPlainEstimatedFloor = editorMounted.value
+        && hasMeasuredPlainEditorContentHeight()
+      const cappedHeight = Math.min(h0, max)
+      const nextHeight = resolveHeightWithEstimatedEditorFloor(
+        cappedHeight,
+        true,
+        { allowBelowEstimatedFloor: allowBelowPlainEstimatedFloor },
+      )
+      const floor = getPendingEstimatedEditorHeightFloor()
+      const targetMinHeight = floor != null && !allowBelowPlainEstimatedFloor
+        ? `${Math.min(floor, Math.ceil(max))}px`
+        : '0px'
+      const targetHeight = `${nextHeight}px`
+      const targetMaxHeight = `${Math.ceil(max)}px`
+      const targetOverflow = wasScrollableBeforeCollapse || h0 > max + PIXEL_EPSILON
+        ? 'auto'
+        : 'hidden'
+
+      if (
+        host.style.minHeight === targetMinHeight
+        && host.style.height === targetHeight
+        && host.style.maxHeight === targetMaxHeight
+        && (host.style.overflow === targetOverflow || (targetOverflow === 'hidden' && host.style.overflow === 'auto'))
+      ) {
+        return
+      }
+
+      const restoreScrollAnchor = captureScrollAnchor(container.value)
+      try {
+        applyCollapsedContainerHeight(host, h0, max, {
+          clearEstimatedFloor: true,
+          allowBelowEstimatedFloor: allowBelowPlainEstimatedFloor,
+          preserveScrollableOverflow: wasScrollableBeforeCollapse
+            ? shouldRestoreScrollableOverflow(host)
+            : false,
+          renderedStreamingDiffHeight: null,
+        })
+      }
+      catch {}
+      finally {
+        restoreScrollAnchor?.()
+      }
+      return
+    }
+  }
+
   const restoreScrollAnchor = captureScrollAnchor(container.value)
   try {
-    const container = codeEditor.value
-    if (!container)
-      return
+    const container = host
 
     const oldHeight = container.getBoundingClientRect().height
     const currentRectHeight = Math.ceil(oldHeight || 0)
-
-    const max = getMaxHeightValue()
     const rectH = currentRectHeight
     const styleH = Number.parseFloat(container.style.height || '')
     const currentHostHeight = rectH > 0
@@ -2521,7 +2944,12 @@ watch(
 
 watch(
   () => [props.node.originalCode, props.node.updatedCode, isDiff.value] as const,
-  () => {
+  ([, , diff]) => {
+    if (!diff) {
+      if (diffStats.value.removed !== 0 || diffStats.value.added !== 0)
+        diffStats.value = { removed: 0, added: 0 }
+      return
+    }
     // Only the rAF-throttled refresh runs the (potentially expensive) diff
     // LCS once per frame. Calling syncEstimatedDiffStats() here too would run
     // the full DP synchronously on every streaming commit and again in the
@@ -2856,8 +3284,6 @@ async function runEditorCreation(el: HTMLElement) {
   editorRuntimeCreated.value = false
   editorDisplayReady.value = false
   editorHandoffPrepared.value = false
-  measuredEditorFontSize.value = null
-  measuredEditorLineHeight.value = null
   measuredEditorCharacterWidth.value = null
   diffFallbackHandoffHeight.value = null
   clearLayerMeasuredVars()
@@ -2915,14 +3341,11 @@ async function runEditorCreation(el: HTMLElement) {
   }
   else if (!shouldFreezeVisibleDiffFallbackMetrics()) {
     const actual = readActualFontSizeFromEditor()
-    if (actual && actual > 0) {
-      defaultCodeFontSize.value = actual
-      codeFontSize.value = actual
-    }
-    else {
-      defaultCodeFontSize.value = 12
-      codeFontSize.value = 12
-    }
+    const resolvedFontSize = actual && actual > 0 ? actual : 12
+    const editor = creationKind === 'diff' ? getDiffEditorView() : getEditorView()
+    editor?.updateOptions?.({ fontSize: resolvedFontSize })
+    defaultCodeFontSize.value = resolvedFontSize
+    codeFontSize.value = resolvedFontSize
   }
 
   syncFallbackFontMetricsFromEditor()
@@ -2951,7 +3374,7 @@ async function runEditorCreation(el: HTMLElement) {
   let runtimeVisualReady: boolean | null = null
   if (whenRuntimeVisualReady) {
     runtimeVisualReady = await whenRuntimeVisualReady()
-    if (runtimeVisualReady) {
+    if (runtimeVisualReady && creationKind === 'diff') {
       await nextTick()
       await waitForAnimationFrame()
     }
@@ -3096,6 +3519,29 @@ const stopCreateEditorWatch = watch(
     }
     if (shouldDeferStreamingEditorCreation())
       return
+
+    // During live streaming, defer `ensureEditorCreation` by 1 rAF (flushed
+    // immediately if `final: true` arrives or cancelled on unmount) so
+    // transient virtual-window code blocks scrolling past within 1 frame stay
+    // on `<PreCodeBlock>` instead of flooding the Shiki highlight queue.
+    if (!yieldedColdRuntimeFrame && !yieldedVisibilityDeferFrame && shouldSplitColdRuntimeFrame()) {
+      await waitForStreamingEditorCreationDeferral()
+      if (
+        isUnmounted
+        || watchEpoch !== createEditorWatchEpoch
+        || !viewportReady.value
+        || shouldDeferStreamingEditorCreation()
+        || !createEditor
+        || usePreCodeRender.value
+        || editorCreated.value
+        || isEditorCreationBlocked()
+        || codeEditor.value !== el
+      ) {
+        return
+      }
+    }
+    yieldedColdRuntimeFrame = false
+    yieldedVisibilityDeferFrame = false
 
     const creation = ensureEditorCreation(el as HTMLElement)
     if (!creation)
@@ -3358,8 +3804,6 @@ watch(
       : defaultPreFallbackFontSize
     defaultCodeFontSize.value = nextFontSize
     codeFontSize.value = nextFontSize
-    measuredEditorFontSize.value = null
-    measuredEditorLineHeight.value = null
     measuredEditorCharacterWidth.value = null
   },
 )
@@ -3472,7 +3916,7 @@ watch(
   () => [props.codeBlockOptions, viewportReady.value],
   () => {
     syncStreamDiffsRuntimeOptions()
-    if (!createEditor || !viewportReady.value)
+    if (!createEditor || !editorRuntimeCreated.value || !viewportReady.value)
       return
 
     const ed = isDiff.value ? getDiffEditorView() : getEditorView()

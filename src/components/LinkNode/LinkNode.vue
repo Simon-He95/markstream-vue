@@ -2,10 +2,10 @@
 // 定义链接节点
 import type { LinkNodeProps } from '../../types/component-props'
 import { shouldOpenLinkInNewTab } from 'stream-markdown-parser'
-import { computed, inject, onBeforeUnmount, useAttrs, watch } from 'vue'
+import { computed, getCurrentScope, inject, onBeforeUnmount, useAttrs, watch } from 'vue'
 import { hideTooltip, showTooltipForAnchor } from '../../composables/useSingletonTooltip'
 import { sanitizeAttrs } from '../../utils/htmlRenderer'
-import { useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import EmphasisNode from '../EmphasisNode/EmphasisNode.vue'
 import HtmlInlineNode from '../HtmlInlineNode'
 import ImageNode from '../ImageNode'
@@ -20,16 +20,39 @@ import TextNode from '../TextNode'
 const props = withDefaults(defineProps<LinkNodeProps>(), {
   showTooltip: true,
 })
-const inheritedShowTooltips = inject<{ value?: boolean } | undefined>('markstreamShowTooltips', undefined)
+const DEFAULT_LINK_CSS_VARS: Readonly<Record<string, string>> = Object.freeze({
+  '--underline-height': '2px',
+  '--underline-bottom': '-3px',
+  '--underline-opacity': '0.35',
+  '--underline-rest-opacity': '0.175',
+  '--underline-duration': '1.6s',
+  '--underline-timing': 'ease-in-out',
+  '--underline-iteration': 'infinite',
+})
+const EMPTY_ANCHOR_ATTRS: Readonly<Record<string, unknown>> = Object.freeze({})
 
-const tooltipEnabled = computed(() => {
+const inheritedShowTooltips = inject<{ value?: boolean } | undefined>('markstreamShowTooltips', undefined)
+const effectScope = getCurrentScope()
+
+function isTooltipEnabled() {
   const inherited = inheritedShowTooltips?.value
   if (typeof inherited === 'boolean')
     return inherited
   return props.showTooltip
-})
+}
 
 const cssVars = computed(() => {
+  if (
+    props.underlineBottom === undefined
+    && props.underlineHeight === undefined
+    && props.animationOpacity === undefined
+    && props.animationDuration === undefined
+    && props.animationTiming === undefined
+    && props.animationIteration === undefined
+    && !props.color
+  ) {
+    return DEFAULT_LINK_CSS_VARS
+  }
   const bottom = props.underlineBottom !== undefined
     ? (typeof props.underlineBottom === 'number' ? `${props.underlineBottom}px` : String(props.underlineBottom))
     : '-3px'
@@ -53,142 +76,182 @@ const cssVars = computed(() => {
 // Available node components for child rendering
 const customComponents = useCustomNodeComponents(() => props.customId)
 
-const nodeComponents = computed(() => ({
-  text: TextNode,
-  strong: StrongNode,
-  strikethrough: StrikethroughNode,
-  emphasis: EmphasisNode,
-  image: ImageNode,
-  html_inline: HtmlInlineNode,
-  inline_code: InlineCodeNode,
-  math_inline: MathInlineNodeAsync,
-  ...customComponents.value,
-}))
+const nodeComponents = computed(() =>
+  getMergedNodeComponents('link', () => ({
+    text: TextNode,
+    strong: StrongNode,
+    strikethrough: StrikethroughNode,
+    emphasis: EmphasisNode,
+    image: ImageNode,
+    html_inline: HtmlInlineNode,
+    inline_code: InlineCodeNode,
+    math_inline: MathInlineNodeAsync,
+  }), customComponents.value),
+)
 
 // forward any non-prop attributes (e.g. custom-id) to the rendered element
 const attrs = useAttrs()
-const nodeAttrs = computed(() => {
+
+function isReservedAnchorAttrKey(key: string) {
+  return key === 'title' || key === 'href' || key === 'target' || key === 'rel'
+}
+
+const resolvedLink = computed(() => {
   const rawAttrs = (props.node as any)?.attrs
-  if (!rawAttrs || typeof rawAttrs !== 'object')
-    return {}
-
-  const normalized: Record<string, string> = {}
-
-  if (Array.isArray(rawAttrs)) {
-    for (const attr of rawAttrs) {
-      if (!Array.isArray(attr) || !attr[0])
-        continue
-      normalized[String(attr[0])] = String(attr[1] ?? '')
+  let sanitizedNodeAttrs: Record<string, string> | null = null
+  if (rawAttrs && typeof rawAttrs === 'object') {
+    const normalized: Record<string, string> = {}
+    let hasEntries = false
+    if (Array.isArray(rawAttrs)) {
+      for (let i = 0; i < rawAttrs.length; i++) {
+        const attr = rawAttrs[i]
+        if (!Array.isArray(attr) || !attr[0])
+          continue
+        normalized[String(attr[0])] = String(attr[1] ?? '')
+        hasEntries = true
+      }
     }
-  }
-  else {
-    for (const [key, value] of Object.entries(rawAttrs)) {
-      if (!key || value == null || value === false)
-        continue
-      normalized[key] = value === true ? '' : String(value)
+    else {
+      for (const [key, value] of Object.entries(rawAttrs)) {
+        if (!key || value == null || value === false)
+          continue
+        normalized[key] = value === true ? '' : String(value)
+        hasEntries = true
+      }
     }
+    if (hasEntries)
+      sanitizedNodeAttrs = sanitizeAttrs(normalized, 'safe', 'a')
   }
 
-  return sanitizeAttrs(normalized, 'safe', 'a')
-})
-const mergedAnchorAttrs = computed(() => {
-  return {
-    ...(attrs as Record<string, unknown>),
-    ...nodeAttrs.value,
-  } as Record<string, unknown>
-})
-const safeHref = computed(() => {
   const href = String(props.node?.href ?? '')
-  return sanitizeAttrs({ href }, 'safe', 'a').href
-})
-const finalTarget = computed(() => {
-  if (!safeHref.value)
-    return undefined
+  const safeHref = sanitizeAttrs({ href }, 'safe', 'a').href
 
-  const rawTarget = mergedAnchorAttrs.value.target
-  const normalized = typeof rawTarget === 'string' ? rawTarget.trim() : String(rawTarget ?? '').trim()
-  return normalized || (shouldOpenLinkInNewTab(safeHref.value) ? '_blank' : undefined)
-})
-const isBlankTarget = computed(() => String(finalTarget.value ?? '').trim().toLowerCase() === '_blank')
-const finalRel = computed(() => {
-  if (!safeHref.value)
-    return undefined
-
-  const rawRel = mergedAnchorAttrs.value.rel
-  const tokens = new Set(
-    (typeof rawRel === 'string' ? rawRel : String(rawRel ?? ''))
-      .split(/\s+/)
-      .filter(Boolean),
-  )
-  const filteredTokens = new Set(
-    Array.from(tokens).filter(token => token.toLowerCase() !== 'opener'),
-  )
-
-  if (isBlankTarget.value) {
-    filteredTokens.add('noopener')
-    filteredTokens.add('noreferrer')
+  const rawAttrsMap = attrs as Record<string, unknown>
+  const rawTarget = sanitizedNodeAttrs && 'target' in sanitizedNodeAttrs
+    ? sanitizedNodeAttrs.target
+    : rawAttrsMap.target
+  let finalTarget: string | undefined
+  if (safeHref) {
+    const normalizedTarget = typeof rawTarget === 'string' ? rawTarget.trim() : String(rawTarget ?? '').trim()
+    finalTarget = normalizedTarget || (shouldOpenLinkInNewTab(safeHref) ? '_blank' : undefined)
   }
 
-  return filteredTokens.size > 0 ? Array.from(filteredTokens).join(' ') : undefined
-})
-const anchorAttrs = computed(() => {
-  const merged = {
-    ...mergedAnchorAttrs.value,
-  } as Record<string, unknown>
-  // `title` is controlled by `showTooltip` behavior and should not be overridden.
-  delete merged.title
-  // `href` is controlled by safeHref so attrs cannot override node.href.
-  delete merged.href
-  delete merged.target
-  delete merged.rel
-  return merged
+  const isBlankTarget = finalTarget != null && finalTarget.toLowerCase() === '_blank'
+
+  let finalRel: string | undefined
+  if (safeHref) {
+    const rawRel = sanitizedNodeAttrs && 'rel' in sanitizedNodeAttrs
+      ? sanitizedNodeAttrs.rel
+      : rawAttrsMap.rel
+    const relStr = rawRel == null ? '' : (typeof rawRel === 'string' ? rawRel : String(rawRel))
+    if (!relStr) {
+      finalRel = isBlankTarget ? 'noopener noreferrer' : undefined
+    }
+    else {
+      const filteredTokens = new Set<string>()
+      const parts = relStr.split(/\s+/)
+      for (let i = 0; i < parts.length; i++) {
+        const token = parts[i]
+        if (token && token.toLowerCase() !== 'opener')
+          filteredTokens.add(token)
+      }
+      if (isBlankTarget) {
+        filteredTokens.add('noopener')
+        filteredTokens.add('noreferrer')
+      }
+      finalRel = filteredTokens.size > 0 ? Array.from(filteredTokens).join(' ') : undefined
+    }
+  }
+
+  let anchorAttrs: Record<string, unknown> | null = null
+  const appendAttrs = (source: Record<string, unknown> | null) => {
+    if (!source)
+      return
+    for (const key in source) {
+      if (isReservedAnchorAttrKey(key))
+        continue
+      if (!anchorAttrs)
+        anchorAttrs = {}
+      anchorAttrs[key] = source[key]
+    }
+  }
+  appendAttrs(rawAttrsMap)
+  appendAttrs(sanitizedNodeAttrs)
+
+  const rawTitle = props.node?.title
+  const title = typeof rawTitle === 'string' && rawTitle.trim().length > 0
+    ? rawTitle
+    : String(safeHref ?? '')
+
+  return {
+    safeHref,
+    finalTarget,
+    finalRel,
+    anchorAttrs: anchorAttrs ?? EMPTY_ANCHOR_ATTRS,
+    title,
+  }
 })
 
-// Tooltip handlers using singleton tooltip
+// Tooltip handlers using singleton tooltip (dismiss watcher registered lazily on first hover)
 let dismissTooltip: (() => void) | undefined
+let tooltipDismissWatchStop: (() => void) | undefined
 
-onBeforeUnmount(() => dismissTooltip?.())
-watch([() => props.node.loading, tooltipEnabled], ([loading, enabled]) => {
-  if (loading || !enabled)
-    dismissTooltip?.()
+function ensureTooltipDismissWatch() {
+  if (tooltipDismissWatchStop)
+    return
+  const attach = () => {
+    tooltipDismissWatchStop = watch(
+      [() => props.node.loading, isTooltipEnabled],
+      ([loading, enabled]) => {
+        if (loading || !enabled)
+          dismissTooltip?.()
+      },
+    )
+  }
+  if (effectScope)
+    effectScope.run(attach)
+  else
+    attach()
+}
+
+onBeforeUnmount(() => {
+  tooltipDismissWatchStop?.()
+  tooltipDismissWatchStop = undefined
+  dismissTooltip?.()
 })
 
 function onAnchorEnter(e: Event) {
-  if (!tooltipEnabled.value)
+  if (!isTooltipEnabled())
     return
+  ensureTooltipDismissWatch()
   const ev = e as MouseEvent
   const origin = ev?.clientX != null && ev?.clientY != null ? { x: ev.clientX, y: ev.clientY } : undefined
+  const href = resolvedLink.value.safeHref
   // show the link href in tooltip; fall back to title/text if href missing
-  const txt = props.node?.title || (safeHref.value?.includes('xn--') && props.node?.text?.includes('://') ? props.node.text : safeHref.value) || ''
+  const txt = props.node?.title || (href?.includes('xn--') && props.node?.text?.includes('://') ? props.node.text : href) || ''
   dismissTooltip = showTooltipForAnchor(e.currentTarget as HTMLElement, txt, 'top', false, origin)
 }
 
 function onAnchorLeave() {
-  if (!tooltipEnabled.value)
+  if (!isTooltipEnabled())
     return
   hideTooltip()
 }
-const title = computed(() => {
-  const rawTitle = props.node?.title
-  if (typeof rawTitle === 'string' && rawTitle.trim().length > 0)
-    return rawTitle
-  return String(safeHref.value ?? '')
-})
 </script>
 
 <template>
   <a
     v-if="!node.loading"
     class="link-node"
-    :href="safeHref"
-    :title="tooltipEnabled ? '' : title"
-    :aria-label="`Link: ${title}`"
+    :href="resolvedLink.safeHref"
+    :title="isTooltipEnabled() ? '' : resolvedLink.title"
+    :aria-label="`Link: ${resolvedLink.title}`"
     :aria-hidden="node.loading ? 'true' : 'false'"
-    :target="finalTarget"
-    :rel="finalRel"
-    v-bind="anchorAttrs"
+    :target="resolvedLink.finalTarget"
+    :rel="resolvedLink.finalRel"
+    v-bind="resolvedLink.anchorAttrs"
     :style="cssVars"
-    @mouseenter="(e) => onAnchorEnter(e)"
+    @mouseenter="onAnchorEnter"
     @mouseleave="onAnchorLeave"
   >
     <NodeChildRenderer

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { SimpleInlineNode } from 'markstream-core'
 import type { Component } from 'vue'
-import { computed, markRaw } from 'vue'
-import { useCustomNodeComponents } from '../../utils/nodeComponents'
+import { computed } from 'vue'
+import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
@@ -25,35 +25,27 @@ const props = defineProps<{
   indexKey?: number | string
 }>()
 
-const DEFAULT_SIMPLE_INLINE_COMPONENTS = markRaw<Record<string, Component>>({
-  checkbox: CheckboxNode,
-  checkbox_input: CheckboxNode,
-  emoji: EmojiNode,
-  emphasis: EmphasisNode,
-  hardbreak: HardBreakNode,
-  highlight: HighlightNode,
-  inline_code: InlineCodeNode,
-  insert: InsertNode,
-  link: LinkNode,
-  reference: ReferenceNode,
-  strikethrough: StrikethroughNode,
-  strong: StrongNode,
-  subscript: SubscriptNode,
-  superscript: SuperscriptNode,
-  text: TextNode,
-})
-
 const overrides = useCustomNodeComponents(() => props.customId)
 
-const nodeComponents = computed<Record<string, Component | undefined>>(() => {
-  const custom = overrides.value as Record<string, Component | undefined>
-  return Object.keys(custom).length > 0
-    ? {
-        ...DEFAULT_SIMPLE_INLINE_COMPONENTS,
-        ...custom,
-      }
-    : DEFAULT_SIMPLE_INLINE_COMPONENTS
-})
+const nodeComponents = computed<Record<string, Component | undefined>>(() =>
+  getMergedNodeComponents<Record<string, Component | undefined>>('simple-inline', () => ({
+    checkbox: CheckboxNode,
+    checkbox_input: CheckboxNode,
+    emoji: EmojiNode,
+    emphasis: EmphasisNode,
+    hardbreak: HardBreakNode,
+    highlight: HighlightNode,
+    inline_code: InlineCodeNode,
+    insert: InsertNode,
+    link: LinkNode,
+    reference: ReferenceNode,
+    strikethrough: StrikethroughNode,
+    strong: StrongNode,
+    subscript: SubscriptNode,
+    superscript: SuperscriptNode,
+    text: TextNode,
+  }), overrides.value),
+)
 </script>
 
 <template>

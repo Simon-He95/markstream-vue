@@ -32,6 +32,7 @@ export function createRendererStreamBridge(stream: Stream, options: {
   let continuous = false
   let disposed = false
   const cleanups: Array<() => void> = []
+  let cleanupHead = 0
   const client = typeof document !== 'undefined' && typeof requestAnimationFrame === 'function'
   const setReady = (value: boolean) => {
     ready = value
@@ -54,7 +55,7 @@ export function createRendererStreamBridge(stream: Stream, options: {
       if (resume)
         stream.resume()
     }
-    if (cleanups.length && !disposed)
+    if (cleanupHead < cleanups.length && !disposed)
       schedule()
   }
   function schedule() {
@@ -84,8 +85,13 @@ export function createRendererStreamBridge(stream: Stream, options: {
     timer = undefined
     const currentEpoch = epoch
     const start = performance.now()
-    while (cleanups.length) {
-      await options.commit(cleanups.shift()!)
+    while (cleanupHead < cleanups.length) {
+      const work = cleanups[cleanupHead++]!
+      if (cleanupHead >= cleanups.length) {
+        cleanups.length = 0
+        cleanupHead = 0
+      }
+      await options.commit(work)
       if (currentEpoch !== epoch || disposed)
         return
       if (performance.now() - start >= 12) {
@@ -198,6 +204,7 @@ export function createRendererStreamBridge(stream: Stream, options: {
     dispose() {
       disposed = true
       cleanups.length = 0
+      cleanupHead = 0
       stop(false)
     },
   }

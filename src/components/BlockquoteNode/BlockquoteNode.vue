@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { getPlainTextContent, resolveSimpleInlineChildren } from 'markstream-core'
-import { computed, provide } from 'vue'
+import { computed, inject, provide } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
 import NodeRenderer from '../NodeRenderer'
 import SimpleInlineRenderer from '../SimpleInlineRenderer'
@@ -36,6 +36,8 @@ defineEmits<{
 }>()
 
 const customComponents = useCustomNodeComponents(() => props.customId)
+const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const mountedFinal = inheritedTextFinal?.value === true
 const hasParagraphOverride = computed(() =>
   Boolean((customComponents.value as any).paragraph),
 )
@@ -46,7 +48,7 @@ const simpleBlockChildren = computed(() => {
   return resolveSimpleInlineChildren(props.node.children as any, !hasParagraphOverride.value)
 })
 function canRenderPlainTextInline() {
-  return props.fade === false && !hasTextOverride.value
+  return (props.fade === false || mountedFinal) && !hasTextOverride.value
 }
 const simpleBlockPlainText = computed(() => {
   if (!canRenderPlainTextInline())

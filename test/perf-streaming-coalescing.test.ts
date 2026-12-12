@@ -7,8 +7,12 @@
  * - P5: high-frequency scroll events read scrollTop once per frame instead of
  *   once per event.
  */
+import type { NodeRendererProps } from '../src/types/node-renderer-props'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { computed, defineComponent, effectScope, reactive, ref } from 'vue'
+import { useMarkdownParsing } from '../src/components/NodeRenderer/composables/useMarkdownParsing'
+import { useSmoothStreamingBridge } from '../src/components/NodeRenderer/composables/useSmoothStreamingBridge'
 import { flushAll } from './setup/flush-all'
 
 function createParagraph(index: number) {
@@ -172,5 +176,103 @@ describe('streaming coalescing perf guards', () => {
     platform.flushFrames()
     wrapper.unmount()
     scrollRoot.remove()
+  })
+
+  it('flushes immediately and clears pending rAF/timers when final flips true with unchanged content', () => {
+    const content = ref('')
+    const final = ref(false)
+    const smooth = ref(false)
+    const props = reactive({} as NodeRendererProps)
+    const scope = effectScope()
+    const state = scope.run(() => useMarkdownParsing(props, {
+      instanceMsgId: 'r3-final-unchanged-content',
+      renderContent: computed(() => content.value),
+      effectiveFinal: computed(() => final.value),
+      smoothStreamingEnabled: computed(() => smooth.value),
+      debugPerformanceEnabled: computed(() => false),
+      frameCoalescing: true,
+      logPerf: vi.fn(),
+    }))!
+
+    try {
+      // Leading token flushes synchronously and arms 1 rAF
+      content.value = 'Leading paragraph'
+      expect(state.parsedNodes.value[0]?.raw).toBe('Leading paragraph')
+      expect(platform.frames.length).toBe(1)
+
+      // Intra-frame burst coalesces without parsing
+      content.value += ' plus pending burst'
+      expect(state.parsedNodes.value[0]?.raw).toBe('Leading paragraph')
+
+      // Flipping final=true with unchanged content flushes synchronously and cancels rAF
+      final.value = true
+      expect(state.parsedNodes.value[0]?.raw).toBe('Leading paragraph plus pending burst')
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalled()
+
+      // Flipping back to streaming and settling with no pending burst, then final=true cancels idle rAF
+      ;(globalThis.cancelAnimationFrame as ReturnType<typeof vi.fn>).mockClear()
+      final.value = false
+      content.value += ' second wave'
+      expect(state.parsedNodes.value[0]?.raw).toBe('Leading paragraph plus pending burst second wave')
+      final.value = true
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      scope.stop()
+    }
+  })
+
+  it('preserves pre-mount smoothStreamingEligible bridge seeding and non-eligible fast path after watcher split', async () => {
+    let bridgeRef: ReturnType<typeof useSmoothStreamingBridge> | undefined
+    const Host = defineComponent({
+      props: {
+        content: { type: String, default: '' },
+        final: { type: Boolean, default: undefined },
+        maxLiveNodes: { type: Number, default: 0 },
+        smoothStreaming: { type: [Boolean, String] as any, default: 'auto' },
+      },
+      setup(props) {
+        bridgeRef = useSmoothStreamingBridge(props as unknown as NodeRendererProps, {
+          isClient: true,
+        })
+        return { bridge: bridgeRef }
+      },
+      template: '<div>{{ bridge.renderContent.value }}</div>',
+    })
+
+    // 1. Eligible (maxLiveNodes=0): initial static content is seeded before mount so
+    //    mount transition reveals full initial content immediately without pacing from "".
+    const eligibleWrapper = mount(Host, {
+      props: {
+        content: 'Initial static content that must not re-pace after mount.',
+        maxLiveNodes: 0,
+      },
+    })
+    expect(bridgeRef?.smoothStreamingEligible.value).toBe(true)
+    expect(bridgeRef?.renderContent.value).toBe('Initial static content that must not re-pace after mount.')
+    await flushAll()
+    expect(bridgeRef?.renderContent.value).toBe('Initial static content that must not re-pace after mount.')
+    eligibleWrapper.unmount()
+
+    // 2. Non-eligible (maxLiveNodes=220, smoothStreaming=false): props.content updates
+    //    pass through directly and final transition updates effectiveFinal immediately.
+    const fastWrapper = mount(Host, {
+      props: {
+        content: 'Chunk 1',
+        final: false,
+        maxLiveNodes: 220,
+        smoothStreaming: false,
+      },
+    })
+    expect(bridgeRef?.smoothStreamingEligible.value).toBe(false)
+    expect(bridgeRef?.renderContent.value).toBe('Chunk 1')
+    expect(bridgeRef?.effectiveFinal.value).toBe(false)
+
+    await fastWrapper.setProps({ content: 'Chunk 1 + Chunk 2' })
+    expect(bridgeRef?.renderContent.value).toBe('Chunk 1 + Chunk 2')
+
+    await fastWrapper.setProps({ final: true })
+    expect(bridgeRef?.effectiveFinal.value).toBe(true)
+    fastWrapper.unmount()
   })
 })

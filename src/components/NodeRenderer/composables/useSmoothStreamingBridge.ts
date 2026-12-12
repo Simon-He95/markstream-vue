@@ -121,21 +121,38 @@ export function useSmoothStreamingBridge(
     return finalRequested
   })
 
+  function syncStreamBridge(content: string | undefined) {
+    const hasNodes = !!props.nodes?.length
+    const enabled = smoothStreamingEnabled.value
+    const finalRequested = requestedFinal.value
+    // Fast path for nested `:nodes` renderers and renderers where smooth
+    // streaming is not eligible (e.g. `smoothStreaming: false`, default
+    // `maxLiveNodes > 0` non-typewriter): skip allocating smooth-stream +
+    // bridge state completely. When `smoothStreamingEligible` IS true, seed
+    // the bridge before mount so initial static content is never paced on
+    // the post-mount transition.
+    if (!bridgeInstance && (hasNodes || (!enabled && !smoothStreamingEligible.value))) {
+      finalReady.value = !hasNodes && finalRequested === true
+      return
+    }
+    ensureStreamBridge().bridge.update(content ?? '', hasNodes, enabled, finalRequested, props.fade !== false)
+  }
+
+  // Dedicated single-source watcher on `props.content` avoids allocating a
+  // 4-element tuple array on every streaming token chunk.
   watch(
-    [() => props.content, () => props.nodes, smoothStreamingEnabled, requestedFinal],
-    ([content, nodes, enabled, finalRequested]) => {
-      const hasNodes = !!nodes?.length
-      // Fast path for nested `:nodes` renderers and renderers where smooth
-      // streaming is not eligible (e.g. `smoothStreaming: false`, default
-      // `maxLiveNodes > 0` non-typewriter): skip allocating smooth-stream +
-      // bridge state completely. When `smoothStreamingEligible` IS true, seed
-      // the bridge before mount so initial static content is never paced on
-      // the post-mount transition.
-      if (!bridgeInstance && (hasNodes || (!enabled && !smoothStreamingEligible.value))) {
-        finalReady.value = !hasNodes && finalRequested === true
-        return
-      }
-      ensureStreamBridge().bridge.update(content ?? '', hasNodes, enabled, finalRequested, props.fade !== false)
+    () => props.content,
+    (content) => {
+      syncStreamBridge(content)
+    },
+  )
+
+  // Runs on setup (`immediate: true`) and only on nodes / smooth / final
+  // transitions — never per token.
+  watch(
+    [() => props.nodes, smoothStreamingEnabled, requestedFinal],
+    () => {
+      syncStreamBridge(props.content)
     },
     { immediate: true },
   )

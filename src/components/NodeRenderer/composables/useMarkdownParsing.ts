@@ -2249,58 +2249,93 @@ export function useMarkdownParsing(
     parseCoalesceTimer = setTimeout(flushParseContent, delay)
   }
 
-  watch(
-    [options.renderContent, options.effectiveFinal, smoothStreamingEnabled],
-    ([nextContent, final, smoothEnabled]) => {
-      if (contentToParse.value === nextContent) {
-        if (final) {
-          clearParseCoalesceTimer()
-          clearParseFrame()
-        }
-        else {
-          hasPendingFrameContent = false
-        }
-        return
+  function handleParseContentSync(
+    nextContent: string,
+    final: boolean | undefined,
+    smoothEnabled: boolean,
+  ) {
+    if (contentToParse.value === nextContent) {
+      if (final) {
+        clearParseCoalesceTimer()
+        clearParseFrame()
       }
+      else {
+        hasPendingFrameContent = false
+      }
+      return
+    }
 
-      if (final || !nextContent) {
+    if (final || !nextContent) {
+      flushParseContent()
+      return
+    }
+
+    if (!smoothEnabled) {
+      if (!frameCoalescingEnabled) {
         flushParseContent()
         return
       }
 
-      if (!smoothEnabled) {
-        if (!frameCoalescingEnabled) {
-          flushParseContent()
-          return
-        }
+      const current = contentToParse.value
+      // Avoid charCodeAt / startsWith on V8 ConsStrings during intra-frame bursts:
+      // touching characters flattens the growing string on every macrotask.
+      if (
+        parseRafId !== null
+        && current.length > 0
+        && nextContent.length > current.length
+      ) {
+        hasPendingFrameContent = true
+        parseCoalescedCount += 1
+        return
+      }
 
+      flushParseContent()
+      armParseFrame()
+      return
+    }
+
+    clearParseFrame()
+    if (shouldFlushParseImmediately(contentToParse.value, nextContent)) {
+      flushParseContent()
+      return
+    }
+
+    scheduleParseContentFlush()
+  }
+
+  // Dedicated single-source watcher on renderContent avoids allocating a
+  // 3-element tuple array synchronously on every streaming token chunk.
+  watch(
+    options.renderContent,
+    (nextContent) => {
+      const final = options.effectiveFinal.value
+      const smoothEnabled = smoothStreamingEnabled.value
+      if (
+        !final
+        && !smoothEnabled
+        && frameCoalescingEnabled
+        && parseRafId !== null
+      ) {
         const current = contentToParse.value
-        // Avoid charCodeAt / startsWith on V8 ConsStrings during intra-frame bursts:
-        // touching characters flattens the growing string on every macrotask.
-        const isCoalesceableAppend = parseRafId !== null
-          && current.length > 0
-          && nextContent.length > current.length
-
-        if (isCoalesceableAppend) {
+        if (current.length > 0 && nextContent.length > current.length) {
           hasPendingFrameContent = true
           parseCoalescedCount += 1
           return
         }
-
-        flushParseContent()
-        armParseFrame()
-        return
       }
-
-      clearParseFrame()
-      if (shouldFlushParseImmediately(contentToParse.value, nextContent)) {
-        flushParseContent()
-        return
-      }
-
-      scheduleParseContentFlush()
+      handleParseContentSync(nextContent, final, smoothEnabled)
     },
     { flush: 'sync', immediate: true },
+  )
+
+  // Handles final / smoothStreamingEnabled transitions when renderContent
+  // itself did not change on that tick (e.g. final becomes true after last chunk).
+  watch(
+    [options.effectiveFinal, smoothStreamingEnabled],
+    ([final, smoothEnabled]) => {
+      handleParseContentSync(options.renderContent.value, final, smoothEnabled)
+    },
+    { flush: 'sync' },
   )
 
   onScopeDispose(() => {

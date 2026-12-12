@@ -82,8 +82,8 @@ export function useStreamingTextFade(
 }
 
 export interface LazyStreamingTextFadeOptions {
+  keepSettledDom?: boolean
   onControllerInit?: (settledContent: ShallowRef<string>, isTextFinal: () => boolean) => void
-  onBeforePromote?: (content: string) => void
   onBeforeUpdate?: (normalized: string, final: boolean) => boolean
   onFinishSegment?: (id: number, finish: (id: number, defer?: boolean) => void) => void
   onDispose?: () => void
@@ -117,7 +117,8 @@ export function useLazyStreamingTextFade(
   }
 
   let lastRendered = readContent()
-  const streamingMode = shallowRef(checkFadeEnabled() && !isTextFinal())
+  const startsStreaming = checkFadeEnabled() && !isTextFinal()
+  const streamingMode = shallowRef(startsStreaming || options?.keepSettledDom === true)
   const settledContent = shallowRef(lastRendered)
   const segments = shallowRef<StreamingFadeSegment[]>(EMPTY_SEGMENTS)
 
@@ -198,13 +199,12 @@ export function useLazyStreamingTextFade(
     }
   }
 
-  if (streamingMode.value)
+  if (startsStreaming)
     syncStreamState()
 
   function promoteToStreamingMode() {
     if (streamingMode.value)
       return
-    options?.onBeforePromote?.(lastRendered)
     settledContent.value = lastRendered
     streamingMode.value = true
     syncStreamState()

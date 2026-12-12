@@ -28,11 +28,8 @@ const {
     class="inline-code"
   >
     <template v-if="!isConfiguredFade()">{{ readCodeContent() }}</template>
-    <template v-else-if="!streamingMode">
-      <span v-if="readCodeContent()">{{ readCodeContent() }}</span>
-    </template>
     <template v-else>
-      <span v-if="settledCode">{{ settledCode }}</span>
+      <span v-if="streamingMode ? settledCode : readCodeContent()">{{ streamingMode ? settledCode : readCodeContent() }}</span>
       <span
         v-for="segment in segments"
         :key="segment.id"

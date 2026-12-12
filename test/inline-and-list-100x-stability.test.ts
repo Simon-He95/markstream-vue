@@ -246,8 +246,9 @@ describe('100x inline, list, table, and code-block stability', () => {
       })
 
       try {
-        expect(wrapper.find('code.inline-code > span').exists()).toBe(true)
-        expect(wrapper.get('code.inline-code > span').text()).toBe('foo')
+        const settled = wrapper.get('code.inline-code > span').element
+        const text = settled.firstChild
+        expect(settled.textContent).toBe('foo')
         textFinal.value = false
         await flushAll()
         await wrapper.setProps({
@@ -255,6 +256,8 @@ describe('100x inline, list, table, and code-block stability', () => {
         })
         await flushAll()
 
+        expect(wrapper.get('code.inline-code > span').element).toBe(settled)
+        expect(settled.firstChild).toBe(text)
         expect(wrapper.get('.inline-code-stream-delta').text()).toBe('bar')
         expect(wrapper.text()).toBe('foobar')
       }
@@ -598,6 +601,8 @@ describe('100x inline, list, table, and code-block stability', () => {
     try {
       await flushAll()
       const table = wrapper.get('table').element
+      const settled = wrapper.get('tbody td:first-child .text-node').element
+      const settledText = settled.querySelector('span')?.firstChild
       if (!sameCommit) {
         await wrapper.setProps({ final: false })
         await flushAll()
@@ -605,6 +610,9 @@ describe('100x inline, list, table, and code-block stability', () => {
       await wrapper.setProps({ content: source.replace('cell |', 'cell expanded |'), final: false })
       await flushAll()
       expect(wrapper.get('table').element).toBe(table)
+      expect(wrapper.get('tbody td:first-child .text-node').element).toBe(settled)
+      expect(settledText).toBeInstanceOf(Text)
+      expect(settled.querySelector('span')?.firstChild).toBe(settledText)
       const cell = wrapper.findAll('td')[1]!
       expect(cell.text()).toBe('cell expanded')
       expect(cell.get('.text-node-stream-delta').text()).toBe('expanded')

@@ -126,10 +126,7 @@ function deferSelectedFinish() {
   return selected
 }
 
-let frozenTemplateContent = ''
-
 const {
-  streamingMode,
   settledContent,
   segments,
   isTextFinal,
@@ -139,6 +136,7 @@ const {
 } = useLazyStreamingTextFade(
   () => String(props.node.content ?? ''),
   {
+    keepSettledDom: true,
     onControllerInit(settledRef, getTextFinal) {
       // Adopt the existing mounted `settledTextEl.firstChild` BEFORE any mutation
       // update runs so selection anchored in initial settled text is preserved.
@@ -149,9 +147,6 @@ const {
           { immediate: true },
         )
       }
-    },
-    onBeforePromote(content) {
-      frozenTemplateContent = content
     },
     onBeforeUpdate(normalized, final) {
       if (selectionIntersectsDelta()) {
@@ -181,7 +176,7 @@ const {
   },
 )
 
-frozenTemplateContent = settledContent.value
+const frozenTemplateContent = settledContent.value
 
 function queueFinish(id: number) {
   queueFadeFinish(id, deferSelectedFinish)
@@ -221,12 +216,6 @@ function stopWatchingSelectionRelease() {
 
 <template>
   <span
-    v-if="!streamingMode"
-    :class="[node.center ? 'text-node-center' : '']"
-    class="text-node"
-  >{{ node.content }}</span>
-  <span
-    v-else
     :class="[node.center ? 'text-node-center' : '']"
     class="text-node"
   >

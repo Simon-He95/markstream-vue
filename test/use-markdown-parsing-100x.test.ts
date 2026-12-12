@@ -223,7 +223,7 @@ describe('useMarkdownParsing 100x optimizations', () => {
       }
     })
 
-    it('flushes content shrink, empty reset, and document restart synchronously', () => {
+    it('flushes content shrink, same-length replacement, and empty reset synchronously without touching charCodeAt during bursts', () => {
       const raf = installRafHarness()
       const content = ref('')
       const { scope, state } = createParsingHarness({
@@ -236,12 +236,30 @@ describe('useMarkdownParsing 100x optimizations', () => {
         expect(state.parsedNodes.value[0]?.raw).toBe('Alpha beta gamma')
         expect(raf.pendingCount()).toBe(1)
 
+        // Intra-frame growing burst must NOT call charCodeAt (avoids V8 ConsString flattening)
+        const charCodeAtSpy = vi.spyOn(String.prototype, 'charCodeAt')
+        for (let i = 0; i < 100; i++)
+          content.value += ` token${i}`
+        expect(charCodeAtSpy).not.toHaveBeenCalled()
+        charCodeAtSpy.mockRestore()
+        expect(state.parsedNodes.value[0]?.raw).toBe('Alpha beta gamma')
+
+        // Next rAF flushes the coalesced burst
+        raf.flushNextFrame()
+        expect(state.parsedNodes.value[0]?.raw).toContain('token99')
+
         // Shrink -> synchronous flush
         content.value = 'Alpha'
         expect(state.parsedNodes.value[0]?.raw).toBe('Alpha')
 
-        // Restart with longer completely different document -> synchronous flush
+        // Same-length replacement -> synchronous flush
+        content.value = 'Omega'
+        expect(state.parsedNodes.value[0]?.raw).toBe('Omega')
+
+        // Longer replacement while rAF is armed coalesces and applies cleanly on next rAF
         content.value = 'Completely different replacement document'
+        expect(state.parsedNodes.value[0]?.raw).toBe('Omega')
+        raf.flushNextFrame()
         expect(state.parsedNodes.value[0]?.raw).toBe('Completely different replacement document')
 
         // Empty reset -> synchronous flush & no dangling rAF
@@ -494,6 +512,62 @@ describe('useMarkdownParsing 100x optimizations', () => {
         const third = state.parsedNodes.value
         expect(third).toHaveLength(22)
         expect(third[20]).toBe(second[20])
+      }
+      finally {
+        scope.stop()
+      }
+    })
+
+    it('accepts verified __markstreamLastReusePrefixCount on final: true commits and tracks wasLastCommitPrefixAppend', () => {
+      const paragraphs = Array.from({ length: 10 }, (_, i) => `Paragraph ${i + 1} settled text.`).join('\n\n')
+      const content = ref(`${paragraphs}\n\n`)
+      const final = ref(false)
+      const logPerf = vi.fn()
+      const { scope, state } = createParsingHarness({
+        content,
+        final,
+        debugPerformance: ref(true),
+        logPerf,
+      })
+
+      try {
+        const first = state.parsedNodes.value
+        expect(first).toHaveLength(10)
+        expect(state.wasLastCommitPrefixAppend?.()).toBe(false)
+
+        // Strict prefix append -> wasLastCommitPrefixAppend() is true
+        content.value += 'Tail paragraph.\n\n'
+        const second = state.parsedNodes.value
+        expect(second).toHaveLength(11)
+        expect(state.wasLastCommitPrefixAppend?.()).toBe(true)
+
+        // Simulate WS1-R2 reporting verified closed prefix count = 10 on final: true
+        Object.defineProperty(state.mdInstance.value, '__markstreamLastReusePrefixCount', {
+          configurable: true,
+          get() {
+            return 10
+          },
+          set() {},
+        })
+
+        logPerf.mockClear()
+        final.value = true
+        const third = state.parsedNodes.value
+        expect(third).toHaveLength(11)
+        expect(state.wasLastCommitPrefixAppend?.()).toBe(false)
+        for (let i = 0; i < 10; i++)
+          expect(third[i]).toBe(second[i])
+
+        // Non-append replacement -> wasLastCommitPrefixAppend() is false
+        final.value = false
+        content.value = 'Replaced completely'
+        void state.parsedNodes.value
+        expect(state.wasLastCommitPrefixAppend?.()).toBe(false)
+
+        // Empty reset -> wasLastCommitPrefixAppend() is false
+        content.value = ''
+        void state.parsedNodes.value
+        expect(state.wasLastCommitPrefixAppend?.()).toBe(false)
       }
       finally {
         scope.stop()

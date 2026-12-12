@@ -107,6 +107,7 @@ export interface MarkdownParsingState {
   mergedParseOptions: ComputedRef<RendererParseOptions>
   getParsedNodesDirtyStartIndex: () => number
   getParsedNodesRevision: () => number
+  wasLastCommitPrefixAppend?: () => boolean
   parsedNodes: ComputedRef<ParsedNode[]>
 }
 
@@ -2167,6 +2168,7 @@ export function useMarkdownParsing(
   let lastParseFlushAt = getNow()
   let parsedNodesDirtyStartIndexValue = -1
   let parsedNodesRevisionCount = 0
+  let lastCommitWasPrefixAppend = false
 
   function resetParsedNodeHistory() {
     previousParsedNodes = []
@@ -2273,11 +2275,11 @@ export function useMarkdownParsing(
         }
 
         const current = contentToParse.value
+        // Avoid charCodeAt / startsWith on V8 ConsStrings during intra-frame bursts:
+        // touching characters flattens the growing string on every macrotask.
         const isCoalesceableAppend = parseRafId !== null
           && current.length > 0
-          && nextContent.length >= current.length
-          && nextContent.charCodeAt(0) === current.charCodeAt(0)
-          && nextContent.charCodeAt(current.length - 1) === current.charCodeAt(current.length - 1)
+          && nextContent.length > current.length
 
         if (isCoalesceableAppend) {
           hasPendingFrameContent = true
@@ -2313,6 +2315,7 @@ export function useMarkdownParsing(
       resetStreamParseCache(md)
     customTagCache.clear()
     resetParsedNodeHistory()
+    lastCommitWasPrefixAppend = false
     customComponentBoundaryCache = new WeakMap<object, boolean>()
   })
 
@@ -2437,6 +2440,7 @@ export function useMarkdownParsing(
     if (props.nodes?.length) {
       discardChunkSession()
       resetParsedNodeHistory()
+      lastCommitWasPrefixAppend = false
       commitParsedNodesDirtyStartIndex(0)
       return markRaw((props.nodes as unknown as ParsedNode[]).slice())
     }
@@ -2446,6 +2450,7 @@ export function useMarkdownParsing(
     if (!content) {
       discardChunkSession()
       resetParsedNodeHistory()
+      lastCommitWasPrefixAppend = false
       commitParsedNodesDirtyStartIndex(-1)
       return []
     }
@@ -2593,30 +2598,35 @@ export function useMarkdownParsing(
     let primeStartIndex = 0
     let referenceDefinitionScanChars = 0
 
+    const isFinalCommit = options.effectiveFinal.value === true || parseOptionsForCall.final === true
+
     if (canReuseParsedNodes) {
       const hasCustomHtmlTags = (mergedParseOptions.value.customHtmlTags?.length ?? 0) > 0
-      const allowDirectPrefixHandoff = !patch
-        && options.effectiveFinal.value !== true
-        && parseOptionsForCall.final !== true
+      const allowBasePrefixHandoff = !patch
         && !props.customMarkdownIt
         && !parserHasCustomExtensions
         && typeof mergedParseOptions.value.preTransformTokens !== 'function'
         && typeof mergedParseOptions.value.postTransformTokens !== 'function'
         && typeof mergedParseOptions.value.postTransformNodes !== 'function'
+      const allowDirectPrefixHandoff = allowBasePrefixHandoff
+        && (!isFinalCommit || rawParserReusePrefix > 0)
 
-      const [mayAffectGlobalReferences, scannedChars] = scanGlobalReferenceAppend(
+      const [rawMayAffectGlobalReferences, scannedChars] = scanGlobalReferenceAppend(
         previousContent,
         content,
         contentExtendsPrevious,
       )
       referenceDefinitionScanChars = scannedChars
+      const mayAffectGlobalReferences = isFinalCommit && content === previousContent
+        ? false
+        : rawMayAffectGlobalReferences
 
       let verifiedReusePrefix = 0
       let brokeOnCustomMutation = false
       if (allowDirectPrefixHandoff && !mayAffectGlobalReferences) {
         const maxRefCheck = rawParserReusePrefix > 0
           ? Math.min(rawParserReusePrefix, previousRawParserNodes.length, nextParsed.length)
-          : (hasCustomHtmlTags ? Math.min(previousRawParserNodes.length, nextParsed.length) : 0)
+          : (!isFinalCommit && hasCustomHtmlTags ? Math.min(previousRawParserNodes.length, nextParsed.length) : 0)
         while (
           verifiedReusePrefix < maxRefCheck
           && nextParsed[verifiedReusePrefix] === previousRawParserNodes[verifiedReusePrefix]
@@ -2639,7 +2649,8 @@ export function useMarkdownParsing(
         }
       }
 
-      const canUsePreviousDirtyStart = allowDirectPrefixHandoff
+      const canUsePreviousDirtyStart = allowBasePrefixHandoff
+        && !isFinalCommit
         && !mayAffectGlobalReferences
         && !hasCustomComponents
         && !hasCustomHtmlTags
@@ -2769,13 +2780,20 @@ export function useMarkdownParsing(
       ? getNow() - reuseStart
       : 0
     parseCommitCount += 1
+    lastCommitWasPrefixAppend = contentExtendsPrevious && content.length > previousContent.length
     previousContent = content
     previousParserCacheSemanticKey = currentParserCacheSemanticKey
     previousNodeReuseSemanticKey = currentNodeReuseSemanticKey
     previousExternalNodeMutationBoundary = hasExternalNodeMutationBoundary
     previousCustomComponentsReuseKey = customComponentsReuseKey
     previousParsedNodes = parsed
-    previousRawParserNodes = nextParsed
+    if (isFinalCommit) {
+      previousRawParserNodes = []
+      previousCustomBoundaryIndices = []
+    }
+    else {
+      previousRawParserNodes = nextParsed
+    }
     let dirtyStartIndex = stabilizeMetrics?.dirtyStartIndex ?? 0
     if (dirtyStartIndex > 0 && parsed[parsed.length - 1]?.type === 'footnote') {
       // Footnotes are emitted after the body, so even an unchanged definition
@@ -2830,6 +2848,7 @@ export function useMarkdownParsing(
     mergedParseOptions,
     getParsedNodesDirtyStartIndex: () => parsedNodesDirtyStartIndexValue,
     getParsedNodesRevision: () => parsedNodesRevisionCount,
+    wasLastCommitPrefixAppend: () => lastCommitWasPrefixAppend,
     parsedNodes,
   }
 }

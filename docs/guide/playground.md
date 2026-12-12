@@ -22,6 +22,12 @@ This repository includes a playable demo under `/playground` that helps you test
 - Nuxt: https://markstream-nuxt.pages.dev/
 - Vue 2: https://markstream-vue2.pages.dev/
 
+## Share a reproduction
+
+Paste the smallest Markdown sample that reproduces the problem into the [Vue 3 test lab](https://markstream-vue.simonhe.me/test). Use **复制实验页链接** (Copy test lab link). Open the copied URL in a fresh browser profile or [a separate Chrome desktop](https://cloudbrowser.tv/browser-in-browser) and check that it loads the same sample for the recipient.
+
+If the button says **复制本地实验页链接** (Copy local test lab link), the sample is stored in the current browser profile. Shorten the sample until the lab gives you a shareable URL. You can also use **复制 Issue 链接** (Copy issue link) to copy a GitHub issue URL with the Markdown prefilled. If the URL is too long to open, paste the Markdown directly into the issue. Include the steps and settings that trigger the rendering problem.
+
 ## Running Locally
 
 How to run the playground locally:

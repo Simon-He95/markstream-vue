@@ -641,4 +641,144 @@ describe('node renderer 100x virtualization cliff & memoization', () => {
       wrapper.unmount()
     })
   })
+
+  it('skips getComputedStyle on built-in Markstream wrappers and ignores horizontal-only overflow in useViewportRoot', async () => {
+    await withProductionEnv(async () => {
+      const { ref } = await import('vue')
+      const { useViewportRoot } = await import('../src/components/NodeRenderer/composables/useViewportRoot')
+
+      const outerScroll = document.createElement('div')
+      outerScroll.style.overflowY = 'auto'
+      const container = document.createElement('div')
+      const slot = document.createElement('div')
+      slot.className = 'node-slot'
+      const content = document.createElement('div')
+      content.className = 'node-content'
+      const tableWrapper = document.createElement('div')
+      tableWrapper.className = 'table-node-wrapper'
+      const table = document.createElement('table')
+      const mathBlock = document.createElement('div')
+      mathBlock.className = 'math-block'
+      const horizontalOnlyBox = document.createElement('div')
+      horizontalOnlyBox.style.overflowX = 'auto'
+      horizontalOnlyBox.style.overflowY = 'auto'
+
+      tableWrapper.appendChild(table)
+      content.appendChild(tableWrapper)
+      content.appendChild(mathBlock)
+      content.appendChild(horizontalOnlyBox)
+      slot.appendChild(content)
+      container.appendChild(slot)
+      outerScroll.appendChild(container)
+      document.body.appendChild(outerScroll)
+
+      vi.spyOn(outerScroll, 'clientHeight', 'get').mockReturnValue(400)
+      vi.spyOn(outerScroll, 'scrollHeight', 'get').mockReturnValue(1200)
+      vi.spyOn(horizontalOnlyBox, 'clientHeight', 'get').mockReturnValue(100)
+      vi.spyOn(horizontalOnlyBox, 'scrollHeight', 'get').mockReturnValue(100)
+      vi.spyOn(horizontalOnlyBox, 'clientWidth', 'get').mockReturnValue(200)
+      vi.spyOn(horizontalOnlyBox, 'scrollWidth', 'get').mockReturnValue(900)
+
+      const computedStyleSpy = vi.spyOn(window, 'getComputedStyle')
+      const viewport = useViewportRoot(ref(container), { isClient: true })
+
+      // Warm outer container once
+      expect(viewport.resolveViewportRoot(container)).toBe(outerScroll)
+      const callsAfterWarm = computedStyleSpy.mock.calls.length
+
+      // Built-in wrappers (table, table-node-wrapper, math-block, node-content, node-slot) skip getComputedStyle
+      expect(viewport.resolveViewportRoot(table)).toBe(outerScroll)
+      expect(viewport.resolveViewportRoot(mathBlock)).toBe(outerScroll)
+      expect(computedStyleSpy.mock.calls.length).toBe(callsAfterWarm)
+
+      // Horizontal-only overflow must NOT capture viewport root (vertical overflow only)
+      expect(viewport.resolveViewportRoot(horizontalOnlyBox)).toBe(outerScroll)
+
+      outerScroll.remove()
+    })
+  })
+
+  it('keeps pinnedNearBottom false when never scrolled at scrollTop=0 and reuses RO nodeHeights in getVirtualMetrics', async () => {
+    await withProductionEnv(async () => {
+      const platform = installBrowserResizeObserverPlatform()
+      const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(999)
+      const preCommitHooks = new Set<() => void>()
+
+      const scrollHost = document.createElement('div')
+      scrollHost.style.overflowY = 'auto'
+      let scrollTop = 0
+      let scrollHeight = 2000
+      vi.spyOn(scrollHost, 'clientHeight', 'get').mockReturnValue(400)
+      vi.spyOn(scrollHost, 'scrollHeight', 'get').mockImplementation(() => scrollHeight)
+      vi.spyOn(scrollHost, 'scrollTop', 'get').mockImplementation(() => scrollTop)
+      document.body.appendChild(scrollHost)
+
+      const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+      const makeContent = (count: number) =>
+        Array.from({ length: count }, (_, i) => `Paragraph ${i}`).join('\n\n')
+
+      const wrapper = mount(NodeRenderer, {
+        attachTo: scrollHost,
+        props: {
+          content: makeContent(4),
+          maxLiveNodes: 6,
+          liveNodeBuffer: 1,
+          fade: false,
+          smoothStreaming: false,
+          batchRendering: false,
+          viewportPriority: false,
+        },
+        global: {
+          provide: {
+            markstreamPreCommitReadHooks: preCommitHooks,
+          },
+        },
+      })
+
+      await flushAll()
+      platform.flushFrames()
+      expect(preCommitHooks.size).toBe(1)
+
+      // Never scrolled (scrollTop === 0): pre-commit read must NOT pin to bottom
+      for (const hook of preCommitHooks)
+        hook()
+      const state = setupState(wrapper)
+      state.focusIndex = 0
+
+      // Stream append & cross maxLiveNodes while still at scrollTop === 0
+      await wrapper.setProps({ content: makeContent(8) })
+      await flushAll()
+      expect(wrapper.classes()).toContain('virtualized')
+      expect(state.liveRange.start).toBe(0)
+
+      // Record RO heights for all mounted live slots, then poll getVirtualMetrics(): 0 offsetHeight reads!
+      const contentEls = wrapper.findAll('.node-content').map(n => n.element as HTMLElement)
+      platform.emitEntries(contentEls.map(el => ({
+        target: el,
+        borderBoxSize: [{ blockSize: 48, inlineSize: 640 } as ResizeObserverSize],
+      })))
+      platform.flushFrames()
+      offsetHeightSpy.mockClear()
+
+      const metrics = (wrapper.vm as any).getVirtualMetrics()
+      expect(metrics.visibleDomHeight).toBe(contentEls.length * 48)
+      // At most 1 container-level offsetHeight read (0 per-slot/per-content reads!)
+      expect(offsetHeightSpy.mock.calls.length).toBeLessThanOrEqual(1)
+
+      // Now simulate scrolling to the bottom and running pre-commit read -> pins to bottom
+      scrollTop = 1600
+      scrollHeight = 2000
+      scrollHost.dispatchEvent(new Event('scroll'))
+      for (const hook of preCommitHooks)
+        hook()
+
+      await wrapper.setProps({ content: makeContent(12) })
+      await flushAll()
+      expect(state.focusIndex).toBe(11)
+
+      wrapper.unmount()
+      expect(preCommitHooks.size).toBe(0)
+      scrollHost.remove()
+    })
+  })
 })

@@ -31,10 +31,61 @@ function hasOverflowScrollStyle(style: CSSStyleDeclaration | null | undefined) {
 }
 
 function isActuallyScrollableElement(element: HTMLElement) {
-  const verticalOverflow = Math.ceil(element.scrollHeight) > Math.ceil(element.clientHeight) + 1
-  const horizontalOverflow = Math.ceil(element.scrollWidth) > Math.ceil(element.clientWidth) + 1
+  return Math.ceil(element.scrollHeight) > Math.ceil(element.clientHeight) + 1
+}
 
-  return verticalOverflow || horizontalOverflow
+const BUILTIN_NON_SCROLL_TAGS = new Set([
+  'P',
+  'UL',
+  'OL',
+  'LI',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TR',
+  'TD',
+  'TH',
+  'BLOCKQUOTE',
+  'PRE',
+  'CODE',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+])
+
+const BUILTIN_NON_SCROLL_CLASSES = [
+  'node-slot',
+  'node-content',
+  'code-block-container',
+  'code-block-loading',
+  'code-editor-container',
+  'math-block',
+  'table-node-wrapper',
+  'paragraph-node',
+  'list-node',
+  'list-item-node',
+  'blockquote-node',
+  'heading-node',
+  'admonition-node',
+  'vmr-container',
+] as const
+
+function isBuiltinNonVerticalScrollWrapper(element: HTMLElement) {
+  if (element.style?.overflow || element.style?.overflowY)
+    return false
+  if (BUILTIN_NON_SCROLL_TAGS.has(element.tagName))
+    return true
+  const classList = element.classList
+  if (!classList || classList.length === 0)
+    return false
+  for (let i = 0; i < BUILTIN_NON_SCROLL_CLASSES.length; i++) {
+    if (classList.contains(BUILTIN_NON_SCROLL_CLASSES[i]!))
+      return true
+  }
+  return false
 }
 
 function isTestRuntime() {
@@ -93,8 +144,11 @@ export function useViewportRoot(
     HTMLElement,
     { className: string, overflow: string, overflowY: string, result: boolean }
   >()
+  // Secondary selector-key cache for sibling custom elements with named classes
+  // and no inline overflow/overflowY inside the same renderer container.
+  const classOverflowStyleCache = new Map<string, boolean>()
 
-  function hasOverflowScrollStyleCached(element: HTMLElement) {
+  function hasOverflowScrollStyleCached(element: HTMLElement, allowClassCache = false) {
     const className = getElementClassKey(element)
     const overflow = element.style?.overflow ?? ''
     const overflowY = element.style?.overflowY ?? ''
@@ -106,6 +160,21 @@ export function useViewportRoot(
       && cached.overflowY === overflowY
     ) {
       return cached.result
+    }
+
+    if (allowClassCache && !overflow && !overflowY && className) {
+      const selectorKey = `${element.tagName}\0${className}\0${element.id || ''}`
+      const classCached = classOverflowStyleCache.get(selectorKey)
+      if (classCached !== undefined) {
+        overflowStyleCache.set(element, { className, overflow, overflowY, result: classCached })
+        return classCached
+      }
+      const result = hasOverflowScrollStyle(window.getComputedStyle(element))
+      if (classOverflowStyleCache.size >= 256)
+        classOverflowStyleCache.clear()
+      classOverflowStyleCache.set(selectorKey, result)
+      overflowStyleCache.set(element, { className, overflow, overflowY, result })
+      return result
     }
 
     const result = hasOverflowScrollStyle(window.getComputedStyle(element))
@@ -211,6 +280,7 @@ export function useViewportRoot(
 
     if (cachedFrameRootContainer !== container) {
       frameRootCache.clear()
+      classOverflowStyleCache.clear()
       cachedFrameRootContainer = container
     }
 
@@ -222,6 +292,7 @@ export function useViewportRoot(
 
     const doc = base.ownerDocument || document
     const rootScrollable = doc.scrollingElement || doc.documentElement
+    const insideContainer = Boolean(container && container.contains(base))
 
     const visited: HTMLElement[] = []
     let current: HTMLElement | null = base
@@ -241,7 +312,15 @@ export function useViewportRoot(
       if (current === doc.body || current === rootScrollable)
         break
 
-      if (hasOverflowScrollStyleCached(current) && isActuallyScrollableCached(current)) {
+      // Skip getComputedStyle + scrollHeight on built-in Markstream structural
+      // wrappers strictly inside the renderer when no inline overflow is set.
+      if (insideContainer && isBuiltinNonVerticalScrollWrapper(current)) {
+        visited.push(current)
+        current = current.parentElement
+        continue
+      }
+
+      if (hasOverflowScrollStyleCached(current, insideContainer) && isActuallyScrollableCached(current)) {
         found = current
         frameRootCache.set(current, current)
         break

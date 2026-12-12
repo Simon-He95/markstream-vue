@@ -714,6 +714,9 @@ const markdownParsingState = useMarkdownParsing(rendererProps, {
   debugPerformanceEnabled,
   customComponentsMap,
   logPerf,
+  // Nested fragment renderers (<details>, custom slots) sit inside an outer
+  // renderer that already coalesces to 1/rAF; avoid adding a 2nd lag frame.
+  frameCoalescing: renderAsFragment.value ? false : undefined,
 })
 const {
   effectiveCustomHtmlTagsSet,
@@ -1597,6 +1600,101 @@ const {
 // inside useScrollListener's own per-frame rAF.
 let commitFocusSyncRafId: number | null = null
 let pendingCommitFocusSync = false
+// Clean-layout bottom-pin state maintained exclusively from pre-commit rAF
+// reads (never from synchronous DOM reads inside the virtualization-flip task).
+const preCommitReadHooks = inject<Set<() => void> | undefined>('markstreamPreCommitReadHooks', undefined)
+let pinnedNearBottom = false
+let sawPreVirtualScroll = false
+let preVirtualScrollListenerAttached = false
+
+function handlePreVirtualScroll(event: Event) {
+  const target = event.target
+  const container = containerRef.value
+  const doc = container?.ownerDocument || (typeof document !== 'undefined' ? document : null)
+  if (
+    target === doc
+    || target === doc?.documentElement
+    || target === doc?.body
+    || target === doc?.scrollingElement
+    || (container && target instanceof Node && target.contains(container))
+  ) {
+    sawPreVirtualScroll = true
+    cleanupPreVirtualScrollListener()
+  }
+}
+
+function cleanupPreVirtualScrollListener() {
+  if (!preVirtualScrollListenerAttached || typeof document === 'undefined')
+    return
+  document.removeEventListener('scroll', handlePreVirtualScroll, true)
+  preVirtualScrollListenerAttached = false
+}
+
+function attachPreVirtualScrollListener() {
+  if (
+    !isClient
+    || renderAsFragment.value
+    || virtualizationEnabled.value
+    || sawPreVirtualScroll
+    || preVirtualScrollListenerAttached
+    || typeof document === 'undefined'
+  ) {
+    return
+  }
+  document.addEventListener('scroll', handlePreVirtualScroll, { passive: true, capture: true })
+  preVirtualScrollListenerAttached = true
+}
+
+function updatePinnedNearBottomFromCleanLayout(root: HTMLElement, doc: Document, isViewportRoot: boolean) {
+  const reverseFlex = !isViewportRoot && isReverseFlexScrollRoot(root)
+  if (reverseFlex) {
+    const rawScrollTop = readLayout('preCommit.scrollTop', () => root.scrollTop)
+    pinnedNearBottom = Math.abs(rawScrollTop) <= 96
+    return
+  }
+  const scrollTop = readLayout('preCommit.scrollTop', () => getNormalizedScrollTop(root, doc, isViewportRoot))
+  if (scrollTop <= 0) {
+    pinnedNearBottom = false
+    return
+  }
+  const view = doc?.defaultView || (typeof window !== 'undefined' ? window : null)
+  const clientHeight = isViewportRoot
+    ? readLayout('preCommit.clientHeight', () => view?.innerHeight ?? doc?.documentElement?.clientHeight ?? root.clientHeight ?? 0)
+    : readLayout('preCommit.clientHeight', () => root.clientHeight)
+  const scrollHeight = isViewportRoot
+    ? readLayout('preCommit.scrollHeight', () => (doc?.scrollingElement as HTMLElement | null)?.scrollHeight ?? doc?.documentElement?.scrollHeight ?? root.scrollHeight ?? 0)
+    : readLayout('preCommit.scrollHeight', () => root.scrollHeight)
+  pinnedNearBottom = scrollHeight - scrollTop - clientHeight <= 96
+}
+
+function runPreCommitCleanRead() {
+  if (!isClient || renderAsFragment.value || !containerRef.value)
+    return
+  if (pendingHeightMeasurements.size > 0)
+    forceFlushPendingHeightMeasurements()
+  if (!sawPreVirtualScroll && !virtualizationEnabled.value) {
+    pinnedNearBottom = false
+    return
+  }
+  const root = scrollRootElement.value || resolveScrollContainer()
+  if (!root)
+    return
+  const doc = root.ownerDocument || containerRef.value.ownerDocument || document
+  const isViewportRoot = root === doc?.documentElement || root === doc?.body || root === doc?.scrollingElement
+  updatePinnedNearBottomFromCleanLayout(root, doc, isViewportRoot)
+  if (virtualizationEnabled.value) {
+    cancelCommitFocusSync()
+    cancelScheduledFocusSync()
+    syncFocusToScroll()
+  }
+}
+
+if (preCommitReadHooks && isClient && !renderAsFragment.value)
+  preCommitReadHooks.add(runPreCommitCleanRead)
+
+onMounted(() => {
+  attachPreVirtualScrollListener()
+})
 
 function cancelCommitFocusSync() {
   if (commitFocusSyncRafId != null) {
@@ -1609,6 +1707,19 @@ function cancelCommitFocusSync() {
 function scheduleCommitFocusSync() {
   if (!virtualizationEnabled.value || !isClient || pendingCommitFocusSync)
     return
+  // When the outer MarkdownRender shell runs pre-commit clean-layout reads
+  // and the user is passively pinned near the bottom during streaming,
+  // focusIndex is already updated before the commit patch; skip redundant
+  // post-commit focus-sync rAFs that would force a 2nd layout in the frame.
+  if (
+    preCommitReadHooks
+    && pinnedNearBottom
+    && contentStreamingTailActive.value
+    && effectiveFinal.value !== true
+    && !activeRestoreAnchor.value
+  ) {
+    return
+  }
   pendingCommitFocusSync = true
   if (requestFrame) {
     commitFocusSyncRafId = requestFrame(() => {
@@ -1642,6 +1753,8 @@ const {
     cancelCommitFocusSync()
     cancelScheduledFocusSync()
     syncFocusToScroll(Boolean(options?.immediate))
+    if (pinnedNearBottom && focusIndex.value < parsedNodes.value.length - 2)
+      pinnedNearBottom = false
   },
   onScroll: handleVirtualScrollRootScroll,
   requestFrame,
@@ -2488,16 +2601,20 @@ provide(
 
 function getVisibleDomHeight(preMeasuredHeight?: number) {
   // Prefer the total captured by the same-pass measureTrackedNodeHeights()
-  // scan: reusing those readings skips a second
-  // full offsetHeight sweep of nodeContentElements within the same emission.
-  // Fall back to a fresh DOM scan when this frame skipped the full pass.
+  // scan, or already-recorded ResizeObserver heights, skipping redundant
+  // offsetHeight sweeps on every virtual metrics poll.
   if (preMeasuredHeight !== undefined)
     return preMeasuredHeight
 
   let total = 0
 
-  for (const el of nodeContentElements.values())
-    total += readLayout('getVisibleDomHeight.offsetHeight', () => el.offsetHeight)
+  for (const [index, el] of nodeContentElements) {
+    const knownHeight = pendingHeightMeasurements.get(index)?.height ?? nodeHeights[index]
+    if (typeof knownHeight === 'number' && Number.isFinite(knownHeight) && knownHeight > 0)
+      total += knownHeight
+    else
+      total += readLayout('getVisibleDomHeight.offsetHeight', () => el.offsetHeight)
+  }
 
   return total
 }
@@ -2505,11 +2622,15 @@ function getVisibleDomHeight(preMeasuredHeight?: number) {
 function getVirtualizedDomLogicalHeight() {
   let total = topSpacerHeight.value + bottomSpacerHeight.value
 
-  for (const el of nodeSlotElements.values()) {
+  for (const [index, el] of nodeSlotElements) {
     if (!el)
       continue
 
-    total += Math.max(0, readLayout('getVirtualizedDomLogicalHeight.offsetHeight', () => el.offsetHeight || 0))
+    const knownHeight = pendingHeightMeasurements.get(index)?.height ?? nodeHeights[index]
+    if (typeof knownHeight === 'number' && Number.isFinite(knownHeight) && knownHeight > 0)
+      total += knownHeight
+    else
+      total += Math.max(0, readLayout('getVirtualizedDomLogicalHeight.offsetHeight', () => el.offsetHeight || 0))
   }
 
   return Math.ceil(Math.max(0, total))
@@ -4663,14 +4784,19 @@ function scheduleFinalHeightConvergence() {
   if (!isClient || !effectiveFinal.value || !nodeContentElements.size)
     return
 
-  // ResizeObserver covers layout changes without element re-registration. If
-  // it is unavailable, keep all fallback convergence rounds.
+  // ResizeObserver covers layout changes without element re-registration. When
+  // native ResizeObserver is active in real browsers, only measure elements
+  // without a recorded height to avoid a 220-node post-final offsetHeight sweep.
   clearFinalHeightConvergenceTimers()
+  const hasNativeObserver = Boolean(nodeContentResizeObserver) && !isResizeObserverTestFallbackEnv()
   for (const delay of nodeContentResizeObserver ? [80] : [80, 240, 640]) {
     const timer = scheduleHeightSettlingTimer(delay, () => {
       for (const [index, el] of nodeContentElements) {
-        if (el)
-          measureNodeHeight(index, el)
+        if (!el)
+          continue
+        if (hasNativeObserver && nodeHeights[index] > 0)
+          continue
+        measureNodeHeight(index, el)
       }
     }, 'final')
 
@@ -4940,6 +5066,10 @@ const {
       resetRenderedItemCaches()
     mountedNodeKeys.clear()
     liveMountedContentEls.clear()
+    pinnedNearBottom = false
+    sawPreVirtualScroll = false
+    cleanupPreVirtualScrollListener()
+    attachPreVirtualScrollListener()
     markFallbackHeightPrefixDirty()
     resetVirtualMetricsEventDedupes()
     if (total > 0)
@@ -4969,6 +5099,7 @@ watch(
     setupScrollListener()
 
     if (virtualized) {
+      cleanupPreVirtualScrollListener()
       if (contentStreamingTailActive.value)
         scheduleCommitFocusSync()
       else
@@ -5130,6 +5261,17 @@ watch(
 watch(
   [focusIndex, maxLiveNodesResolved, liveNodeBufferResolved, () => parsedNodes.value.length, virtualizationEnabled],
   () => {
+    if (
+      virtualizationEnabled.value
+      && pinnedNearBottom
+      && contentStreamingTailActive.value
+      && effectiveFinal.value !== true
+      && !activeRestoreAnchor.value
+    ) {
+      const lastIndex = Math.max(0, parsedNodes.value.length - 1)
+      if (focusIndex.value < lastIndex)
+        focusIndex.value = lastIndex
+    }
     updateLiveRange()
   },
   { immediate: true },
@@ -5645,6 +5787,8 @@ onBeforeUnmount(() => {
   clearActiveVirtualBottomAnchor()
   clearVirtualMetricsSchedule()
   cleanupScrollListener()
+  cleanupPreVirtualScrollListener()
+  preCommitReadHooks?.delete(runPreCommitCleanRead)
   cancelCommitFocusSync()
   cancelScheduledFocusSync()
   resetEstimatedNodeHeightCache()

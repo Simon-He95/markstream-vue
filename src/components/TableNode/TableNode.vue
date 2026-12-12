@@ -88,7 +88,7 @@ provide('markstreamShowTooltips', computed(() => props.showTooltips))
 provide('markstreamFade', computed(() => props.fade))
 
 const customComponents = useCustomNodeComponents(() => props.customId)
-const canCacheTable = inject<(node: TableNode) => boolean>('markstreamCanCacheTable')
+const canCacheTable = inject<((node: TableNode) => boolean) | undefined>('markstreamCanCacheTable', undefined)
 // Only renderer-owned parser snapshots guarantee that an unchanged row reference has unchanged cells.
 const cacheParsedRows = computed(() => canCacheTable?.(props.node) === true)
 const hasTextOverride = computed(() =>

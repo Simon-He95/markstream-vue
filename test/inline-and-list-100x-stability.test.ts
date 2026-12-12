@@ -516,6 +516,24 @@ describe('100x inline, list, table, and code-block stability', () => {
     }
   })
 
+  it('mounts a standalone TableNode without a missing-injection warning', () => {
+    const source = '| Header |\n| --- |\n| Body |'
+    const node = parseMarkdownToStructure(source, getMarkdown('standalone-table'), { final: true })[0]
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mount(TableNode, {
+      props: { node: node as InstanceType<typeof TableNode>['$props']['node'], indexKey: 'standalone' },
+    })
+
+    try {
+      expect(wrapper.get('td').text()).toBe('Body')
+      expect(warn.mock.calls.flat().join('\n')).not.toContain('markstreamCanCacheTable')
+    }
+    finally {
+      wrapper.unmount()
+      warn.mockRestore()
+    }
+  })
+
   it('updates reactive header and body text leaves in a final MarkdownRender table', async () => {
     const source = '| Header | Heading |\n| --- | --- |\n| initial | cell |'
     const node = parseMarkdownToStructure(source, getMarkdown('reactive-table-text'), { final: true })[0] as ParsedTableNode

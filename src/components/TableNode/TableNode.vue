@@ -91,8 +91,6 @@ const customComponents = useCustomNodeComponents(() => props.customId)
 const canCacheTable = inject<(node: TableNode) => boolean>('markstreamCanCacheTable')
 // Only renderer-owned parser snapshots guarantee that an unchanged row reference has unchanged cells.
 const cacheParsedRows = computed(() => canCacheTable?.(props.node) === true)
-const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
-const mountedFinal = inheritedTextFinal?.value === true
 const hasTextOverride = computed(() =>
   Boolean((customComponents.value as any).text),
 )
@@ -100,7 +98,7 @@ const hasParagraphOverride = computed(() =>
   Boolean((customComponents.value as any).paragraph),
 )
 function canRenderPlainTextCell() {
-  return (props.fade === false || (mountedFinal && cacheParsedRows.value)) && !hasTextOverride.value
+  return props.fade === false && !hasTextOverride.value
 }
 
 const simpleCellCache = new WeakMap<TableCellNode, {

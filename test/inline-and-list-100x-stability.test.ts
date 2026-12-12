@@ -547,7 +547,7 @@ describe('100x inline, list, table, and code-block stability', () => {
 
   it('renders plain cells from Markdown content without mounting text components', async () => {
     const wrapper = mount(MarkdownRender, {
-      props: { content: '| Header |\n| --- |\n| Body |', final: true, fade: true },
+      props: { content: '| Header |\n| --- |\n| Body |', final: true, fade: false },
     })
 
     try {
@@ -555,6 +555,41 @@ describe('100x inline, list, table, and code-block stability', () => {
       expect(wrapper.get('th .text-node').text()).toBe('Header')
       expect(wrapper.get('td .text-node').text()).toBe('Body')
       expect(wrapper.findComponent(TextNode).exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([true, false])('resumes table cell fades when a final table starts streaming (same commit: %s)', async (sameCommit) => {
+    const source = '| Header | Title |\n| --- | --- |\n| initial | cell |'
+    const wrapper = mount(MarkdownRender, {
+      props: {
+        content: source,
+        final: true,
+        fade: true,
+        typewriter: true,
+        smoothStreaming: false,
+        parseCoalesceMs: 0,
+        viewportPriority: false,
+        deferNodesUntilVisible: false,
+        batchRendering: false,
+      },
+    })
+
+    try {
+      await flushAll()
+      const table = wrapper.get('table').element
+      if (!sameCommit) {
+        await wrapper.setProps({ final: false })
+        await flushAll()
+      }
+      await wrapper.setProps({ content: source.replace('cell |', 'cell expanded |'), final: false })
+      await flushAll()
+      expect(wrapper.get('table').element).toBe(table)
+      const cell = wrapper.findAll('td')[1]!
+      expect(cell.text()).toBe('cell expanded')
+      expect(cell.get('.text-node-stream-delta').text()).toBe('expanded')
     }
     finally {
       wrapper.unmount()

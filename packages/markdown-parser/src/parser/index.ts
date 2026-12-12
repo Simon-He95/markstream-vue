@@ -1,7 +1,9 @@
 import type { MarkdownIt } from '../markdown-it-types'
-import type { MarkdownToken, ParsedNode, ParseOptions } from '../types'
+import type { ListItemNode, ListNode, MarkdownToken, ParsedNode, ParseOptions } from '../types'
 import type { DetailsBlockBoundaryRecord, HtmlStructureContext } from './html/structure'
+import type { LinkifyDemotionContext } from './linkifyHeuristics'
 import type { ParseContext } from './parse-context'
+import type { ParserRuntime } from './runtime'
 import { parseStandaloneHtmlDocument } from './html/source-scanner'
 import {
   combineStructuredDetailsHtmlBlocks,
@@ -10,11 +12,17 @@ import {
   structureGenericHtmlBlockChildren,
 } from './html/structure'
 import { parseInlineTokens } from './inline-parsers'
+import { createLinkifyDemotionContextTracker } from './linkifyHeuristics'
 import { createSourceMapFromOffsets } from './node-source-map'
 import { applyPostTransformNodes, finalizeHtmlBlockLoading } from './nodes/finalize-nodes'
 import { getInternalNodeSourceRange, processTokensWithContext } from './nodes/token-to-nodes'
 import { createParseContext, ensureParseContext } from './parse-context'
-import { processTopLevelTokensWithReuse, reuseFinalizedStreamNodes } from './reuse/structured-node-reuse'
+import {
+  areTokensFinalInvariant,
+  hasNoLoadingDescendants,
+  processTopLevelTokensWithReuse,
+  reuseFinalizedStreamNodes,
+} from './reuse/structured-node-reuse'
 import { computeSourceLineOffsets, getCachedSourceLineOffsets, getParserRuntime } from './runtime'
 import { createSourceLineMapper } from './source-line-mapper'
 import { getSafeMarkdown } from './streaming/safe-markdown'
@@ -91,7 +99,7 @@ function resolveValidateLink(md: MarkdownIt, options: ParseOptions) {
     ?? (typeof mdAny.validateLink === 'function' ? mdAny.validateLink : undefined)
 }
 
-function parseMarkdownWithContext(markdown: string, inputContext: ParseContext): ParsedNode[] {
+function parseMarkdownWithContext(markdown: string, inputContext: ParseContext, skipStandaloneHtml = false): ParsedNode[] {
   const runtime = inputContext.runtime!
   const md = inputContext.markdownIt!
   const options: ParseContext = {
@@ -116,7 +124,7 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext):
   if (timing)
     addTiming(timing, 'safeMarkdownMs', getParserNow() - parseStartedAt)
 
-  const standaloneHtmlDocument = !options.isFragment && runtime.safeMarkdown?.cannotBeStandaloneHtml
+  const standaloneHtmlDocument = skipStandaloneHtml || (!options.isFragment && runtime.safeMarkdown?.cannotBeStandaloneHtml)
     ? null
     : parseStandaloneHtmlDocument(safeMarkdown)
   if (standaloneHtmlDocument) {
@@ -484,6 +492,310 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext):
   return finishTimedParse(result, timing, parseStartedAt)
 }
 
+function isBlankLineEndingAt(source: string, offset: number) {
+  if (offset < 2 || offset > source.length || source.charCodeAt(offset - 1) !== 10)
+    return false
+  let i = offset - 2
+  if (i >= 0 && source.charCodeAt(i) === 13)
+    i--
+  while (i >= 0 && (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9))
+    i--
+  return i >= 0 && source.charCodeAt(i) === 10
+}
+
+function isBlankLineStartingAt(source: string, offset: number) {
+  if (offset < 1 || offset >= source.length || source.charCodeAt(offset - 1) !== 10)
+    return false
+  let i = offset
+  while (i < source.length && (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9))
+    i++
+  if (i < source.length && source.charCodeAt(i) === 13)
+    i++
+  return i < source.length && source.charCodeAt(i) === 10
+}
+
+function isGroundStateBlankCutOffset(source: string, offset: number) {
+  return offset > 0
+    && offset < source.length
+    && source.charCodeAt(offset - 1) === 10
+    && (isBlankLineEndingAt(source, offset) || isBlankLineStartingAt(source, offset))
+}
+
+function areAllNodesFinalSafe(nodes: ReadonlyArray<ParsedNode>, start: number, end: number) {
+  for (let i = start; i < end; i++) {
+    if (!hasNoLoadingDescendants(nodes[i]))
+      return false
+  }
+  return true
+}
+
+function computeVerifiedReusePrefixCount(
+  result: ReadonlyArray<ParsedNode>,
+  prevReturned: ReadonlyArray<ParsedNode> | undefined,
+  maxCount: number,
+) {
+  if (!prevReturned || maxCount <= 0)
+    return 0
+  const limit = Math.min(maxCount, result.length, prevReturned.length)
+  let count = 0
+  while (count < limit && result[count] === prevReturned[count])
+    count++
+  return count
+}
+
+function tryIncrementalFinalCommit(
+  runtime: ParserRuntime,
+  sourceMarkdown: string,
+  context: ParseContext,
+  timing: ParseTimingMetrics | undefined,
+  startedAt: number,
+): ParsedNode[] | undefined {
+  const md = runtime.markdownIt
+  const mdState = md as unknown as Record<string, unknown>
+  if (
+    context.final !== true
+    || context.isFragment
+    || context.reuseStableTopLevelNodes !== true
+    || context.preTransformTokens
+    || context.postTransformTokens
+    || context.postTransformNodes
+    || context.includeSourceMap === true
+    || mdState.__markstreamHasCustomParserExtensions === true
+    || runtime.tokenizerHasFootnoteSyntax
+    || runtime.tokenizerHasRefDefSyntax
+  ) {
+    return undefined
+  }
+
+  const prevSafe = runtime.safeMarkdown
+  const prevStruct = runtime.structuredStream
+  const prevReturned = runtime.lastReturnedTopLevelNodes
+  if (
+    !prevSafe
+    || !prevStruct
+    || !prevReturned
+    || sourceMarkdown.length < prevSafe.source.length
+    || !runtime.sourceExtends(prevSafe.source, sourceMarkdown)
+  ) {
+    return undefined
+  }
+
+  const appendScanFrom = Math.max(0, prevSafe.source.length - 2)
+  if (
+    sourceMarkdown.includes(']:', appendScanFrom)
+    || sourceMarkdown.includes('[^', appendScanFrom)
+    || sourceMarkdown.includes('^[', appendScanFrom)
+  ) {
+    return undefined
+  }
+
+  // Case 1: Growing-list settled items 0..K-3 (growing-list)
+  const growing = runtime.growingListPrefix
+  if (
+    growing
+    && !context.customHtmlTags?.length
+    && growing.cutCharOffset > 0
+    && growing.cutCharOffset < sourceMarkdown.length
+    && prevSafe.safeMarkdown.length >= growing.cutCharOffset
+    && prevSafe.safeMarkdown.slice(0, growing.cutCharOffset) === sourceMarkdown.slice(0, growing.cutCharOffset)
+    && prevReturned.length === prevStruct.nodes.length
+    && prevReturned.length > 0
+  ) {
+    const listNodeIdx = prevReturned.length - 1
+    const prevList = prevReturned[listNodeIdx] as ListNode | undefined
+    if (
+      prevList?.type === 'list'
+      && prevStruct.groupStarts[listNodeIdx] === growing.listOpenTokenIndex
+    ) {
+      const frozenItemOpenTokens: MarkdownToken[] = []
+      for (let t = growing.listOpenTokenIndex + 1; t < growing.cutTokenIndex; t++) {
+        const tok = growing.assembledTokens[t] as unknown as MarkdownToken | undefined
+        if (tok && tok.level === 1 && tok.type === 'list_item_open')
+          frozenItemOpenTokens.push(tok)
+      }
+      const frozenCount = frozenItemOpenTokens.length
+      if (
+        frozenCount > 0
+        && frozenCount < prevList.items.length
+        && areTokensFinalInvariant(growing.assembledTokens, 0, growing.cutTokenIndex)
+        && areAllNodesFinalSafe(prevReturned, 0, listNodeIdx)
+        && areAllNodesFinalSafe(prevList.items, 0, frozenCount)
+      ) {
+        const prefixNodes = prevReturned.slice(0, listNodeIdx)
+        const frozenItems: ListItemNode[] = prevList.items.slice(0, frozenCount)
+        const prevListType = growing.listOpenToken.type
+        const prevListMarkup = growing.listOpenToken.markup
+        const prevListOrdered = prevList.ordered
+        const prevListStart = prevList.start
+        const cutCharOffset = growing.cutCharOffset
+        const seedBeforeList = listNodeIdx > 0 ? prevStruct.contexts?.[listNodeIdx - 1] : undefined
+        const stickyTracker = createLinkifyDemotionContextTracker(
+          seedBeforeList ? ({ ...context, linkifyDemotionSeedContext: seedBeforeList } as ParseContext) : context,
+          true,
+        )
+        for (let idx = 0; idx < frozenCount; idx++) {
+          const cached = runtime.listItemNodeCache.get(frozenItemOpenTokens[idx]!)
+          if (cached) {
+            for (let r = 0; r < cached.triggerRaws.length; r++)
+              stickyTracker.remember(cached.triggerRaws[r])
+          }
+          else {
+            const children = frozenItems[idx]!.children
+            for (let c = 0; c < children.length; c++)
+              stickyTracker.remember(children[c]!.raw)
+          }
+        }
+        const tailSeedLinkify: LinkifyDemotionContext | undefined = stickyTracker.snapshot()
+
+        // Snapshot complete — reset stream & runtime caches BEFORE final tail parse (Guardrail #1).
+        runtime.resetDocument(true)
+
+        const tailSource = sourceMarkdown.slice(cutCharOffset)
+        const tailSafe = getSafeMarkdown(runtime, tailSource, true, { ...context, isFragment: true })
+        const tailTokens = md.parse(tailSafe, { __markstreamFinal: true }) as unknown as MarkdownToken[]
+        if (
+          Array.isArray(tailTokens)
+          && tailTokens.length >= 3
+          && tailTokens[0]?.type === prevListType
+          && tailTokens[0]?.markup === prevListMarkup
+        ) {
+          const tailProcessContext: ParseContext = {
+            ...context,
+            isFragment: true,
+            disableStreamParse: true,
+            disableStructuredReuse: true,
+            sourceMarkdown: tailSafe,
+            sourceLineOffsets: computeSourceLineOffsets(tailSafe),
+            customHtmlBlockCursor: 0,
+            linkifyDemotionSeedContext: tailSeedLinkify,
+          }
+          const tailNodes = processTokensWithTiming(tailTokens, tailProcessContext, timing)
+          if (tailNodes.length > 0 && tailNodes[0]?.type === 'list') {
+            const tailList = tailNodes[0] as ListNode
+            const mergedItems = frozenItems.concat(tailList.items)
+            let mergedRaw = ''
+            if (mergedItems.length > 0) {
+              mergedRaw = mergedItems[0]!.raw
+              for (let idx = 1; idx < mergedItems.length; idx++)
+                mergedRaw += `\n${mergedItems[idx]!.raw}`
+            }
+            const mergedList: ListNode = {
+              type: 'list',
+              ordered: prevListOrdered,
+              start: prevListStart,
+              items: mergedItems,
+              raw: mergedRaw,
+            }
+            const extraTail = tailNodes.slice(1)
+            if (extraTail.length > 0)
+              finalizeHtmlBlockLoading(extraTail)
+            const finalResult = prefixNodes.concat([mergedList], extraTail)
+            const verifiedPrefix = computeVerifiedReusePrefixCount(finalResult, prevReturned, prefixNodes.length)
+            mdState.__markstreamLastReusePrefixCount = verifiedPrefix
+            addTiming(timing, 'processTokensReusedTopLevelNodes', prefixNodes.length)
+            return finishTimedParse(finalResult, timing, startedAt)
+          }
+        }
+
+        // Tail shape diverged unexpectedly — fall back cleanly to full cold final parse.
+        return parseMarkdownWithContext(sourceMarkdown, context)
+      }
+    }
+  }
+
+  // Case 2A: Settled HTML / <details> prefix (custom-html)
+  const settledHtml = runtime.settledHtmlPrefix
+  if (
+    settledHtml
+    && settledHtml.prePassCount > 0
+    && settledHtml.postPassNodes.length > 0
+    && settledHtml.sourceCursorEnd > 0
+    && settledHtml.sourceCursorEnd < sourceMarkdown.length
+    && settledHtml.includeSourceMap === false
+    && settledHtml.customHtmlTags === (context.customHtmlTags ?? []).join('\0')
+    && settledHtml.requireClosingStrong === context.requireClosingStrong
+    && settledHtml.validateLink === context.validateLink
+    && prevSafe.safeMarkdown.length >= settledHtml.sourceCursorEnd
+    && prevSafe.safeMarkdown.slice(0, settledHtml.sourceCursorEnd) === sourceMarkdown.slice(0, settledHtml.sourceCursorEnd)
+    && isGroundStateBlankCutOffset(sourceMarkdown, settledHtml.sourceCursorEnd)
+  ) {
+    const cutTokenEnd = prevStruct.groupStarts[settledHtml.prePassCount] ?? prevStruct.tokenCount
+    if (
+      cutTokenEnd > 0
+      && areTokensFinalInvariant(prevStruct.tokens, 0, cutTokenEnd, true)
+      && areAllNodesFinalSafe(settledHtml.postPassNodes, 0, settledHtml.postPassNodes.length)
+    ) {
+      const prefixNodes = settledHtml.postPassNodes.slice()
+      const cutRawOffset = settledHtml.sourceCursorEnd
+      const seedLinkifyContext = prevStruct.contexts?.[settledHtml.prePassCount - 1]
+
+      runtime.resetDocument(true)
+
+      const tailSource = sourceMarkdown.slice(cutRawOffset)
+      const tailContext: ParseContext = {
+        ...context,
+        disableStreamParse: true,
+        disableStructuredReuse: true,
+        linkifyDemotionSeedContext: seedLinkifyContext,
+      }
+      const tailNodes = parseMarkdownWithContext(tailSource, tailContext, true)
+      const finalResult = prefixNodes.concat(tailNodes)
+      const verifiedPrefix = computeVerifiedReusePrefixCount(finalResult, prevReturned, prefixNodes.length)
+      mdState.__markstreamLastReusePrefixCount = verifiedPrefix
+      addTiming(timing, 'processTokensReusedTopLevelNodes', prefixNodes.length)
+      return finishTimedParse(finalResult, timing, startedAt)
+    }
+  }
+
+  // Case 2B: Settled non-HTML top-level block prefix (prose-long, mixed-rich)
+  const settledBlock = runtime.settledBlockPrefix
+  if (
+    settledBlock
+    && !settledHtml
+    && settledBlock.cutCharOffset > 0
+    && settledBlock.cutCharOffset < sourceMarkdown.length
+    && prevSafe.safeMarkdown.length >= settledBlock.cutCharOffset
+    && prevSafe.safeMarkdown.slice(0, settledBlock.cutCharOffset) === sourceMarkdown.slice(0, settledBlock.cutCharOffset)
+    && isGroundStateBlankCutOffset(sourceMarkdown, settledBlock.cutCharOffset)
+    && prevReturned.length === prevStruct.nodes.length
+  ) {
+    let prefixGroupCount = -1
+    for (let g = prevStruct.groupStarts.length - 1; g >= 1; g--) {
+      if (prevStruct.groupStarts[g] === settledBlock.cutTokenCount) {
+        prefixGroupCount = g
+        break
+      }
+    }
+    if (
+      prefixGroupCount > 0
+      && areTokensFinalInvariant(prevStruct.tokens, 0, settledBlock.cutTokenCount)
+      && areAllNodesFinalSafe(prevReturned, 0, prefixGroupCount)
+    ) {
+      const prefixNodes = prevReturned.slice(0, prefixGroupCount)
+      const cutRawOffset = settledBlock.cutCharOffset
+      const seedLinkifyContext = prevStruct.contexts?.[prefixGroupCount - 1]
+
+      runtime.resetDocument(true)
+
+      const tailSource = sourceMarkdown.slice(cutRawOffset)
+      const tailContext: ParseContext = {
+        ...context,
+        disableStreamParse: true,
+        disableStructuredReuse: true,
+        linkifyDemotionSeedContext: seedLinkifyContext,
+      }
+      const tailNodes = parseMarkdownWithContext(tailSource, tailContext, true)
+      const finalResult = prefixNodes.concat(tailNodes)
+      const verifiedPrefix = computeVerifiedReusePrefixCount(finalResult, prevReturned, prefixNodes.length)
+      mdState.__markstreamLastReusePrefixCount = verifiedPrefix
+      addTiming(timing, 'processTokensReusedTopLevelNodes', prefixNodes.length)
+      return finishTimedParse(finalResult, timing, startedAt)
+    }
+  }
+
+  return undefined
+}
+
 export function parseMarkdownToStructure(
   markdown: string,
   md: MarkdownIt,
@@ -516,14 +828,29 @@ export function parseMarkdownToStructure(
     const reuseStartedAt = options.parserMetrics ? getParserNow() : 0
     const reused = reuseFinalizedStreamNodes(runtime, sourceMarkdown, context)
     if (reused) {
+      const verifiedReuse = computeVerifiedReusePrefixCount(reused, runtime.lastReturnedTopLevelNodes, reused.length)
+      mdState.__markstreamLastReusePrefixCount = verifiedReuse
       addTiming(options.parserMetrics, 'processTokensReusedTopLevelNodes', reused.length)
       runtime.resetStreamOnly()
       if (options.debug)
         console.log('Parsed Markdown Tree Structure:', reused)
       return finishTimedParse(reused, options.parserMetrics, reuseStartedAt)
     }
-    if (options.final === true && !context.isFragment && runtime.safeMarkdown)
+    if (options.final === true && !context.isFragment && runtime.safeMarkdown) {
+      const incrementalFinal = tryIncrementalFinalCommit(
+        runtime,
+        sourceMarkdown,
+        context,
+        options.parserMetrics,
+        reuseStartedAt,
+      )
+      if (incrementalFinal) {
+        if (options.debug)
+          console.log('Parsed Markdown Tree Structure:', incrementalFinal)
+        return incrementalFinal
+      }
       runtime.resetDocument(true)
+    }
     return parseMarkdownWithContext(sourceMarkdown, context)
   }
   finally {

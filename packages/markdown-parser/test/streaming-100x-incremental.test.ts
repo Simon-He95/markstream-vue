@@ -90,7 +90,10 @@ describe('100x incremental streaming parser optimizations', () => {
       final: true,
       reuseStableTopLevelNodes: true,
     })
-    expect(getReusePrefixCount(md)).toBe(0)
+    const finalReuse = getReusePrefixCount(md)
+    expect(finalReuse).toBeGreaterThan(0)
+    for (let i = 0; i < finalReuse; i++)
+      expect(finalNodes[i]).toBe(prevNodes[i])
     const coldFinal = parseMarkdownToStructure(fullDoc, coldMd, { streamParse: false, final: true })
     expect(finalNodes).toEqual(coldFinal)
   })
@@ -369,7 +372,10 @@ describe('100x incremental streaming parser optimizations', () => {
       customHtmlTags,
       reuseStableTopLevelNodes: true,
     })
-    expect(getReusePrefixCount(md)).toBe(0)
+    const finalReuse = getReusePrefixCount(md)
+    expect(finalReuse).toBeGreaterThan(15)
+    for (let i = 0; i < finalReuse; i++)
+      expect(finalNodes[i]).toBe(prevNodes[i])
     expect(finalNodes).toEqual(parseMarkdownToStructure(fullDoc, coldMd, { streamParse: false, final: true, customHtmlTags }))
   })
 
@@ -407,10 +413,25 @@ describe('100x incremental streaming parser optimizations', () => {
     })
     expect(getReusePrefixCount(md)).toBe(0)
 
-    // Final parse forces 0 and clears all document caches
-    parseMarkdownToStructure(second, md, { streamParse: true, final: false, reuseStableTopLevelNodes: true })
-    parseMarkdownToStructure(`${second}Done.\n`, md, { streamParse: true, final: true, reuseStableTopLevelNodes: true })
-    expect(getReusePrefixCount(md)).toBe(0)
+    // Final parse with closed prefix reuses prefix, still calls md.stream.reset(), and clears all document caches
+    const stream = (md as unknown as { stream?: { reset?: () => void } }).stream
+    const originalReset = stream?.reset?.bind(stream)
+    let resetCalls = 0
+    if (stream && originalReset) {
+      stream.reset = () => {
+        resetCalls++
+        return originalReset()
+      }
+    }
+    const streamedBeforeFinal = parseMarkdownToStructure(second, md, { streamParse: true, final: false, reuseStableTopLevelNodes: true })
+    const streamedAgain = parseMarkdownToStructure(`${second}Paragraph 5.\n\n`, md, { streamParse: true, final: false, reuseStableTopLevelNodes: true })
+    expect(streamedBeforeFinal.length).toBeGreaterThan(0)
+    const finalized = parseMarkdownToStructure(`${second}Paragraph 5.\n\nDone.\n`, md, { streamParse: true, final: true, reuseStableTopLevelNodes: true })
+    expect(resetCalls).toBeGreaterThan(0)
+    const finalReuse = getReusePrefixCount(md)
+    expect(finalReuse).toBeGreaterThan(0)
+    for (let i = 0; i < finalReuse; i++)
+      expect(finalized[i]).toBe(streamedAgain[i])
     const runtime = getParserRuntime(md)
     expect(runtime.settledBlockPrefix).toBeUndefined()
     expect(runtime.growingListPrefix).toBeUndefined()
@@ -418,7 +439,64 @@ describe('100x incremental streaming parser optimizations', () => {
     expect(runtime.tableRowCache.size).toBe(0)
     expect(runtime.lastReturnedTopLevelNodes).toBeUndefined()
 
+    // Non-append final parse forces reusePrefix = 0
+    parseMarkdownToStructure('Completely replaced final content.\n', md, { streamParse: true, final: true, reuseStableTopLevelNodes: true })
+    expect(getReusePrefixCount(md)).toBe(0)
+
     // disposeParserRuntime clears cleanly
     disposeParserRuntime(md)
+  })
+
+  it('finalizes growing list incrementally keeping settled ListItemNode identity and stream.reset() contract', () => {
+    const md = getMarkdown('streaming-100x-growing-list-final')
+    const coldMd = getMarkdown('streaming-100x-growing-list-final')
+    const stream = (md as unknown as { stream?: { reset?: () => void } }).stream
+    const originalReset = stream?.reset?.bind(stream)
+    let resetCalls = 0
+    if (stream && originalReset) {
+      stream.reset = () => {
+        resetCalls++
+        return originalReset()
+      }
+    }
+
+    const lines = ['# Finalized List\n']
+    for (let i = 1; i <= 30; i++) {
+      lines.push(`- Item **#${i}**: verify \`stage_${i}\` with [link-${i}](https://example.com/${i}) and $5.99.`)
+      if (i % 10 === 0)
+        lines.push(`  - Sub-item ${i}.a nested detail.`)
+    }
+    const fullDoc = `${lines.join('\n')}\n`
+
+    let prevNodes: ParsedNode[] = []
+    for (let offset = 0; offset < fullDoc.length; offset += 24) {
+      const slice = fullDoc.slice(0, Math.min(fullDoc.length, offset + 24))
+      prevNodes = parseMarkdownToStructure(slice, md, {
+        streamParse: true,
+        final: false,
+        reuseStableTopLevelNodes: true,
+      })
+    }
+
+    const prevList = prevNodes.find(n => n.type === 'list') as ListNode
+    const finalNodes = parseMarkdownToStructure(fullDoc, md, {
+      streamParse: true,
+      final: true,
+      reuseStableTopLevelNodes: true,
+    })
+    const coldFinal = parseMarkdownToStructure(fullDoc, coldMd, { streamParse: false, final: true })
+
+    expect(resetCalls).toBeGreaterThan(0)
+    expect(finalNodes).toEqual(coldFinal)
+    expect(getReusePrefixCount(md)).toBe(1)
+    expect(finalNodes[0]).toBe(prevNodes[0])
+
+    const finalList = finalNodes.find(n => n.type === 'list') as ListNode
+    let reusedItems = 0
+    for (let i = 0; i < prevList.items.length - 2; i++) {
+      if (finalList.items[i] === prevList.items[i])
+        reusedItems++
+    }
+    expect(reusedItems).toBeGreaterThanOrEqual(prevList.items.length - 3)
   })
 })

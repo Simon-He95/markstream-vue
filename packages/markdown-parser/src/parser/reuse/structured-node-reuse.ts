@@ -74,6 +74,107 @@ const FINAL_INVARIANT_BLOCK_TOKENS = new Set([
   'blockquote_close',
 ])
 
+const FINAL_UNSAFE_INLINE_TEXT_RE = /[\\`*_~[\]]|<[a-z/!?]|\$(?!\d)|\(\s*$/i
+
+export function hasNoLoadingDescendants(node: ParsedNode | undefined): boolean {
+  if (!node || typeof node !== 'object')
+    return true
+  const fields = node as ParsedNode & {
+    loading?: boolean
+    children?: ParsedNode[]
+    items?: ParsedNode[]
+    rows?: ParsedNode[]
+    header?: ParsedNode
+    cells?: ParsedNode[]
+  }
+  if (fields.loading === true)
+    return false
+  if (Array.isArray(fields.children)) {
+    for (let i = 0; i < fields.children.length; i++) {
+      if (!hasNoLoadingDescendants(fields.children[i]))
+        return false
+    }
+  }
+  if (Array.isArray(fields.items)) {
+    for (let i = 0; i < fields.items.length; i++) {
+      if (!hasNoLoadingDescendants(fields.items[i]))
+        return false
+    }
+  }
+  if (Array.isArray(fields.rows)) {
+    for (let i = 0; i < fields.rows.length; i++) {
+      if (!hasNoLoadingDescendants(fields.rows[i]))
+        return false
+    }
+  }
+  if (fields.header && !hasNoLoadingDescendants(fields.header))
+    return false
+  if (Array.isArray(fields.cells)) {
+    for (let i = 0; i < fields.cells.length; i++) {
+      if (!hasNoLoadingDescendants(fields.cells[i]))
+        return false
+    }
+  }
+  return true
+}
+
+function areInlineTokenChildrenFinalInvariant(
+  children: MarkdownToken[] | null | undefined,
+  allowHtmlBlockLoading = false,
+): boolean {
+  if (!Array.isArray(children))
+    return true
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]
+    if (!child)
+      continue
+    if ((child as { loading?: boolean }).loading === true && !(allowHtmlBlockLoading && child.type === 'html_block'))
+      return false
+    if (child.meta?.unclosed === true)
+      return false
+    if (child.type === 'text') {
+      const content = String(child.content ?? '')
+      if (FINAL_UNSAFE_INLINE_TEXT_RE.test(content))
+        return false
+    }
+    else if (child.type === 'html_inline') {
+      const content = String(child.content ?? '')
+      if (!content.includes('>'))
+        return false
+    }
+    else if (child.type === 'link') {
+      const origin = readSyntheticLinkOrigin(child)
+      if (origin !== 'explicit' && origin !== 'linkify' && origin !== 'autolink')
+        return false
+    }
+    if (Array.isArray(child.children) && !areInlineTokenChildrenFinalInvariant(child.children as MarkdownToken[], allowHtmlBlockLoading))
+      return false
+  }
+  return true
+}
+
+export function areTokensFinalInvariant(
+  tokens: ReadonlyArray<Token | MarkdownToken>,
+  start: number,
+  end: number,
+  allowHtmlBlockLoading = false,
+): boolean {
+  for (let i = start; i < end; i++) {
+    const token = tokens[i] as MarkdownToken | undefined
+    if (!token)
+      continue
+    if (token.loading === true && !(allowHtmlBlockLoading && token.type === 'html_block'))
+      return false
+    if (token.meta?.unclosed === true)
+      return false
+    if (token.type === 'inline') {
+      if (!areInlineTokenChildrenFinalInvariant(token.children as MarkdownToken[] | null, allowHtmlBlockLoading))
+        return false
+    }
+  }
+  return true
+}
+
 export function reuseFinalizedStreamNodes(runtime: ParserRuntime, source: string, options: ParseContext) {
   const previous = runtime.structuredStream
   if (!previous || options.final !== true || options.isFragment

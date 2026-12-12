@@ -49,34 +49,13 @@ function rendersCustomNode(): boolean {
   return Boolean((overrides as any)[type])
 }
 
-function getHtmlPolicy(): HtmlPolicy {
-  return inheritedHtmlPolicy?.value ?? 'safe'
-}
-
 function getNestedRendererProps(): Partial<NodeRendererProps> {
   const inherited = inheritedNestedRendererProps?.value ?? {}
   return {
     ...inherited,
     customId: props.customId ?? inherited.customId,
-    htmlPolicy: getHtmlPolicy(),
+    htmlPolicy: inheritedHtmlPolicy?.value ?? 'safe',
   }
-}
-
-function getCustomAttrs() {
-  return getCustomNodeAttrs(props.node as any, getHtmlPolicy())
-}
-
-function hasSlotChildren(): boolean {
-  const children = (props.node as any).children
-  return Array.isArray(children) && children.length > 0
-}
-
-function getSlotContent(): string {
-  return String((props.node as any).content ?? '')
-}
-
-function getFallbackText(): string {
-  return String((props.node as any).content ?? props.node.raw ?? '')
 }
 </script>
 
@@ -84,7 +63,7 @@ function getFallbackText(): string {
   <component
     :is="resolveComponent()"
     v-if="rendersCustomNode()"
-    v-bind="getCustomAttrs()"
+    v-bind="getCustomNodeAttrs(node as any, inheritedHtmlPolicy?.value ?? 'safe')"
     :node="node"
     :loading="(node as any).loading"
     :index-key="indexKey"
@@ -93,7 +72,7 @@ function getFallbackText(): string {
     :data-markstream-reference-id="node.type === 'reference' ? String(node.id) : undefined"
   >
     <StructuredNodeRenderer
-      v-if="hasSlotChildren()"
+      v-if="Array.isArray((node as any).children) && (node as any).children.length > 0"
       v-bind="getNestedRendererProps()"
       :nodes="(node as any).children"
       :index-key="indexKey"
@@ -102,9 +81,9 @@ function getFallbackText(): string {
       :render-as-fragment="true"
     />
     <StructuredNodeRenderer
-      v-else-if="getSlotContent()"
+      v-else-if="String((node as any).content ?? '')"
       v-bind="getNestedRendererProps()"
-      :content="getSlotContent()"
+      :content="String((node as any).content ?? '')"
       :final="!(node as any).loading"
       :index-key="`${indexKey || 'child'}-content`"
       :smooth-streaming="false"
@@ -121,5 +100,5 @@ function getFallbackText(): string {
     :index-key="indexKey"
     :data-markstream-reference-id="node.type === 'reference' ? String(node.id) : undefined"
   />
-  <span v-else-if="fallbackToText">{{ getFallbackText() }}</span>
+  <span v-else-if="fallbackToText">{{ String((node as any).content ?? node.raw ?? '') }}</span>
 </template>

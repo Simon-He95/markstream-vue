@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
 import FootnoteReferenceNode from '../FootnoteReferenceNode'
@@ -58,26 +58,14 @@ const nodeComponents = computed(() =>
 
 <template>
   <strong class="strong-node">
-    <template
+    <NodeChildRenderer
       v-for="(child, index) in node.children"
       :key="`${indexKey || 'strong'}-${index}`"
-    >
-      <component
-        :is="(nodeComponents as any)[String(child.type)]"
-        v-if="isReservedNodeComponentKey(String(child.type)) && (nodeComponents as any)[String(child.type)]"
-        :node="child"
-        :index-key="`${indexKey || 'strong'}-${index}`"
-        :custom-id="props.customId"
-        :data-markstream-reference-id="child.type === 'reference' ? String((child as any).id) : undefined"
-      />
-      <NodeChildRenderer
-        v-else
-        :components="nodeComponents"
-        :node="child"
-        :index-key="`${indexKey || 'strong'}-${index}`"
-        :custom-id="props.customId"
-      />
-    </template>
+      :components="nodeComponents"
+      :node="child"
+      :index-key="`${indexKey || 'strong'}-${index}`"
+      :custom-id="props.customId"
+    />
   </strong>
 </template>
 

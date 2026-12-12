@@ -5,7 +5,7 @@ import { shouldOpenLinkInNewTab } from 'stream-markdown-parser'
 import { computed, getCurrentScope, inject, onBeforeUnmount, useAttrs, watch } from 'vue'
 import { hideTooltip, showTooltipForAnchor } from '../../composables/useSingletonTooltip'
 import { sanitizeAttrs } from '../../utils/htmlRenderer'
-import { getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import EmphasisNode from '../EmphasisNode/EmphasisNode.vue'
 import HtmlInlineNode from '../HtmlInlineNode'
 import ImageNode from '../ImageNode'
@@ -164,22 +164,19 @@ const resolvedLink = computed(() => {
   }
 
   let anchorAttrs: Record<string, unknown> | null = null
-  for (const key in rawAttrsMap) {
-    if (isReservedAnchorAttrKey(key))
-      continue
-    if (!anchorAttrs)
-      anchorAttrs = {}
-    anchorAttrs[key] = rawAttrsMap[key]
-  }
-  if (sanitizedNodeAttrs) {
-    for (const key in sanitizedNodeAttrs) {
+  const appendAttrs = (source: Record<string, unknown> | null) => {
+    if (!source)
+      return
+    for (const key in source) {
       if (isReservedAnchorAttrKey(key))
         continue
       if (!anchorAttrs)
         anchorAttrs = {}
-      anchorAttrs[key] = sanitizedNodeAttrs[key]
+      anchorAttrs[key] = source[key]
     }
   }
+  appendAttrs(rawAttrsMap)
+  appendAttrs(sanitizedNodeAttrs)
 
   const rawTitle = props.node?.title
   const title = typeof rawTitle === 'string' && rawTitle.trim().length > 0
@@ -257,26 +254,14 @@ function onAnchorLeave() {
     @mouseenter="onAnchorEnter"
     @mouseleave="onAnchorLeave"
   >
-    <template
+    <NodeChildRenderer
       v-for="(child, index) in node.children"
       :key="`${indexKey || 'emphasis'}-${index}`"
-    >
-      <component
-        :is="(nodeComponents as any)[String(child.type)]"
-        v-if="isReservedNodeComponentKey(String(child.type)) && (nodeComponents as any)[String(child.type)]"
-        :node="child"
-        :custom-id="props.customId"
-        :index-key="`${indexKey || 'link-text'}-${index}`"
-        :data-markstream-reference-id="child.type === 'reference' ? String((child as any).id) : undefined"
-      />
-      <NodeChildRenderer
-        v-else
-        :components="nodeComponents"
-        :node="child"
-        :custom-id="props.customId"
-        :index-key="`${indexKey || 'link-text'}-${index}`"
-      />
-    </template>
+      :components="nodeComponents"
+      :node="child"
+      :custom-id="props.customId"
+      :index-key="`${indexKey || 'link-text'}-${index}`"
+    />
   </a>
   <span v-else class="link-loading inline-flex items-baseline gap-1.5" :aria-hidden="!node.loading ? 'true' : 'false'" v-bind="attrs" :style="cssVars">
     <span class="link-text-wrapper relative inline-flex">

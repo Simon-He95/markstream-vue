@@ -107,10 +107,7 @@ const simpleCellCache = new WeakMap<TableCellNode, {
   info: SimpleCellInfo
 }>()
 
-function getSimpleCellInfo(cell: TableCellNode): SimpleCellInfo {
-  const textFastPath = canRenderPlainTextCell()
-  const paragraphFastPath = !hasParagraphOverride.value
-
+function getSimpleCellInfo(cell: TableCellNode, textFastPath: boolean, paragraphFastPath: boolean): SimpleCellInfo {
   const cached = simpleCellCache.get(cell)
   if (
     cached?.children === cell.children
@@ -169,7 +166,7 @@ function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
         : cell.align === 'center'
           ? 'text-center'
           : 'text-left',
-      info: getSimpleCellInfo(cell),
+      info: getSimpleCellInfo(cell, textFastPath, paragraphFastPath),
     })
   }
   resolvedRowCellsCache.set(row, {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { createStreamingTextFade } from 'markstream-core'
-import { getCurrentScope, inject, onScopeDispose, shallowRef, useAttrs, watch } from 'vue'
+import { shallowRef, watch } from 'vue'
+import { useLazyStreamingTextFade } from '../../composables/useStreamingTextFade'
 import {
   getCachedSelection,
   hasActiveSelection,
@@ -17,60 +17,9 @@ const props = defineProps<{
   }
 }>()
 defineEmits(['copy'])
-const attrs = useAttrs()
-const inheritedFade = inject<{ value?: boolean } | undefined>('markstreamFade', undefined)
-const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
-const scheduleFinalCleanup = inject<((work: () => void) => void) | undefined>('markstreamFinalCleanup', undefined)
-const inheritedTextStreamState = inject<Map<string, string> | undefined>('markstreamTextStreamState', undefined)
-const effectScope = getCurrentScope()
 
-let alive = true
-
-function parseExplicitFade(raw: unknown): boolean | undefined {
-  if (raw === '' || raw === true || raw === 'true')
-    return true
-  if (raw === false || raw === 'false')
-    return false
-  return undefined
-}
-
-function isTextFinal() {
-  return inheritedTextFinal?.value === true
-}
-
-function isFadeEnabled() {
-  const explicit = parseExplicitFade(attrs.fade)
-  if (typeof explicit === 'boolean')
-    return explicit
-  if (typeof inheritedFade?.value === 'boolean')
-    return inheritedFade.value
-  return true
-}
-
-function readStreamStateKey() {
-  const raw = attrs['index-key'] ?? attrs.indexKey
-  if (raw == null || raw === '')
-    return ''
-  return String(raw)
-}
-
-type FadeController = ReturnType<typeof createStreamingTextFade>
-type FadeSegment = ReturnType<FadeController['getSnapshot']>['segments'][number]
-
-const EMPTY_SEGMENTS: FadeSegment[] = []
 const SETTLED_APPENDS_COALESCE_THRESHOLD = 4
 
-// Fast path: when mounted already settled (`final: true`) or with `fade: false`,
-// render a single lightweight `<span class="text-node">`. When mounted on an
-// open stream (`fade && !final`), render the exact streaming DOM structure but
-// defer instantiating `createStreamingTextFade` and DOM/final watchers until
-// either persisted state differs on remount or `props.node.content` actually
-// mutates. Already-complete streaming blocks therefore allocate 0 fade
-// controllers and 0 secondary watchers.
-let lastRenderedContent = String(props.node.content ?? '')
-const streamingMode = shallowRef(isFadeEnabled() && !isTextFinal())
-const settledContent = shallowRef(lastRenderedContent)
-const segments = shallowRef<FadeSegment[]>(EMPTY_SEGMENTS)
 const settledTextEl = shallowRef<HTMLElement | null>(null)
 const settledAppendsEl = shallowRef<HTMLElement | null>(null)
 const streamedDeltaEls = shallowRef<HTMLElement[]>([])
@@ -81,43 +30,22 @@ let settledTextNode: Text | null = null
 let pendingSelectedContent: string | null = null
 let settleAfterSelection = false
 let watchedSelectionDocument: Document | undefined
-let controller: FadeController | null = null
-let completedIds: Set<number> | null = null
-let cleanupFrame = 0
 let syncWatchStop: (() => void) | undefined
-let stateWatchStop: (() => void) | undefined
-let promoteWatchStop: (() => void) | undefined
-
-function cancelQueuedFinish() {
-  if (cleanupFrame) {
-    cancelAnimationFrame(cleanupFrame)
-    cleanupFrame = 0
-  }
-  completedIds?.clear()
-}
-
-function publishControllerState() {
-  if (!controller)
-    return
-  const state = controller.getSnapshot()
-  settledContent.value = state.settledContent
-  segments.value = state.segments
-}
 
 function selectionTouches(element: Element) {
   if (!hasSelectionRange())
     return false
   const selection = getCachedSelection()
-  if (!selection || selection.rangeCount === 0)
+  if (!selection)
     return false
   const { anchorNode, focusNode } = selection
   return (anchorNode != null && element.contains(anchorNode))
     || (focusNode != null && element.contains(focusNode))
 }
 
-function coalesceSettledAppends(appendsEl: HTMLElement) {
+function coalesceSettledAppends(appendsEl: HTMLElement, final: boolean) {
   // Keep final-drain chunks immutable so layout can retain the shaped prefix.
-  if (isTextFinal())
+  if (final)
     return
   if (appendsEl.childNodes.length <= SETTLED_APPENDS_COALESCE_THRESHOLD)
     return
@@ -129,11 +57,11 @@ function coalesceSettledAppends(appendsEl: HTMLElement) {
   appendsEl.textContent = merged
 }
 
-function syncSettledText() {
+function syncSettledText(rawText: string, final: boolean) {
   const el = settledTextEl.value
   if (!el)
     return
-  const text = String(settledContent.value ?? '')
+  const text = String(rawText ?? '')
   const appendsEl = settledAppendsEl.value
 
   if (!settledTextNode) {
@@ -166,12 +94,12 @@ function syncSettledText() {
     // Keep the initial text frozen. An unselected final tail can grow in place.
     const delta = text.slice(frozenSettledText.length)
     const tail = appendsEl.lastChild
-    if (isTextFinal() && tail?.nodeType === 3 && !selectionTouches(appendsEl))
+    if (final && tail?.nodeType === 3 && !selectionTouches(appendsEl))
       (tail as Text).appendData(delta)
     else
       appendsEl.appendChild(document.createTextNode(delta))
     frozenSettledText = text
-    coalesceSettledAppends(appendsEl)
+    coalesceSettledAppends(appendsEl, final)
   }
 }
 
@@ -179,7 +107,7 @@ function selectionIntersectsDelta() {
   if (!streamedDeltaEls.value.length || !hasActiveSelection())
     return false
   const selection = getCachedSelection()
-  if (!selection || selection.isCollapsed)
+  if (!selection)
     return false
   for (let index = 0; index < selection.rangeCount; index++) {
     const range = selection.getRangeAt(index)
@@ -198,214 +126,66 @@ function deferSelectedFinish() {
   return selected
 }
 
-function finish(id: number, defer = false) {
-  if (!controller)
-    return
-  controller.finish(id, defer)
-  publishControllerState()
-}
+let frozenTemplateContent = ''
 
-function queueFinish(id: number, shouldDefer?: () => boolean) {
-  if (!controller)
-    return
-  if (!completedIds)
-    completedIds = new Set<number>()
-  completedIds.add(id)
-  if (cleanupFrame)
-    return
-  // Native animationend events arrive separately. Reclaim their word spans in
-  // one Vue commit, instead of patching the paragraph after every event.
-  cleanupFrame = requestAnimationFrame(() => {
-    cleanupFrame = 0
-    if (!controller || !completedIds)
-      return
-    for (const completedId of completedIds)
-      controller.finish(completedId, true)
-    completedIds.clear()
-    if (!shouldDefer?.())
-      controller.settleFinished()
-    publishControllerState()
-  })
-}
-
-function finishAll(defer = false) {
-  if (!controller)
-    return
-  cancelQueuedFinish()
-  controller.finishAll(defer)
-  publishControllerState()
-}
-
-function settleFinished() {
-  if (!controller)
-    return
-  controller.settleFinished()
-  publishControllerState()
-}
-
-function finishSegment(id: number) {
-  finish(id, deferSelectedFinish())
-}
-
-function updateController(content: string, persistedContent: string | undefined, enabled: boolean) {
-  if (!controller)
-    return
-  if (!enabled)
-    cancelQueuedFinish()
-  // Hidden tabs can postpone animationend; keep background updates static
-  // rather than accumulating active word nodes until the tab is visible.
-  const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden'
-  controller.update(content, persistedContent, enabled && visible)
-  publishControllerState()
-}
-
-function applyStreamingUpdate(normalized: string, persistedOverride?: string) {
-  const key = readStreamStateKey()
-  const persisted = persistedOverride !== undefined
-    ? persistedOverride
-    : (key ? inheritedTextStreamState?.get(key) : undefined)
-  updateController(normalized, persisted, isFadeEnabled() && !isTextFinal())
-  lastRenderedContent = normalized
-  if (key)
-    inheritedTextStreamState?.set(key, normalized)
-}
-
-function handleStreamingContentUpdate(normalized: string) {
-  const final = isTextFinal()
-  if (final && scheduleFinalCleanup && segments.value.length
-    && normalized === settledContent.value + segments.value.map(segment => segment.content).join('')) {
-    const segment = segments.value.find(segment => !segment.finished)
-    if (segment) {
-      finishAll(true)
-      scheduleFinalCleanup(() => {
-        if (alive)
-          finishSegment(segment.id)
-      })
-    }
-    return
-  }
-  if (selectionIntersectsDelta()) {
-    const rendered = final
-      ? settledContent.value + segments.value.map(segment => segment.content).join('')
-      : ''
-    if (!final || normalized.startsWith(rendered)) {
-      pendingSelectedContent = normalized
-      // Keep selected nodes untouched, but reveal the final suffix immediately.
-      finalSuffix.value = final ? normalized.slice(rendered.length) : ''
-      watchSelectionRelease()
-      return
-    }
-  }
-  finalSuffix.value = ''
-  pendingSelectedContent = null
-  settleAfterSelection = false
-  applyStreamingUpdate(normalized)
-}
-
-function ensureStreamingController(seedContent: string) {
-  if (controller)
-    return controller
-
-  controller = createStreamingTextFade(seedContent)
-  const attachWatchers = () => {
-    // Adopt the existing mounted `settledTextEl.firstChild` BEFORE any mutation
-    // update runs so selection anchored in initial settled text is preserved.
-    if (!syncWatchStop)
-      syncWatchStop = watch([settledContent, settledTextEl, settledAppendsEl], syncSettledText, { immediate: true })
-    if (!stateWatchStop) {
-      stateWatchStop = watch(
-        [readStreamStateKey, isFadeEnabled, () => segments.value.length > 0 && isTextFinal()],
-        () => {
-          if (!streamingMode.value)
-            return
-          handleStreamingContentUpdate(String(props.node.content ?? ''))
-        },
-      )
-    }
-  }
-
-  if (effectScope)
-    effectScope.run(attachWatchers)
-  else
-    attachWatchers()
-
-  return controller
-}
-
-// Initial mount: record `markstreamTextStreamState` and only allocate the fade
-// controller immediately if persisted state differs from the initial content
-// (e.g. virtual-window remount or split inline chunk).
-if (streamingMode.value) {
-  const key = readStreamStateKey()
-  const persisted = key ? inheritedTextStreamState?.get(key) : undefined
-  if (persisted !== undefined && persisted !== lastRenderedContent) {
-    ensureStreamingController(lastRenderedContent)
-    applyStreamingUpdate(lastRenderedContent, persisted)
-  }
-  else if (key) {
-    inheritedTextStreamState?.set(key, lastRenderedContent)
-  }
-}
-
-// Template-bound value: rendered by SSR and never changed once streamingMode is
-// active, so Vue never patches this text node after mount (patching would mutate
-// it and collapse a selection). All client updates flow through syncSettledText.
-let frozenTemplateContent = settledContent.value
-
-function promoteToStreamingMode() {
-  if (streamingMode.value)
-    return
-  frozenTemplateContent = lastRenderedContent
-  settledContent.value = lastRenderedContent
-  streamingMode.value = true
-  const key = readStreamStateKey()
-  const persisted = key ? inheritedTextStreamState?.get(key) : undefined
-  if (persisted !== undefined && persisted !== lastRenderedContent) {
-    ensureStreamingController(lastRenderedContent)
-    applyStreamingUpdate(lastRenderedContent, persisted)
-  }
-  else if (key) {
-    inheritedTextStreamState?.set(key, lastRenderedContent)
-  }
-  promoteWatchStop?.()
-  promoteWatchStop = undefined
-}
-
-if (!streamingMode.value) {
-  promoteWatchStop = watch(
-    () => isFadeEnabled() && !isTextFinal(),
-    (active) => {
-      if (active)
-        promoteToStreamingMode()
+const {
+  streamingMode,
+  settledContent,
+  segments,
+  isTextFinal,
+  applyStreamingUpdate,
+  queueFinish: queueFadeFinish,
+  settleFinished,
+} = useLazyStreamingTextFade(
+  () => String(props.node.content ?? ''),
+  {
+    onControllerInit(settledRef, getTextFinal) {
+      // Adopt the existing mounted `settledTextEl.firstChild` BEFORE any mutation
+      // update runs so selection anchored in initial settled text is preserved.
+      if (!syncWatchStop) {
+        syncWatchStop = watch(
+          [settledRef, settledTextEl, settledAppendsEl],
+          () => syncSettledText(settledRef.value, getTextFinal()),
+          { immediate: true },
+        )
+      }
     },
-  )
-}
-
-watch(
-  () => props.node.content,
-  (next) => {
-    const normalized = String(next ?? '')
-    if (!streamingMode.value) {
-      if (isFadeEnabled() && !isTextFinal()) {
-        promoteToStreamingMode()
+    onBeforePromote(content) {
+      frozenTemplateContent = content
+    },
+    onBeforeUpdate(normalized, final) {
+      if (selectionIntersectsDelta()) {
+        const rendered = final
+          ? settledContent.value + segments.value.map(segment => segment.content).join('')
+          : ''
+        if (!final || normalized.startsWith(rendered)) {
+          pendingSelectedContent = normalized
+          // Keep selected nodes untouched, but reveal the final suffix immediately.
+          finalSuffix.value = final ? normalized.slice(rendered.length) : ''
+          watchSelectionRelease()
+          return true
+        }
       }
-      else {
-        lastRenderedContent = normalized
-        return
-      }
-    }
-    if (!controller) {
-      if (normalized === lastRenderedContent) {
-        const key = readStreamStateKey()
-        if (key)
-          inheritedTextStreamState?.set(key, normalized)
-        return
-      }
-      ensureStreamingController(lastRenderedContent)
-    }
-    handleStreamingContentUpdate(normalized)
+      finalSuffix.value = ''
+      pendingSelectedContent = null
+      settleAfterSelection = false
+      return false
+    },
+    onFinishSegment(id, finishFn) {
+      finishFn(id, deferSelectedFinish())
+    },
+    onDispose() {
+      syncWatchStop?.()
+      stopWatchingSelectionRelease()
+    },
   },
 )
+
+frozenTemplateContent = settledContent.value
+
+function queueFinish(id: number) {
+  queueFadeFinish(id, deferSelectedFinish)
+}
 
 function handleSelectionChange() {
   invalidateSelectionState()
@@ -437,15 +217,6 @@ function stopWatchingSelectionRelease() {
   watchedSelectionDocument?.removeEventListener('selectionchange', handleSelectionChange)
   watchedSelectionDocument = undefined
 }
-
-onScopeDispose(() => {
-  alive = false
-  cancelQueuedFinish()
-  syncWatchStop?.()
-  stateWatchStop?.()
-  promoteWatchStop?.()
-  stopWatchingSelectionRelease()
-})
 </script>
 
 <template>
@@ -472,7 +243,7 @@ onScopeDispose(() => {
       :key="segment.id"
       ref="streamedDeltaEls"
       :class="isTextFinal() || segment.finished ? 'text-node-stream-final' : 'text-node-stream-delta'"
-      @animationend="queueFinish(segment.id, deferSelectedFinish)"
+      @animationend="queueFinish(segment.id)"
     >
       {{ segment.content }}
     </span>{{ finalSuffix }}

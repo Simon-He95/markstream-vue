@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { getPlainTextContent } from 'markstream-core'
 import { computed, inject } from 'vue'
-import { getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
+import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
@@ -91,26 +91,14 @@ const nodeComponents = computed(() =>
       :custom-id="props.customId"
     >{{ plainTextContent }}</span>
     <template v-else>
-      <template
+      <NodeChildRenderer
         v-for="(child, index) in node.children"
         :key="index"
-      >
-        <component
-          :is="(nodeComponents as any)[String(child.type)]"
-          v-if="isReservedNodeComponentKey(String(child.type)) && (nodeComponents as any)[String(child.type)]"
-          :node="child"
-          :custom-id="props.customId"
-          :index-key="`${indexKey || 'heading'}-${index}`"
-          :data-markstream-reference-id="child.type === 'reference' ? String((child as any).id) : undefined"
-        />
-        <NodeChildRenderer
-          v-else
-          :components="nodeComponents"
-          :custom-id="props.customId"
-          :node="child"
-          :index-key="`${indexKey || 'heading'}-${index}`"
-        />
-      </template>
+        :components="nodeComponents"
+        :custom-id="props.customId"
+        :node="child"
+        :index-key="`${indexKey || 'heading'}-${index}`"
+      />
     </template>
   </component>
 </template>

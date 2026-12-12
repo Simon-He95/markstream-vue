@@ -873,8 +873,8 @@ describe('100x inline, list, table, and code-block stability', () => {
     })
   })
 
-  describe('direct built-in inline rendering and slim LinkNode (Round 5)', () => {
-    it('renders built-in inline children directly without NodeChildRenderer wrappers and resolves LinkNode attrs cleanly', async () => {
+  describe('slim LinkNode and inline renderer parity (Round 5)', () => {
+    it('renders StrongNode, HeadingNode, and slim LinkNode attrs cleanly', async () => {
       const strongWrapper = mount(StrongNode, {
         props: {
           node: {
@@ -926,15 +926,12 @@ describe('100x inline, list, table, and code-block stability', () => {
       })
 
       try {
-        expect(strongWrapper.findComponent(NodeChildRenderer).exists()).toBe(false)
         expect(strongWrapper.text()).toBe('bold code')
         expect(strongWrapper.get('.text-node').attributes('index-key')).toBe('s-0-0')
 
-        expect(headingWrapper.findComponent(NodeChildRenderer).exists()).toBe(false)
         expect(headingWrapper.get('h2').text()).toBe('Title')
         expect(headingWrapper.get('.text-node').attributes('index-key')).toBe('h-0-0')
 
-        expect(linkWrapper.findComponent(NodeChildRenderer).exists()).toBe(false)
         const a = linkWrapper.get('a.link-node')
         expect(a.attributes('href')).toBe('https://example.com')
         expect(a.attributes('target')).toBe('_blank')

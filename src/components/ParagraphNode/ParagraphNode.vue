@@ -62,14 +62,6 @@ function getResolvedHtmlPolicy(): HtmlPolicy {
   return inheritedHtmlPolicy?.value ?? 'safe'
 }
 
-function getResolvedParseOptions() {
-  return props.parseOptions ?? inheritedParseOptions?.value
-}
-
-function getResolvedCustomMarkdownIt() {
-  return props.customMarkdownIt ?? inheritedCustomMarkdownIt?.value
-}
-
 function getResolvedCustomHtmlTags() {
   return props.customHtmlTags ?? inheritedNestedRendererProps?.value?.customHtmlTags
 }
@@ -84,8 +76,8 @@ function getNestedRendererProps(): Partial<NodeRendererProps> {
         ...inherited,
         customId: props.customId ?? inherited.customId,
         customHtmlTags: getResolvedCustomHtmlTags(),
-        parseOptions: getResolvedParseOptions(),
-        customMarkdownIt: getResolvedCustomMarkdownIt(),
+        parseOptions: props.parseOptions ?? inheritedParseOptions?.value,
+        customMarkdownIt: props.customMarkdownIt ?? inheritedCustomMarkdownIt?.value,
         htmlPolicy: getResolvedHtmlPolicy(),
       }
     })
@@ -96,10 +88,6 @@ function getNestedRendererProps(): Partial<NodeRendererProps> {
 
 function isWhitespaceText(child: NodeChild) {
   return child.type === 'text' && String((child as any).content ?? '').trim() === ''
-}
-
-function getTextContent(child: NodeChild) {
-  return String((child as any).content ?? '')
 }
 
 function isImageOnlyLink(child: NodeChild) {
@@ -209,43 +197,47 @@ function getChildrenRenderSignature(children: unknown, activeOverrides: Record<s
   return result
 }
 
+function sigAttrs(attrs: unknown): string {
+  return attrs == null ? 'null' : JSON.stringify(attrs)
+}
+
 function getChildRenderSignature(child: NodeChild, activeOverrides: Record<string, unknown>): string | null {
-  const record = child as Record<string, unknown>
-  const type = String(record.type)
+  const r = child as Record<string, unknown>
+  const type = String(r.type)
 
   // Custom renderers can consume arbitrary node fields, so their nodes cannot
   // be safely memoized with a fixed built-in signature.
   if (activeOverrides[type])
     return null
 
-  const children = getChildrenRenderSignature(record.children, activeOverrides)
+  const children = getChildrenRenderSignature(r.children, activeOverrides)
   if (children == null)
     return null
 
-  const prefix = `${type}\u0001${sigPart(record.loading)}\u0001${children}`
+  const p = `${type}\u0001${sigPart(r.loading)}\u0001${children}`
   switch (type) {
     case 'text':
-      return `${prefix}\u0001${sigPart(record.content)}\u0001${sigPart(record.center)}`
+      return `${p}\u0001${sigPart(r.content)}\u0001${sigPart(r.center)}`
     case 'inline_code':
-      return `${prefix}\u0001${sigPart(record.code)}`
+      return `${p}\u0001${sigPart(r.code)}`
     case 'image':
-      return `${prefix}\u0001${sigPart(record.src)}\u0001${sigPart(record.alt)}\u0001${sigPart(record.title)}`
+      return `${p}\u0001${sigPart(r.src)}\u0001${sigPart(r.alt)}\u0001${sigPart(r.title)}`
     case 'link':
-      return `${prefix}\u0001${sigPart(record.href)}\u0001${sigPart(record.title)}\u0001${sigPart(record.text)}\u0001${record.attrs == null ? 'null' : JSON.stringify(record.attrs)}`
+      return `${p}\u0001${sigPart(r.href)}\u0001${sigPart(r.title)}\u0001${sigPart(r.text)}\u0001${sigAttrs(r.attrs)}`
     case 'html_inline':
     case 'html_block':
-      return `${prefix}\u0001${sigPart(record.tag)}\u0001${sigPart(record.content)}\u0001${sigPart(record.autoClosed)}\u0001${record.attrs == null ? 'null' : JSON.stringify(record.attrs)}`
+      return `${p}\u0001${sigPart(r.tag)}\u0001${sigPart(r.content)}\u0001${sigPart(r.autoClosed)}\u0001${sigAttrs(r.attrs)}`
     case 'emoji':
-      return `${prefix}\u0001${sigPart(record.name)}\u0001${sigPart(record.markup)}`
+      return `${p}\u0001${sigPart(r.name)}\u0001${sigPart(r.markup)}`
     case 'checkbox':
     case 'checkbox_input':
-      return `${prefix}\u0001${sigPart(record.checked)}`
+      return `${p}\u0001${sigPart(r.checked)}`
     case 'math_inline':
-      return `${prefix}\u0001${sigPart(record.content)}\u0001${sigPart(record.markup)}`
+      return `${p}\u0001${sigPart(r.content)}\u0001${sigPart(r.markup)}`
     case 'reference':
     case 'footnote_anchor':
     case 'footnote_reference':
-      return `${prefix}\u0001${sigPart(record.id)}`
+      return `${p}\u0001${sigPart(r.id)}`
     case 'hardbreak':
     case 'emphasis':
     case 'strong':
@@ -254,7 +246,7 @@ function getChildRenderSignature(child: NodeChild, activeOverrides: Record<strin
     case 'insert':
     case 'subscript':
     case 'superscript':
-      return prefix
+      return p
     default:
       return null
   }
@@ -277,6 +269,9 @@ interface CachedProcessedChild {
   child: NodeChild
   sig: string
   entry: ProcessedParagraphChild
+}
+
+interface ParagraphCacheContext {
   keyPrefix: string | number
   components: unknown
   customTagsSet: Set<string>
@@ -343,12 +338,8 @@ function buildProcessedChild(
       } as NodeChild
       component = TextNode
     }
-    else {
-      component = components[stableChild.type]
-      isCustomComponent = Boolean(activeOverrides[stableChild.type] && !isReservedNodeComponentKey(String(stableChild.type)))
-    }
   }
-  else {
+  if (!component) {
     component = components[stableChild.type]
     isCustomComponent = Boolean(activeOverrides[stableChild.type] && !isReservedNodeComponentKey(String(stableChild.type)))
   }
@@ -376,18 +367,16 @@ function buildProcessedChild(
 interface InitialProcessedRenderSnapshot {
   children: NodeChild[]
   entries: ProcessedParagraphChild[]
-  keyPrefix: string | number
-  components: Record<string, any>
   activeOverrides: Record<string, unknown>
-  customTagsSet: Set<string>
-  htmlPolicy: HtmlPolicy
 }
 
 let initialRenderSnapshot: InitialProcessedRenderSnapshot | null = null
+let lastCacheContext: ParagraphCacheContext | null = null
 let hasHydratedChildCache = false
 
-function recordInitialSnapshot(snapshot: InitialProcessedRenderSnapshot) {
+function recordInitialSnapshot(snapshot: InitialProcessedRenderSnapshot, ctx: ParagraphCacheContext) {
   initialRenderSnapshot = snapshot
+  lastCacheContext = ctx
 }
 
 function seedChildCacheFromInitialSnapshot() {
@@ -397,27 +386,26 @@ function seedChildCacheFromInitialSnapshot() {
   if (!snapshot)
     return
 
-  const { children, entries, keyPrefix, components, activeOverrides, customTagsSet, htmlPolicy } = snapshot
+  const { children, entries, activeOverrides } = snapshot
   for (let i = 0; i < children.length; i++) {
     const child = children[i]!
     const sig = getChildRenderSignature(child, activeOverrides)
-    previousChildCache[i] = sig == null
-      ? undefined
-      : {
-          child,
-          sig,
-          entry: entries[i]!,
-          keyPrefix,
-          components,
-          customTagsSet,
-          htmlPolicy,
-        }
+    previousChildCache[i] = sig == null ? undefined : { child, sig, entry: entries[i]! }
   }
 }
 
-function trimPreviousChildCache(len: number) {
+function updateCacheState(len: number, ctx: ParagraphCacheContext): boolean {
+  const sameContext = Boolean(
+    lastCacheContext
+    && lastCacheContext.keyPrefix === ctx.keyPrefix
+    && lastCacheContext.components === ctx.components
+    && lastCacheContext.customTagsSet === ctx.customTagsSet
+    && lastCacheContext.htmlPolicy === ctx.htmlPolicy,
+  )
+  lastCacheContext = ctx
   if (previousChildCache.length > len)
     previousChildCache.length = len
+  return sameContext
 }
 
 function setPreviousChildCacheEntry(index: number, entry: CachedProcessedChild | undefined) {
@@ -432,6 +420,7 @@ const processedChildren = computed(() => {
   const components = getMergedNodeComponents('paragraph', createParagraphBaseComponents, overrides.value) as Record<string, any>
   const customTagsSet = getCachedCustomHtmlTagsSet(getResolvedCustomHtmlTags())
   const htmlPolicy = getResolvedHtmlPolicy()
+  const ctx: ParagraphCacheContext = { keyPrefix, components, customTagsSet, htmlPolicy }
 
   // First-mount fast path: most paragraphs are already complete when mounted
   // and never mutate afterward. Skip signature string generation and cache
@@ -450,39 +439,21 @@ const processedChildren = computed(() => {
         htmlPolicy,
       ))
     }
-    recordInitialSnapshot({
-      children,
-      entries: result,
-      keyPrefix,
-      components,
-      activeOverrides,
-      customTagsSet,
-      htmlPolicy,
-    })
+    recordInitialSnapshot({ children, entries: result, activeOverrides }, ctx)
     return result
   }
 
   if (!hasHydratedChildCache)
     seedChildCacheFromInitialSnapshot()
 
-  // Trim stale cache entries when the paragraph shrinks (indexes shift or a
-  // paragraph is re-parsed into fewer children).
-  trimPreviousChildCache(len)
+  const sameContext = updateCacheState(len, ctx)
 
   const result: ProcessedParagraphChild[] = []
   for (let index = 0; index < len; index++) {
     const child = children[index]!
     const sig = getChildRenderSignature(child, activeOverrides)
     const previous = previousChildCache[index]
-    if (
-      sig != null
-      && previous
-      && previous.sig === sig
-      && previous.keyPrefix === keyPrefix
-      && previous.components === components
-      && previous.customTagsSet === customTagsSet
-      && previous.htmlPolicy === htmlPolicy
-    ) {
+    if (sig != null && sameContext && previous && previous.sig === sig) {
       result.push(previous.entry)
       continue
     }
@@ -499,17 +470,7 @@ const processedChildren = computed(() => {
     )
     setPreviousChildCacheEntry(
       index,
-      sig == null
-        ? undefined
-        : {
-            child: stableChild,
-            sig,
-            entry,
-            keyPrefix,
-            components,
-            customTagsSet,
-            htmlPolicy,
-          },
+      sig == null ? undefined : { child: stableChild, sig, entry },
     )
     result.push(entry)
   }
@@ -530,7 +491,7 @@ const processedChildren = computed(() => {
       :key="item.key"
     >
       <template v-if="paragraphChildrenState.isMediaOnly && isWhitespaceText(item.originalChild)">
-        {{ getTextContent(item.originalChild) }}
+        {{ String((item.originalChild as any).content ?? '') }}
       </template>
       <component
         :is="item.component"

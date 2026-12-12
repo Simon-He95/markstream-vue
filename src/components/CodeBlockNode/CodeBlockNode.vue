@@ -3341,14 +3341,11 @@ async function runEditorCreation(el: HTMLElement) {
   }
   else if (!shouldFreezeVisibleDiffFallbackMetrics()) {
     const actual = readActualFontSizeFromEditor()
-    if (actual && actual > 0) {
-      defaultCodeFontSize.value = actual
-      codeFontSize.value = actual
-    }
-    else {
-      defaultCodeFontSize.value = 12
-      codeFontSize.value = 12
-    }
+    const resolvedFontSize = actual && actual > 0 ? actual : 12
+    const editor = creationKind === 'diff' ? getDiffEditorView() : getEditorView()
+    editor?.updateOptions?.({ fontSize: resolvedFontSize })
+    defaultCodeFontSize.value = resolvedFontSize
+    codeFontSize.value = resolvedFontSize
   }
 
   syncFallbackFontMetricsFromEditor()

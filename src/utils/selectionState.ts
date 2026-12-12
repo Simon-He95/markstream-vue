@@ -84,25 +84,12 @@ function ensureSelectionMemo() {
   }
 }
 
-/**
- * Returns true if the document currently has a non-collapsed selection range.
- * Evaluated at most once per microtask turn and invalidated on `selectionchange`.
- */
 export function hasActiveSelection(): boolean {
-  if (typeof document === 'undefined')
-    return false
   ensureSelectionMemo()
   return memoHasActiveSelection
 }
 
-/**
- * Returns true if the document currently has any selection range (including a
- * collapsed caret). Evaluated at most once per microtask turn and invalidated
- * on `selectionchange`.
- */
 export function hasSelectionRange(): boolean {
-  if (typeof document === 'undefined')
-    return false
   ensureSelectionMemo()
   return memoHasRange
 }
@@ -112,13 +99,7 @@ export function invalidateSelectionState() {
 }
 
 export function resetSelectionStateForTest() {
-  if (trackedDocument)
-    trackedDocument.removeEventListener('selectionchange', handleDocumentSelectionChange)
-  trackedDocument = null
-  cachedGetSelection = null
-  cachedSelection = null
-  memoValid = false
-  memoResetScheduled = false
-  memoHasRange = false
-  memoHasActiveSelection = false
+  trackedDocument?.removeEventListener('selectionchange', handleDocumentSelectionChange)
+  trackedDocument = cachedGetSelection = cachedSelection = null
+  memoValid = memoResetScheduled = memoHasRange = memoHasActiveSelection = false
 }

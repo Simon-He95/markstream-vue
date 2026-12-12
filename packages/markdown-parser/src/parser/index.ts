@@ -223,7 +223,8 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext, 
   // same window for HTML passes only when the previous pass kept every node
   // identity and the reused prefix contains no details blocks; otherwise the
   // passes must see the full result to merge across node boundaries.
-  const reuseTailStart = runtime.structuredReuseTailStart
+  // Fragment offsets are independent of the enclosing document's reuse window.
+  const reuseTailStart = options.isFragment ? undefined : runtime.structuredReuseTailStart
   const tailStart = reuseTailStart && reuseTailStart > 0 && reuseTailStart < result.length
     ? reuseTailStart
     : 0
@@ -563,6 +564,7 @@ function tryIncrementalFinalCommit(
     || mdState.__markstreamHasCustomParserExtensions === true
     || runtime.tokenizerHasFootnoteSyntax
     || runtime.tokenizerHasRefDefSyntax
+    || runtime.tokenizerHasTaskListSyntax
   ) {
     return undefined
   }

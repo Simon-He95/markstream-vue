@@ -3,6 +3,7 @@ import type { ParseInlineTokensFn } from '../inline-parsers/inline-parser-types'
 import { escapeTagForRegExp, findTagCloseIndexOutsideQuotes } from '../../htmlTagUtils'
 import { normalizeCustomTag } from '../customHtmlTags'
 import { buildAllowedHtmlTagSet } from '../html-tag-sets'
+import { extendHtmlBlockCloseToLineEnding } from '../html/source-scanner'
 import { parseFenceToken } from '../inline-parsers/fence-parser'
 import { createLinkifyDemotionContextTracker } from '../linkifyHeuristics'
 import { applyNodeSourceMap, applyNodeSourceMapRange, createSourceMapFromOffsets } from '../node-source-map'
@@ -533,6 +534,12 @@ export function parseBasicBlockToken(
           attrs: attrs.length ? attrs : undefined,
         } as ParsedNode
 
+        if (fromSource && context?.runtime) {
+          context.runtime.nodeSourceRanges.set(customNode, {
+            start: fromSource.start,
+            end: extendHtmlBlockCloseToLineEnding(source, fromSource.end),
+          })
+        }
         if (includeSourceMap) {
           if (fromSource)
             customNode.sourceMap = createSourceMapFromOffsets(source, fromSource.start, fromSource.end, options)

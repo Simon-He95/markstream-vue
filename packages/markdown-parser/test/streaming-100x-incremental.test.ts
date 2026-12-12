@@ -379,6 +379,44 @@ describe('100x incremental streaming parser optimizations', () => {
     expect(finalNodes).toEqual(parseMarkdownToStructure(fullDoc, coldMd, { streamParse: false, final: true, customHtmlTags }))
   })
 
+  it.each([
+    { source: '# I\n\n<div>\n\n**b**\n\n</div>\n\n- a\n- b', customHtmlTags: [] },
+    { source: '# Intro\n\nAlpha text.\n\nBeta paragraph.\n\n<x-demo>\n\n**bold**\n\n</x-demo>\n\n</details>\n\nEnd', customHtmlTags: ['x-demo'] },
+    { source: '# Intro\n\nAlpha text.\n\nBeta paragraph.\n\n<details>\n<summary>Title</summary>\n\n**body**\n\n</details>\n\n<x-demo>\n\n**bold**\n\n</x-demo>\n\nEnd here.', customHtmlTags: ['x-demo'] },
+  ])('finalizes a settled HTML wrapper without parsing its body a second time ($customHtmlTags)', ({ source, customHtmlTags }) => {
+    const md = getMarkdown('streaming-html-final-boundary', { customHtmlTags })
+    const sizes = [3, 7, 2, 5]
+    const options = { streamParse: true, reuseStableTopLevelNodes: true, customHtmlTags }
+    let streamed: ParsedNode[] = []
+    for (let end = 0, i = 0; end < source.length; i++) {
+      end += sizes[i % sizes.length]!
+      streamed = parseMarkdownToStructure(source.slice(0, end), md, { ...options, final: false })
+    }
+
+    const final = parseMarkdownToStructure(source, md, { ...options, final: true })
+    const coldMd = getMarkdown('streaming-html-final-boundary-cold', { customHtmlTags })
+    expect(final).toEqual(parseMarkdownToStructure(source, coldMd, { customHtmlTags, final: true }))
+    const wrapperIndex = streamed.findIndex(node => node.type === 'x-demo' || node.type === 'html_block')
+    expect(final[wrapperIndex]).toBe(streamed[wrapperIndex])
+  })
+
+  it.each([
+    ['nested details', '<div>\n\nopen body\n\n<details>\n<summary>Title</summary>\n\n**body**\n\n</details>\n'],
+    ['text appended to a closing details token', '<details>\n<summary>Title</summary>\n\n**body**\n\n</details>\n- last'],
+    ['task-list labels', '- [x] alpha\n- [ ] beta\n- [x] gamma\n- delta'],
+  ])('matches a cold parse for every streamed prefix with %s', (_name, tail) => {
+    const source = `# Intro\n\nAlpha text.\n\nBeta paragraph.\n\n${tail}`
+    const md = getMarkdown('streaming-html-and-task-lists')
+    const coldMd = getMarkdown('streaming-html-and-task-lists-cold')
+    const sizes = [3, 7, 2, 5]
+    for (let end = 0, i = 0; end < source.length; i++) {
+      end += sizes[i % sizes.length]!
+      const prefix = source.slice(0, end)
+      const streamed = parseMarkdownToStructure(prefix, md, { streamParse: true, reuseStableTopLevelNodes: true, final: false })
+      expect(streamed).toEqual(parseMarkdownToStructure(prefix, coldMd, { streamParse: false, final: false }))
+    }
+  })
+
   it('enforces __markstreamLastReusePrefixCount = 0 guardrails and clears runtime caches on final/reset/dispose', () => {
     const md = getMarkdown('streaming-100x-guardrails')
     const base = '# Title\n\nParagraph 1.\n\nParagraph 2.\n\nParagraph 3.\n\n'

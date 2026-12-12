@@ -25,6 +25,8 @@ function recordInternalNodeSourceRange(node: ParsedNode, token: MarkdownToken | 
   const runtime = options.runtime
   if (!Array.isArray(map) || map.length < 2 || typeof source !== 'string' || !runtime)
     return
+  if (token?.type === 'html_block' && runtime.nodeSourceRanges.has(node))
+    return
 
   const startLine = Number(map[0])
   const endLine = Number(map[1])

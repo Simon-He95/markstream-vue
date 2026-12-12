@@ -161,6 +161,8 @@ function isBlankLineBetween(source: string, start: number, end: number) {
   return source.charCodeAt(end - 1) === 10
 }
 
+const TASK_LIST_MARKER_RE = /\[[ x\u00A0]\][ \u00A0]/gi
+
 function updateIncrementalSyntaxFlags(runtime: ParserRuntime, source: string) {
   const prevCursor = runtime.tokenizerScanCursor
   let scanFrom = 0
@@ -171,11 +173,12 @@ function updateIncrementalSyntaxFlags(runtime: ParserRuntime, source: string) {
     && runtime.tokenizerSource.length === prevCursor
     && runtime.sourceExtends(runtime.tokenizerSource, source)
   ) {
-    scanFrom = Math.max(0, prevCursor - 2)
+    scanFrom = Math.max(0, prevCursor - 3)
   }
   else {
     runtime.tokenizerHasFootnoteSyntax = false
     runtime.tokenizerHasRefDefSyntax = false
+    runtime.tokenizerHasTaskListSyntax = false
   }
 
   if (!runtime.tokenizerHasFootnoteSyntax) {
@@ -185,6 +188,10 @@ function updateIncrementalSyntaxFlags(runtime: ParserRuntime, source: string) {
   if (!runtime.tokenizerHasRefDefSyntax) {
     if (source.includes(']:', scanFrom))
       runtime.tokenizerHasRefDefSyntax = true
+  }
+  if (!runtime.tokenizerHasTaskListSyntax) {
+    TASK_LIST_MARKER_RE.lastIndex = scanFrom
+    runtime.tokenizerHasTaskListSyntax = TASK_LIST_MARKER_RE.test(source)
   }
   runtime.tokenizerScanCursor = source.length
 }
@@ -718,6 +725,8 @@ export function parseTopLevelTokens(
     syncTolerantMathBoundaryStreamCache(runtime, source)
     updateIncrementalSyntaxFlags(runtime, source)
   }
+  // The task-list core rule assigns sequential labels within the token array it receives.
+  const canTokenizeSlices = !runtime.tokenizerHasTaskListSyntax
   const finalMathBoundary = options.final && hasMarkstreamMathPlugin(md)
     ? getTolerantMathBlockBoundaryStreamKey(source)
     : null
@@ -727,7 +736,7 @@ export function parseTopLevelTokens(
     ? finalMathBoundary?.startsWith('pending:')
     : shouldUseSyncParseForPendingTolerantMathBoundary(runtime)
   if (pendingMathBoundary) {
-    const sliced = tryTokenizeWithSettledBlockPrefix(runtime, source, env, options)
+    const sliced = canTokenizeSlices && tryTokenizeWithSettledBlockPrefix(runtime, source, env, options)
     if (sliced)
       return finalizeReturnedTokens(sliced, options, timingCallbacks)
     runtime.topLevelStreamParseMode = 'sync'
@@ -735,7 +744,7 @@ export function parseTopLevelTokens(
   }
 
   // Growing-list O(delta) prefix slicing for nested & ordered lists
-  if (!options.final && runtime.growingListPrefix) {
+  if (!options.final && canTokenizeSlices && runtime.growingListPrefix) {
     const listSliced = tryTokenizeWithGrowingListPrefix(runtime, source, env, options)
     if (listSliced)
       return finalizeReturnedTokens(listSliced, options, timingCallbacks)
@@ -747,6 +756,7 @@ export function parseTopLevelTokens(
   // md.stream is unsynced/reset so we never do full 80KB reparses.
   if (
     !options.final
+    && canTokenizeSlices
     && runtime.settledBlockPrefix
     && (isOpenMathTailActive(runtime) || !runtime.streamTokenizerSynced || !stream.hasCache?.())
   ) {
@@ -790,7 +800,7 @@ export function parseTopLevelTokens(
     : undefined
   if (stableReferences !== undefined)
     stableEnv.__markstreamStableReferences = stableReferences
-  const append = !options.final && runtime.streamTokenizerSynced
+  const append = !options.final && canTokenizeSlices && runtime.streamTokenizerSynced
     && previousSource !== undefined
     && source.length > previousSource.length && stream.append && stream.hasCache?.()
     && runtime.sourceExtends(previousSource, source)
@@ -871,7 +881,7 @@ export function parseTopLevelTokens(
   }
   runtime.topLevelStreamParseMode = mode
 
-  if (!options.final) {
+  if (!options.final && canTokenizeSlices) {
     updateSettledBlockPrefixCheckpoint(runtime, source, tokens, env, options)
     updateGrowingListPrefixCheckpoint(runtime, source, tokens, env, options)
   }

@@ -270,6 +270,7 @@ export class ParserRuntime {
   growingListPrefix?: GrowingListPrefixState
   tokenizerHasFootnoteSyntax?: boolean
   tokenizerHasRefDefSyntax?: boolean
+  tokenizerHasTaskListSyntax?: boolean
   tokenizerScanCursor?: number
   structuredStream?: StructuredStreamRuntimeState
   /**
@@ -288,7 +289,7 @@ export class ParserRuntime {
    * appends, so combineStructuredDetailsHtmlBlocks can skip re-parsing and
    * re-rendering the (unchanged) middle of closed details on every append.
    */
-  detailsStitchCache = new WeakMap<object, { openRaw: string, openStart: number, explicitClose: boolean, closeSliceEnd: number, middleSource: string, mergedRaw: string, node: ParsedNode }>()
+  detailsStitchCache = new WeakMap<object, { openRaw: string, openStart: number, closeRaw: string, explicitClose: boolean, closeSliceEnd: number, middleSource: string, mergedRaw: string, node: ParsedNode }>()
   listItemNodeCache = new WeakMap<object, CachedListItemEntry>()
   tableRowCache = new Map<number, CachedTableRowsEntry>()
   siblingHtmlChildren?: SiblingHtmlChildrenRuntimeState
@@ -442,6 +443,7 @@ export class ParserRuntime {
     this.growingListPrefix = undefined
     this.tokenizerHasFootnoteSyntax = undefined
     this.tokenizerHasRefDefSyntax = undefined
+    this.tokenizerHasTaskListSyntax = undefined
     this.tokenizerScanCursor = undefined
     this.structuredStream = undefined
     this.structuredReuseTailStart = undefined

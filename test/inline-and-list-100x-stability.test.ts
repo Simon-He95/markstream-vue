@@ -2,9 +2,11 @@
  * @vitest-environment jsdom
  */
 
+import type { TableNode as ParsedTableNode } from 'stream-markdown-parser'
 import { mount } from '@vue/test-utils'
+import { getMarkdown, parseMarkdownToStructure } from 'stream-markdown-parser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, onUpdated, ref } from 'vue'
+import { defineComponent, h, nextTick, onUpdated, reactive, ref } from 'vue'
 import CodeBlockNode from '../src/components/CodeBlockNode/CodeBlockNode.vue'
 import { markCodeBlockRuntimeReady, resetCodeBlockRuntimeReadyForTest } from '../src/components/CodeBlockNode/runtime'
 import * as streamDiffs from '../src/components/CodeBlockNode/streamDiffs'
@@ -19,7 +21,7 @@ import ParagraphNode from '../src/components/ParagraphNode/ParagraphNode.vue'
 import StrongNode from '../src/components/StrongNode/StrongNode.vue'
 import TableNode from '../src/components/TableNode/TableNode.vue'
 import TextNode from '../src/components/TextNode/TextNode.vue'
-import { ListNode } from '../src/exports'
+import MarkdownRender, { ListNode } from '../src/exports'
 import { removeCustomComponents, setCustomComponents } from '../src/utils/nodeComponents'
 import { MARKSTREAM_NODE_LIFECYCLE_KEY } from '../src/utils/nodeLifecycle'
 import {
@@ -469,6 +471,35 @@ describe('100x inline, list, table, and code-block stability', () => {
         wrapper.unmount()
       }
     })
+  })
+
+  it('renders in-place table cell edits from reactive nodes and standalone tables', async () => {
+    const source = '| Header | Heading |\n| --- | --- |\n| initial | cell |'
+    const node = reactive(parseMarkdownToStructure(source, getMarkdown('reactive-table'), { final: true })[0] as ParsedTableNode)
+    const replacement = parseMarkdownToStructure(source.replace('initial', 'changed'), getMarkdown('reactive-table-replacement'), { final: true })[0] as ParsedTableNode
+    const nodes = [node]
+    const wrapper = mount(defineComponent({
+      setup: () => () => [
+        h(MarkdownRender, { nodes, final: true, fade: false }),
+        h(TableNode, { node: node as InstanceType<typeof TableNode>['$props']['node'], indexKey: 'reactive', fade: false }),
+      ],
+    }))
+
+    try {
+      await flushAll()
+      node.header.cells[0]!.align = 'center'
+      node.rows[0]!.cells[0]!.align = 'right'
+      await nextTick()
+      expect(wrapper.findAll('th:first-child').map(cell => cell.classes())).toEqual([['text-center'], ['text-center']])
+      expect(wrapper.findAll('td:first-child').map(cell => cell.classes())).toEqual([['text-right'], ['text-right']])
+
+      node.rows[0]!.cells[0] = replacement.rows[0]!.cells[0]!
+      await nextTick()
+      expect(wrapper.findAll('td:first-child').map(cell => cell.text())).toEqual(['changed', 'changed'])
+    }
+    finally {
+      wrapper.unmount()
+    }
   })
 
   describe('codeBlockNode cold first-block frame split', () => {

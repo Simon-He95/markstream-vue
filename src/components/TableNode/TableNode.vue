@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SimpleInlineNode } from 'markstream-core'
 import { getPlainTextContent, resolveSimpleInlineChildren } from 'markstream-core'
-import { computed, inject, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { computed, inject, isProxy, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
 import NodeRenderer from '../NodeRenderer'
 import SimpleInlineRenderer from '../SimpleInlineRenderer'
@@ -108,16 +108,18 @@ const simpleCellCache = new WeakMap<TableCellNode, {
 }>()
 
 function getSimpleCellInfo(cell: TableCellNode, textFastPath: boolean, paragraphFastPath: boolean): SimpleCellInfo {
-  const cached = simpleCellCache.get(cell)
+  const children = cell.children
+  const cacheable = !isProxy(cell) && !isProxy(children)
+  const cached = cacheable ? simpleCellCache.get(cell) : undefined
   if (
-    cached?.children === cell.children
+    cached?.children === children
     && cached.textFastPath === textFastPath
     && cached.paragraphFastPath === paragraphFastPath
   ) {
     return cached.info
   }
 
-  const simpleChildren = resolveSimpleInlineChildren(cell.children as any, paragraphFastPath, true)
+  const simpleChildren = resolveSimpleInlineChildren(children as any, paragraphFastPath, true)
 
   const info: SimpleCellInfo = {
     simpleChildren,
@@ -126,12 +128,8 @@ function getSimpleCellInfo(cell: TableCellNode, textFastPath: boolean, paragraph
       : null,
   }
 
-  simpleCellCache.set(cell, {
-    children: cell.children,
-    textFastPath,
-    paragraphFastPath,
-    info,
-  })
+  if (cacheable)
+    simpleCellCache.set(cell, { children, textFastPath, paragraphFastPath, info })
   return info
 }
 
@@ -145,17 +143,19 @@ const resolvedRowCellsCache = new WeakMap<TableRowNode, {
 function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
   const textFastPath = canRenderPlainTextCell()
   const paragraphFastPath = !hasParagraphOverride.value
-  const cached = resolvedRowCellsCache.get(row)
+  const cells = row.cells
+  // Reactive callers can replace a cell or edit its alignment without replacing the row.
+  const cacheable = !isProxy(row) && !isProxy(cells)
+  const cached = cacheable ? resolvedRowCellsCache.get(row) : undefined
   if (
     cached
-    && cached.cells === row.cells
+    && cached.cells === cells
     && cached.textFastPath === textFastPath
     && cached.paragraphFastPath === paragraphFastPath
   ) {
     return cached.entries
   }
 
-  const cells = row.cells
   const entries: ResolvedTableCell[] = []
   for (let i = 0; i < cells.length; i++) {
     const cell = cells[i]!
@@ -169,12 +169,8 @@ function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
       info: getSimpleCellInfo(cell, textFastPath, paragraphFastPath),
     })
   }
-  resolvedRowCellsCache.set(row, {
-    cells,
-    textFastPath,
-    paragraphFastPath,
-    entries,
-  })
+  if (cacheable)
+    resolvedRowCellsCache.set(row, { cells, textFastPath, paragraphFastPath, entries })
   return entries
 }
 
@@ -309,7 +305,7 @@ onBeforeUnmount(stopColumnResize)
           v-for="(row, rowIndex) in bodyRows"
           :key="rowIndex"
           v-memo="[
-            row,
+            isProxy(row) || isProxy(row.cells) ? [] : row,
             row.cells,
             row.raw,
             props.indexKey,

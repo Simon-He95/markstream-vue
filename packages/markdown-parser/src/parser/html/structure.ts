@@ -407,6 +407,10 @@ export function combineStructuredDetailsHtmlBlocks(
       }
     }
 
+    const closeRaw = closeIndex === -1
+      ? '</details>'
+      : String(nodes[closeIndex].raw ?? getMergeableNodeRaw(nodes[closeIndex]) ?? '</details>')
+
     // Fast path: check the stitched-details cache BEFORE scanning source or
     // slicing substrings when a previously closed reused details opener sits at
     // the exact same source offset with identical raw content.
@@ -418,6 +422,7 @@ export function combineStructuredDetailsHtmlBlocks(
       && cachedDetails.explicitClose
       && cachedDetails.openStart === openStart
       && cachedDetails.openRaw === openRaw
+      && cachedDetails.closeRaw === closeRaw
       && source.startsWith(cachedDetails.mergedRaw, openStart)
       && (cachedDetails.mergedRaw.endsWith('\n')
         || cachedDetails.closeSliceEnd === source.length
@@ -449,9 +454,6 @@ export function combineStructuredDetailsHtmlBlocks(
         })()
       : openRaw
 
-    const closeRaw = closeIndex === -1
-      ? '</details>'
-      : String(nodes[closeIndex].raw ?? getMergeableNodeRaw(nodes[closeIndex]) ?? '</details>')
     const explicitClose = selfContained || (closeIndex !== -1 && exact?.closed === true)
     const trimmedCloseRaw = closeRaw.replace(/[\t\r\n ]+$/, '')
     const closeStart = explicitClose
@@ -587,7 +589,7 @@ export function combineStructuredDetailsHtmlBlocks(
     // caching it would return a stale (still-loading) node once its close
     // arrives (the open-to-closed transition can share the same middleSource).
     if (stitchCache && explicitClose)
-      stitchCache.set(node, { openRaw, openStart, explicitClose, closeSliceEnd, middleSource, mergedRaw, node: detailsNode })
+      stitchCache.set(node, { openRaw, openStart, closeRaw, explicitClose, closeSliceEnd, middleSource, mergedRaw, node: detailsNode })
 
     merged.push(detailsNode)
 
@@ -712,8 +714,6 @@ export function mergeSplitTopLevelHtmlBlocks(
     )
     if (!exact)
       continue
-    sourceHtmlCursor = exact.end
-
     // An unclosed block whose range runs to the end of the source provably
     // swallows every following node. Deciding that once keeps this pass linear:
     // re-searching the remaining tail per node made 400 unclosed one-line
@@ -723,12 +723,18 @@ export function mergeSplitTopLevelHtmlBlocks(
     const currentContent = String(node.content ?? nodeRaw)
     const currentRaw = String(node.raw ?? currentContent)
     const currentRawEnd = nodePos + currentRaw.length
-    if (
-      nodePos !== -1
+    const preservesCurrentRaw = nodePos !== -1
       && exact.end < currentRawEnd
       && source.slice(nodePos, currentRawEnd) === currentRaw
-    ) {
-      sourceHtmlCursor = currentRawEnd
+    sourceHtmlCursor = preservesCurrentRaw ? currentRawEnd : exact.end
+    if (exact.closed) {
+      const range = context.getInternalNodeSourceRange(node)
+      // A token map can end at the opening tag even when this node covers the full wrapper.
+      if (range && range.end < sourceHtmlCursor)
+        range.end = extendHtmlBlockCloseToLineEnding(source, sourceHtmlCursor)
+    }
+
+    if (preservesCurrentRaw) {
       if (options?.includeSourceMap)
         node.sourceMap = createSourceMapFromOffsets(source, nodePos, currentRawEnd, options)
       continue

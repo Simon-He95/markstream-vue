@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "benchmarkVersion": "parser-performance-v1",
   "corpusVersion": "sha256:7aa9708f4e2072c0fe00743e981341c5ef0af3e08ecaffab7c2e32c0f1af4b96",
-  "updatedAt": "2026-11-23T08:38:49.201Z",
-  "evidence": "Re-freeze after flooring the cumulative timing growth budgets. Base report is the pre-change parser (main@259b27388 dist) on the unchanged corpus, measured with the repo default rounds. main run 45136965580 failed with case=currency-prose 1x->4x streamTotalMs actualRatio=2.931981 against a frozen maxRatio=2.927, while the same runner measures 3.2x for the unchanged parser, because a 2.5k-char 1x sample spends a machine-dependent share of its time on fixed per-run overhead.",
+  "updatedAt": "2026-12-12T03:45:35.129Z",
+  "evidence": "PR #869: incremental O(tail) final commit and math settled-block prefix checkpointing reduced processedTokenCount on prose-code-math 1x (180->155) and 2x (327->303) with 0 differential/reuse mismatches.",
   "environment": {
     "node": "v26.10.0",
     "v8": "14.6.202.34-node.34",
@@ -13,7 +13,7 @@
     "cpuModel": "Apple M1 Pro",
     "cpuCount": 10,
     "totalMemoryBytes": 34359738368,
-    "gcExposed": true,
+    "gcExposed": false,
     "heapExecution": {
       "mode": "jitless-child-process-v1",
       "node": "v26.10.0",
@@ -25,7 +25,7 @@
   "timeEnvironmentKey": "darwin|arm64|Apple M1 Pro|26",
   "parser": {
     "package": "stream-markdown-parser",
-    "version": "1.2.28"
+    "version": "1.2.33"
   },
   "config": {
     "rounds": 7,
@@ -64,27 +64,27 @@
             "sizesSha256": "2673cdc27e069a49c2cc6c4deb36779a7ca301cfdd9bb6b5f870b0e00883eb3f"
           },
           "metrics": {
-            "streamTotalMs": 28.576,
-            "commitMedianMs": 0.407,
-            "commitP95Ms": 10.776,
-            "commitMaxMs": 10.776,
-            "finalFlushMs": 1.801,
-            "processedTokenCount": 180,
-            "reusedNodeCount": 288,
-            "reuseRatio": 0.818182,
-            "retainedHeapBytes": 614408,
+            "streamTotalMs": 3.688,
+            "commitMedianMs": 0.199,
+            "commitP95Ms": 0.504,
+            "commitMaxMs": 0.504,
+            "finalFlushMs": 0.105,
+            "processedTokenCount": 155,
+            "reusedNodeCount": 297,
+            "reuseRatio": 0.84375,
+            "retainedHeapBytes": 623280,
             "outputNodeVisits": 352,
             "finalNodeCount": 40,
             "streamStats": {
-              "total": 17,
+              "total": 3,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
-              "tailHits": 14,
-              "fullParses": 3,
+              "tailHits": 2,
+              "fullParses": 1,
               "resets": 3,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         },
@@ -99,27 +99,27 @@
             "sizesSha256": "7328ce7dd39369ca6d73c36dd33f902037272950e3d4f58c9e39b5b2c07e6767"
           },
           "metrics": {
-            "streamTotalMs": 34.319,
-            "commitMedianMs": 0.316,
-            "commitP95Ms": 9.904,
-            "commitMaxMs": 11.151,
-            "finalFlushMs": 2.434,
-            "processedTokenCount": 328,
-            "reusedNodeCount": 1240,
-            "reuseRatio": 0.911765,
-            "retainedHeapBytes": 692984,
+            "streamTotalMs": 4.586,
+            "commitMedianMs": 0.125,
+            "commitP95Ms": 0.296,
+            "commitMaxMs": 0.379,
+            "finalFlushMs": 0.094,
+            "processedTokenCount": 303,
+            "reusedNodeCount": 1249,
+            "reuseRatio": 0.918382,
+            "retainedHeapBytes": 708472,
             "outputNodeVisits": 1360,
             "finalNodeCount": 80,
             "streamStats": {
-              "total": 33,
+              "total": 3,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
-              "tailHits": 30,
-              "fullParses": 3,
+              "tailHits": 2,
+              "fullParses": 1,
               "resets": 3,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         },
@@ -134,27 +134,27 @@
             "sizesSha256": "8fb86caaaebe1ab57f17c8e4ce45b5b6938fb8dc28a02096568490abe3b0894a"
           },
           "metrics": {
-            "streamTotalMs": 50.29,
-            "commitMedianMs": 0.308,
-            "commitP95Ms": 1.471,
-            "commitMaxMs": 16.763,
-            "finalFlushMs": 5.244,
-            "processedTokenCount": 622,
-            "reusedNodeCount": 5072,
-            "reuseRatio": 0.956259,
-            "retainedHeapBytes": 870528,
+            "streamTotalMs": 7.086,
+            "commitMedianMs": 0.097,
+            "commitP95Ms": 0.214,
+            "commitMaxMs": 0.415,
+            "finalFlushMs": 0.129,
+            "processedTokenCount": 597,
+            "reusedNodeCount": 5081,
+            "reuseRatio": 0.957956,
+            "retainedHeapBytes": 911664,
             "outputNodeVisits": 5304,
             "finalNodeCount": 160,
             "streamStats": {
-              "total": 65,
+              "total": 3,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
-              "tailHits": 62,
-              "fullParses": 3,
+              "tailHits": 2,
+              "fullParses": 1,
               "resets": 3,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         }
@@ -162,42 +162,42 @@
       "budgets": {
         "work": {
           "1": {
-            "processedTokenCountMin": 171,
-            "processedTokenCountMax": 193,
-            "reusedNodeCountMin": 273,
-            "reuseRatioMin": 0.788182,
-            "fullParsesMax": 4
+            "processedTokenCountMin": 147,
+            "processedTokenCountMax": 167,
+            "reusedNodeCountMin": 282,
+            "reuseRatioMin": 0.81375,
+            "fullParsesMax": 2
           },
           "2": {
-            "processedTokenCountMin": 311,
-            "processedTokenCountMax": 349,
-            "reusedNodeCountMin": 1178,
-            "reuseRatioMin": 0.881765,
-            "fullParsesMax": 4
+            "processedTokenCountMin": 287,
+            "processedTokenCountMax": 323,
+            "reusedNodeCountMin": 1186,
+            "reuseRatioMin": 0.888382,
+            "fullParsesMax": 2
           },
           "4": {
-            "processedTokenCountMin": 590,
-            "processedTokenCountMax": 658,
-            "reusedNodeCountMin": 4818,
-            "reuseRatioMin": 0.926259,
-            "fullParsesMax": 5
+            "processedTokenCountMin": 567,
+            "processedTokenCountMax": 631,
+            "reusedNodeCountMin": 4826,
+            "reuseRatioMin": 0.927956,
+            "fullParsesMax": 3
           }
         },
         "workGrowth": [
           {
             "fromScale": 1,
             "toScale": 2,
-            "processedTokenCountMaxRatio": 2.733
+            "processedTokenCountMaxRatio": 2.932
           },
           {
             "fromScale": 2,
             "toScale": 4,
-            "processedTokenCountMaxRatio": 2.845
+            "processedTokenCountMaxRatio": 2.955
           },
           {
             "fromScale": 1,
             "toScale": 4,
-            "processedTokenCountMaxRatio": 5.183
+            "processedTokenCountMaxRatio": 5.777
           }
         ],
         "timingGrowth": {
@@ -205,12 +205,12 @@
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.201
+              "maxRatio": 2.243
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.465
+              "maxRatio": 2.545
             },
             {
               "fromScale": 1,
@@ -222,116 +222,116 @@
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 1.776
+              "maxRatio": 1.628
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 1.975
+              "maxRatio": 1.776
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 1.757
+              "maxRatio": 1.487
             }
           ],
           "commitP95Ms": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 1.919
+              "maxRatio": 1.587
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 1.149
+              "maxRatio": 1.723
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 1.137
+              "maxRatio": 1.425
             }
           ],
           "commitMaxMs": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.035
+              "maxRatio": 1.752
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.503
+              "maxRatio": 2.095
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 2.556
+              "maxRatio": 1.823
             }
           ],
           "finalFlushMs": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.351
+              "maxRatio": 2
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 3.232
+              "maxRatio": 2.372
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 4.368
+              "maxRatio": 4
             }
           ]
         },
         "absoluteTiming": {
           "1": {
-            "streamTotalMs": 50.008,
-            "commitMedianMs": 2.128,
-            "commitP95Ms": 34.328,
-            "commitMaxMs": 34.328,
-            "finalFlushMs": 7.403
+            "streamTotalMs": 6.454,
+            "commitMedianMs": 1.296,
+            "commitP95Ms": 3.512,
+            "commitMaxMs": 3.512,
+            "finalFlushMs": 2.315
           },
           "2": {
-            "streamTotalMs": 60.058,
-            "commitMedianMs": 1.764,
-            "commitP95Ms": 31.712,
-            "commitMaxMs": 35.453,
-            "finalFlushMs": 9.302
+            "streamTotalMs": 8.026,
+            "commitMedianMs": 1,
+            "commitP95Ms": 2.888,
+            "commitMaxMs": 3.137,
+            "finalFlushMs": 2.282
           },
           "4": {
-            "streamTotalMs": 88.007,
-            "commitMedianMs": 1.732,
-            "commitP95Ms": 6.413,
-            "commitMaxMs": 52.289,
-            "finalFlushMs": 17.732
+            "streamTotalMs": 12.401,
+            "commitMedianMs": 0.888,
+            "commitP95Ms": 2.642,
+            "commitMaxMs": 3.245,
+            "finalFlushMs": 2.387
           }
         },
         "retainedHeapBytesMax": {
-          "1": 3940376,
-          "2": 4176104,
-          "4": 4708736
+          "1": 3966992,
+          "2": 4222568,
+          "4": 4832144
         },
         "retainedHeapGrowth": [
           {
             "fromScale": 1,
             "toScale": 2,
-            "maxRatio": 1.692,
+            "maxRatio": 1.705,
             "denominatorFloorBytes": 262144
           },
           {
             "fromScale": 2,
             "toScale": 4,
-            "maxRatio": 1.884,
+            "maxRatio": 1.93,
             "denominatorFloorBytes": 262144
           },
           {
             "fromScale": 1,
             "toScale": 4,
-            "maxRatio": 2.125,
+            "maxRatio": 2.194,
             "denominatorFloorBytes": 262144
           }
         ]
@@ -351,27 +351,27 @@
             "sizesSha256": "3ea984cbaf981f50390822d9adfbc050c390c05f1250723a425a46664450f960"
           },
           "metrics": {
-            "streamTotalMs": 11.498,
-            "commitMedianMs": 0.396,
-            "commitP95Ms": 4.479,
-            "commitMaxMs": 4.479,
-            "finalFlushMs": 2.197,
+            "streamTotalMs": 2.241,
+            "commitMedianMs": 0.195,
+            "commitP95Ms": 0.398,
+            "commitMaxMs": 0.398,
+            "finalFlushMs": 0.182,
             "processedTokenCount": 357,
             "reusedNodeCount": 132,
             "reuseRatio": 0.763006,
-            "retainedHeapBytes": 455432,
+            "retainedHeapBytes": 473168,
             "outputNodeVisits": 173,
             "finalNodeCount": 32,
             "streamStats": {
-              "total": 11,
+              "total": 10,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
               "tailHits": 9,
-              "fullParses": 2,
+              "fullParses": 1,
               "resets": 2,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         },
@@ -386,27 +386,27 @@
             "sizesSha256": "a7786b96688724a5a78b190f0beffd6146d6a59da9cde634daed09d48a13a016"
           },
           "metrics": {
-            "streamTotalMs": 15.232,
-            "commitMedianMs": 0.413,
-            "commitP95Ms": 3.662,
-            "commitMaxMs": 4.183,
-            "finalFlushMs": 3.812,
+            "streamTotalMs": 3.055,
+            "commitMedianMs": 0.122,
+            "commitP95Ms": 0.274,
+            "commitMaxMs": 0.328,
+            "finalFlushMs": 0.172,
             "processedTokenCount": 753,
             "reusedNodeCount": 643,
             "reuseRatio": 0.884457,
-            "retainedHeapBytes": 605600,
+            "retainedHeapBytes": 638856,
             "outputNodeVisits": 727,
             "finalNodeCount": 64,
             "streamStats": {
-              "total": 22,
+              "total": 21,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
               "tailHits": 20,
-              "fullParses": 2,
+              "fullParses": 1,
               "resets": 2,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         },
@@ -421,27 +421,27 @@
             "sizesSha256": "e2376df0112dff774a8dbe974ba445825b84bb3f9a2e68eb29d10105a98a794b"
           },
           "metrics": {
-            "streamTotalMs": 26.564,
-            "commitMedianMs": 0.402,
-            "commitP95Ms": 1.377,
-            "commitMaxMs": 4.38,
-            "finalFlushMs": 6.066,
+            "streamTotalMs": 5.413,
+            "commitMedianMs": 0.114,
+            "commitP95Ms": 0.215,
+            "commitMaxMs": 0.325,
+            "finalFlushMs": 0.219,
             "processedTokenCount": 1525,
             "reusedNodeCount": 2646,
             "reuseRatio": 0.939964,
-            "retainedHeapBytes": 950928,
+            "retainedHeapBytes": 1004016,
             "outputNodeVisits": 2815,
             "finalNodeCount": 128,
             "streamStats": {
-              "total": 43,
+              "total": 42,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
               "tailHits": 41,
-              "fullParses": 2,
+              "fullParses": 1,
               "resets": 2,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         }
@@ -453,21 +453,21 @@
             "processedTokenCountMax": 379,
             "reusedNodeCountMin": 125,
             "reuseRatioMin": 0.733006,
-            "fullParsesMax": 3
+            "fullParsesMax": 2
           },
           "2": {
             "processedTokenCountMin": 715,
             "processedTokenCountMax": 795,
             "reusedNodeCountMin": 610,
             "reuseRatioMin": 0.854457,
-            "fullParsesMax": 3
+            "fullParsesMax": 2
           },
           "4": {
             "processedTokenCountMin": 1448,
             "processedTokenCountMax": 1606,
             "reusedNodeCountMin": 2513,
             "reuseRatioMin": 0.909964,
-            "fullParsesMax": 3
+            "fullParsesMax": 2
           }
         },
         "workGrowth": [
@@ -492,12 +492,12 @@
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.325
+              "maxRatio": 2.363
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.744
+              "maxRatio": 2.772
             },
             {
               "fromScale": 1,
@@ -509,116 +509,116 @@
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.043
+              "maxRatio": 1.626
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 1.973
+              "maxRatio": 1.934
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 2.015
+              "maxRatio": 1.585
             }
           ],
           "commitP95Ms": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 1.818
+              "maxRatio": 1.688
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 1.376
+              "maxRatio": 1.785
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 1.307
+              "maxRatio": 1.54
             }
           ],
           "commitMaxMs": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 1.934
+              "maxRatio": 1.824
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.047
+              "maxRatio": 1.991
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 1.978
+              "maxRatio": 1.817
             }
           ],
           "finalFlushMs": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.735
+              "maxRatio": 2
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.591
+              "maxRatio": 2.273
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 4.142
+              "maxRatio": 4
             }
           ]
         },
         "absoluteTiming": {
           "1": {
-            "streamTotalMs": 20.121,
-            "commitMedianMs": 2.084,
-            "commitP95Ms": 15.437,
-            "commitMaxMs": 15.437,
-            "finalFlushMs": 8.591
+            "streamTotalMs": 3.922,
+            "commitMedianMs": 1.28,
+            "commitP95Ms": 3.194,
+            "commitMaxMs": 3.194,
+            "finalFlushMs": 2.546
           },
           "2": {
-            "streamTotalMs": 26.656,
-            "commitMedianMs": 2.152,
-            "commitP95Ms": 12.986,
-            "commitMaxMs": 14.549,
-            "finalFlushMs": 13.436
+            "streamTotalMs": 5.346,
+            "commitMedianMs": 0.988,
+            "commitP95Ms": 2.822,
+            "commitMaxMs": 2.984,
+            "finalFlushMs": 2.516
           },
           "4": {
-            "streamTotalMs": 46.487,
-            "commitMedianMs": 2.108,
-            "commitP95Ms": 6.131,
-            "commitMaxMs": 15.14,
-            "finalFlushMs": 20.198
+            "streamTotalMs": 9.473,
+            "commitMedianMs": 0.956,
+            "commitP95Ms": 2.645,
+            "commitMaxMs": 2.975,
+            "finalFlushMs": 2.657
           }
         },
         "retainedHeapBytesMax": {
-          "1": 3463448,
-          "2": 3913952,
-          "4": 4949936
+          "1": 3516656,
+          "2": 4013720,
+          "4": 5109200
         },
         "retainedHeapGrowth": [
           {
             "fromScale": 1,
             "toScale": 2,
-            "maxRatio": 1.995,
+            "maxRatio": 2.025,
             "denominatorFloorBytes": 262144
           },
           {
             "fromScale": 2,
             "toScale": 4,
-            "maxRatio": 2.355,
+            "maxRatio": 2.357,
             "denominatorFloorBytes": 262144
           },
           {
             "fromScale": 1,
             "toScale": 4,
-            "maxRatio": 3.132,
+            "maxRatio": 3.183,
             "denominatorFloorBytes": 262144
           }
         ]
@@ -638,27 +638,27 @@
             "sizesSha256": "54fe54d8b93eebc3e3db3761364b195cc04cb6b95cca6bca7f8d460436644358"
           },
           "metrics": {
-            "streamTotalMs": 18.009,
-            "commitMedianMs": 0.441,
-            "commitP95Ms": 8.635,
-            "commitMaxMs": 8.635,
-            "finalFlushMs": 3.581,
+            "streamTotalMs": 2.411,
+            "commitMedianMs": 0.121,
+            "commitP95Ms": 0.296,
+            "commitMaxMs": 0.296,
+            "finalFlushMs": 0.147,
             "processedTokenCount": 292,
             "reusedNodeCount": 266,
             "reuseRatio": 0.844444,
-            "retainedHeapBytes": 434832,
+            "retainedHeapBytes": 454592,
             "outputNodeVisits": 315,
             "finalNodeCount": 32,
             "streamStats": {
-              "total": 19,
+              "total": 18,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
               "tailHits": 17,
-              "fullParses": 2,
+              "fullParses": 1,
               "resets": 2,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         },
@@ -673,27 +673,27 @@
             "sizesSha256": "849ea167ff445086521e18533bed42e14c95607e065920ed944256e913c05914"
           },
           "metrics": {
-            "streamTotalMs": 30.888,
-            "commitMedianMs": 0.376,
-            "commitP95Ms": 2.287,
-            "commitMaxMs": 9.304,
-            "finalFlushMs": 5.458,
+            "streamTotalMs": 4.635,
+            "commitMedianMs": 0.112,
+            "commitP95Ms": 0.269,
+            "commitMaxMs": 0.308,
+            "finalFlushMs": 0.178,
             "processedTokenCount": 589,
             "reusedNodeCount": 1120,
             "reuseRatio": 0.918786,
-            "retainedHeapBytes": 676536,
+            "retainedHeapBytes": 707920,
             "outputNodeVisits": 1219,
             "finalNodeCount": 64,
             "streamStats": {
-              "total": 37,
+              "total": 36,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
               "tailHits": 35,
-              "fullParses": 2,
+              "fullParses": 1,
               "resets": 2,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         },
@@ -708,27 +708,27 @@
             "sizesSha256": "a4bb3d149902a959fdce03a21de46f6b4d0f04328e9480821195997083b7a254"
           },
           "metrics": {
-            "streamTotalMs": 36.068,
-            "commitMedianMs": 0.355,
-            "commitP95Ms": 0.818,
-            "commitMaxMs": 9.31,
-            "finalFlushMs": 9.371,
+            "streamTotalMs": 9.594,
+            "commitMedianMs": 0.119,
+            "commitP95Ms": 0.216,
+            "commitMaxMs": 0.366,
+            "finalFlushMs": 0.265,
             "processedTokenCount": 1176,
             "reusedNodeCount": 4551,
             "reuseRatio": 0.958105,
-            "retainedHeapBytes": 1425536,
+            "retainedHeapBytes": 1481808,
             "outputNodeVisits": 4750,
             "finalNodeCount": 128,
             "streamStats": {
-              "total": 73,
+              "total": 72,
               "cacheHits": 0,
               "appendHits": 0,
               "unboundedAppendHits": 0,
               "tailHits": 71,
-              "fullParses": 2,
+              "fullParses": 1,
               "resets": 2,
               "chunkedParses": 0,
-              "lastMode": "full"
+              "lastMode": "reset"
             }
           }
         }
@@ -740,21 +740,21 @@
             "processedTokenCountMax": 311,
             "reusedNodeCountMin": 252,
             "reuseRatioMin": 0.814444,
-            "fullParsesMax": 3
+            "fullParsesMax": 2
           },
           "2": {
             "processedTokenCountMin": 559,
             "processedTokenCountMax": 623,
             "reusedNodeCountMin": 1064,
             "reuseRatioMin": 0.888786,
-            "fullParsesMax": 3
+            "fullParsesMax": 2
           },
           "4": {
             "processedTokenCountMin": 1117,
             "processedTokenCountMax": 1239,
             "reusedNodeCountMin": 4323,
             "reuseRatioMin": 0.928105,
-            "fullParsesMax": 4
+            "fullParsesMax": 3
           }
         },
         "workGrowth": [
@@ -779,80 +779,80 @@
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.715
+              "maxRatio": 2.922
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.168
+              "maxRatio": 3.105
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 4
+              "maxRatio": 5.969
             }
           ],
           "commitMedianMs": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 1.853
+              "maxRatio": 1.926
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 1.944
+              "maxRatio": 2.063
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 1.805
+              "maxRatio": 1.983
             }
           ],
           "commitP95Ms": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 1.265
+              "maxRatio": 1.909
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 1.358
+              "maxRatio": 1.803
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 1.095
+              "maxRatio": 1.73
             }
           ],
           "commitMaxMs": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.077
+              "maxRatio": 2.041
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.001
+              "maxRatio": 2.188
             },
             {
               "fromScale": 1,
               "toScale": 4,
-              "maxRatio": 2.078
+              "maxRatio": 2.236
             }
           ],
           "finalFlushMs": [
             {
               "fromScale": 1,
               "toScale": 2,
-              "maxRatio": 2.524
+              "maxRatio": 2.211
             },
             {
               "fromScale": 2,
               "toScale": 4,
-              "maxRatio": 2.717
+              "maxRatio": 2.489
             },
             {
               "fromScale": 1,
@@ -863,49 +863,49 @@
         },
         "absoluteTiming": {
           "1": {
-            "streamTotalMs": 31.516,
-            "commitMedianMs": 2.264,
-            "commitP95Ms": 27.905,
-            "commitMaxMs": 27.905,
-            "finalFlushMs": 12.743
+            "streamTotalMs": 4.219,
+            "commitMedianMs": 0.984,
+            "commitP95Ms": 2.888,
+            "commitMaxMs": 2.888,
+            "finalFlushMs": 2.441
           },
           "2": {
-            "streamTotalMs": 54.054,
-            "commitMedianMs": 2.004,
-            "commitP95Ms": 8.861,
-            "commitMaxMs": 29.912,
-            "finalFlushMs": 18.374
+            "streamTotalMs": 8.111,
+            "commitMedianMs": 0.948,
+            "commitP95Ms": 2.807,
+            "commitMaxMs": 2.924,
+            "finalFlushMs": 2.534
           },
           "4": {
-            "streamTotalMs": 63.119,
-            "commitMedianMs": 1.92,
-            "commitP95Ms": 4.454,
-            "commitMaxMs": 29.93,
-            "finalFlushMs": 30.113
+            "streamTotalMs": 16.79,
+            "commitMedianMs": 0.976,
+            "commitP95Ms": 2.648,
+            "commitMaxMs": 3.098,
+            "finalFlushMs": 2.795
           }
         },
         "retainedHeapBytesMax": {
-          "1": 3401648,
-          "2": 4126760,
-          "4": 6373760
+          "1": 3460928,
+          "2": 4220912,
+          "4": 6542576
         },
         "retainedHeapGrowth": [
           {
             "fromScale": 1,
             "toScale": 2,
-            "maxRatio": 2.334,
+            "maxRatio": 2.336,
             "denominatorFloorBytes": 262144
           },
           {
             "fromScale": 2,
             "toScale": 4,
-            "maxRatio": 3.161,
+            "maxRatio": 3.14,
             "denominatorFloorBytes": 262144
           },
           {
             "fromScale": 1,
             "toScale": 4,
-            "maxRatio": 4.918,
+            "maxRatio": 4.889,
             "denominatorFloorBytes": 262144
           }
         ]

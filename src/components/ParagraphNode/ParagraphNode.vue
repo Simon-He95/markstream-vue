@@ -373,6 +373,48 @@ function buildProcessedChild(
   }
 }
 
+interface InitialProcessedRenderSnapshot {
+  children: NodeChild[]
+  entries: ProcessedParagraphChild[]
+  keyPrefix: string | number
+  components: Record<string, any>
+  activeOverrides: Record<string, unknown>
+  customTagsSet: Set<string>
+  htmlPolicy: HtmlPolicy
+}
+
+let initialRenderSnapshot: InitialProcessedRenderSnapshot | null = null
+let hasHydratedChildCache = false
+
+function recordInitialSnapshot(snapshot: InitialProcessedRenderSnapshot) {
+  initialRenderSnapshot = snapshot
+}
+
+function seedChildCacheFromInitialSnapshot() {
+  const snapshot = initialRenderSnapshot
+  initialRenderSnapshot = null
+  hasHydratedChildCache = true
+  if (!snapshot)
+    return
+
+  const { children, entries, keyPrefix, components, activeOverrides, customTagsSet, htmlPolicy } = snapshot
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!
+    const sig = getChildRenderSignature(child, activeOverrides)
+    previousChildCache[i] = sig == null
+      ? undefined
+      : {
+          child,
+          sig,
+          entry: entries[i]!,
+          keyPrefix,
+          components,
+          customTagsSet,
+          htmlPolicy,
+        }
+  }
+}
+
 function trimPreviousChildCache(len: number) {
   if (previousChildCache.length > len)
     previousChildCache.length = len
@@ -385,15 +427,47 @@ function setPreviousChildCacheEntry(index: number, entry: CachedProcessedChild |
 const processedChildren = computed(() => {
   const children = paragraphChildrenState.value.children
   const len = children.length
-  // Trim stale cache entries when the paragraph shrinks (indexes shift or a
-  // paragraph is re-parsed into fewer children).
-  trimPreviousChildCache(len)
-
   const keyPrefix = props.indexKey || 'paragraph'
   const activeOverrides = overrides.value as Record<string, unknown>
   const components = getMergedNodeComponents('paragraph', createParagraphBaseComponents, overrides.value) as Record<string, any>
   const customTagsSet = getCachedCustomHtmlTagsSet(getResolvedCustomHtmlTags())
   const htmlPolicy = getResolvedHtmlPolicy()
+
+  // First-mount fast path: most paragraphs are already complete when mounted
+  // and never mutate afterward. Skip signature string generation and cache
+  // wrapper allocation on initial mount, lazily seeding `previousChildCache`
+  // from this snapshot only if the paragraph re-evaluates on a later update.
+  if (!hasHydratedChildCache && !initialRenderSnapshot) {
+    const result: ProcessedParagraphChild[] = []
+    for (let index = 0; index < len; index++) {
+      result.push(buildProcessedChild(
+        children[index]!,
+        index,
+        keyPrefix,
+        components,
+        activeOverrides,
+        customTagsSet,
+        htmlPolicy,
+      ))
+    }
+    recordInitialSnapshot({
+      children,
+      entries: result,
+      keyPrefix,
+      components,
+      activeOverrides,
+      customTagsSet,
+      htmlPolicy,
+    })
+    return result
+  }
+
+  if (!hasHydratedChildCache)
+    seedChildCacheFromInitialSnapshot()
+
+  // Trim stale cache entries when the paragraph shrinks (indexes shift or a
+  // paragraph is re-parsed into fewer children).
+  trimPreviousChildCache(len)
 
   const result: ProcessedParagraphChild[] = []
   for (let index = 0; index < len; index++) {

@@ -6,9 +6,11 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, onUpdated, ref } from 'vue'
 import CodeBlockNode from '../src/components/CodeBlockNode/CodeBlockNode.vue'
-import { resetCodeBlockRuntimeReadyForTest } from '../src/components/CodeBlockNode/runtime'
+import { markCodeBlockRuntimeReady, resetCodeBlockRuntimeReadyForTest } from '../src/components/CodeBlockNode/runtime'
 import * as streamDiffs from '../src/components/CodeBlockNode/streamDiffs'
 import InlineCodeNode from '../src/components/InlineCodeNode/InlineCodeNode.vue'
+import MathBlockNode from '../src/components/MathBlockNode/MathBlockNode.vue'
+import * as katexMod from '../src/components/MathInlineNode/katex'
 import NodeChildRenderer from '../src/components/NodeChildRenderer/NodeChildRenderer.vue'
 import NodeRenderer from '../src/components/NodeRenderer'
 import ParagraphNode from '../src/components/ParagraphNode/ParagraphNode.vue'
@@ -704,6 +706,135 @@ describe('100x inline, list, table, and code-block stability', () => {
         activeWrapper.unmount()
       }
       expect(unobserveCalls).toBe(1)
+    })
+
+    it('cancels deferred warm streaming creation on unmount and flushes immediately when final flips true (Guardrail #3)', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      const rafQueue: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', ((cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      }) as typeof requestAnimationFrame)
+      vi.stubGlobal('cancelAnimationFrame', (() => {}) as typeof cancelAnimationFrame)
+
+      const createEditor = vi.fn(async () => {})
+      const createCodeBlockRuntime = vi.fn(() => ({
+        createEditor,
+        cleanupEditor: vi.fn(),
+        safeClean: vi.fn(),
+        whenVisualReady: async () => true,
+      }))
+      vi.spyOn(streamDiffs, 'getStreamDiffsRuntime').mockResolvedValue({ createCodeBlockRuntime })
+      markCodeBlockRuntimeReady()
+
+      // 1. Transient block unmounts before the 1-rAF deferral fires -> createEditor never runs.
+      const transientWrapper = mount(CodeBlockNode, {
+        props: {
+          node: {
+            type: 'code_block',
+            language: 'ts',
+            code: 'const transient = 1',
+            raw: '```ts\nconst transient = 1\n```',
+            loading: false,
+          },
+          loading: false,
+          stream: true,
+        },
+        global: {
+          provide: {
+            markstreamTextFinal: ref(false),
+          },
+        },
+      })
+
+      await nextTick()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(createEditor).not.toHaveBeenCalled()
+      transientWrapper.unmount()
+      while (rafQueue.length > 0)
+        rafQueue.shift()?.(16.7)
+      await Promise.resolve()
+      expect(createEditor).not.toHaveBeenCalled()
+
+      // 2. Mounted block flushes immediately when inheritedTextFinal flips true (without needing rAF).
+      const finalFlag = ref(false)
+      const settlingWrapper = mount(CodeBlockNode, {
+        props: {
+          node: {
+            type: 'code_block',
+            language: 'ts',
+            code: 'const settled = 2',
+            raw: '```ts\nconst settled = 2\n```',
+            loading: false,
+          },
+          loading: false,
+          stream: true,
+        },
+        global: {
+          provide: {
+            markstreamTextFinal: finalFlag,
+          },
+        },
+      })
+
+      try {
+        await nextTick()
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(createEditor).not.toHaveBeenCalled()
+
+        finalFlag.value = true
+        await vi.waitFor(() => {
+          expect(createEditor).toHaveBeenCalledTimes(1)
+        })
+      }
+      finally {
+        settlingWrapper.unmount()
+      }
+    })
+  })
+
+  describe('mathBlockNode zero-reflow fast path (Guardrail #4)', () => {
+    it('skips ResizeObserver and offsetHeight when getKatexSync already rendered final HTML', async () => {
+      let observeCalls = 0
+      class CountingRO {
+        observe() {
+          observeCalls++
+        }
+
+        disconnect() {}
+      }
+      vi.stubGlobal('ResizeObserver', CountingRO as unknown as typeof ResizeObserver)
+      vi.spyOn(katexMod, 'getKatexSync').mockReturnValue({
+        renderToString: (src: string) => `<span class="katex">${src}</span>`,
+      } as any)
+
+      const wrapper = mount(MathBlockNode, {
+        props: {
+          node: {
+            type: 'math_block',
+            content: 'E = mc^2',
+            raw: '$$E = mc^2$$',
+            loading: false,
+          },
+          indexKey: 'math-sync-0',
+        },
+        global: {
+          provide: {
+            markstreamNodeLifecycleActive: ref(false),
+          },
+        },
+      })
+
+      try {
+        await flushAll()
+        expect(wrapper.find('.katex').exists()).toBe(true)
+        expect(observeCalls).toBe(0)
+      }
+      finally {
+        wrapper.unmount()
+      }
     })
   })
 

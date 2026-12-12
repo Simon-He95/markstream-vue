@@ -12,6 +12,7 @@ import { useMathBlockMinHeightCache } from './minHeightCache'
 const props = defineProps<MathBlockNodeProps>()
 const containerEl = ref<HTMLElement | null>(null)
 const lifecycle = inject(MARKSTREAM_NODE_LIFECYCLE_KEY, null)
+const inheritedLifecycleActive = inject<{ value?: boolean } | undefined>('markstreamNodeLifecycleActive', undefined)
 const mathContent = computed(() => normalizeKaTeXRenderInput(props.node.content))
 const isHydrating = getCurrentInstance()?.vnode.el?.nodeType === 1
 const lifecycleIndexKey = computed(() => {
@@ -75,6 +76,7 @@ let isUnmounted = false
 let currentAbortController: AbortController | null = null
 const minHeightCacheContext = useMathBlockMinHeightCache()
 let resizeObserver: ResizeObserver | null = null
+let observedContainerHeight = 0
 let lifecyclePendingIndexKey = ''
 const renderingLoading = ref(initialState.loading)
 const renderingPending = ref(false)
@@ -142,13 +144,58 @@ function updateLockedMinHeight(height: number) {
     minHeightCacheContext?.cache.set(cacheKey, nextMinHeight)
 }
 
+function isLifecycleActive() {
+  return Boolean(lifecycle) && (inheritedLifecycleActive ? inheritedLifecycleActive.value === true : true)
+}
+
+function stopResizeObserver() {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+}
+
+function ensureResizeObserver() {
+  if (resizeObserver || typeof ResizeObserver === 'undefined' || !containerEl.value)
+    return
+  resizeObserver = new ResizeObserver((entries) => {
+    const entry = entries[0]
+    const borderSize = Array.isArray(entry?.borderBoxSize)
+      ? entry.borderBoxSize[0]
+      : (entry?.borderBoxSize as unknown as ResizeObserverSize | undefined)
+    const entryHeight = borderSize?.blockSize || entry?.contentRect?.height || 0
+    const height = entryHeight > 0 ? entryHeight : (containerEl.value?.offsetHeight ?? 0)
+    if (height > 0)
+      observedContainerHeight = height
+    updateLockedMinHeight(height)
+  })
+  resizeObserver.observe(containerEl.value)
+}
+
 function captureHeight() {
+  if (renderedHtml.value) {
+    clearLockedMinHeight()
+    if (props.node.loading !== true)
+      stopResizeObserver()
+    return
+  }
   nextTick(() => {
-    updateLockedMinHeight(containerEl.value?.offsetHeight ?? 0)
+    if (isUnmounted)
+      return
+    if (renderedHtml.value) {
+      clearLockedMinHeight()
+      if (props.node.loading !== true)
+        stopResizeObserver()
+      return
+    }
+    const height = observedContainerHeight > 0
+      ? Math.round(observedContainerHeight)
+      : (containerEl.value?.offsetHeight ?? 0)
+    updateLockedMinHeight(height)
   })
 }
 
 function markLifecyclePending() {
+  if (!isLifecycleActive())
+    return
   const indexKey = lifecycleIndexKey.value
   if (!lifecycle || !indexKey)
     return
@@ -169,9 +216,15 @@ function markLifecycleSettled() {
     return
 
   lifecyclePendingIndexKey = ''
+  if (!isLifecycleActive()) {
+    lifecycle.markSettled(indexKey)
+    return
+  }
   nextTick(() => {
     if (!isUnmounted) {
-      const height = containerEl.value?.offsetHeight ?? 0
+      const height = observedContainerHeight > 0
+        ? Math.round(observedContainerHeight)
+        : (containerEl.value?.offsetHeight ?? 0)
       if (height > 0)
         lifecycle.reportHeight(indexKey, height)
     }
@@ -429,6 +482,8 @@ watch(
 
     if (!appendOnly)
       clearLockedMinHeight()
+    if (!renderedHtml.value || props.node.loading === true)
+      ensureResizeObserver()
 
     scheduleMathRender()
   },
@@ -444,14 +499,13 @@ watch(
 )
 
 onMounted(() => {
-  if (typeof ResizeObserver !== 'undefined' && containerEl.value) {
-    resizeObserver = new ResizeObserver(() => {
-      updateLockedMinHeight(containerEl.value?.offsetHeight ?? 0)
-    })
-    resizeObserver.observe(containerEl.value)
+  if (!renderedHtml.value || props.node.loading === true) {
+    ensureResizeObserver()
+    captureHeight()
   }
-
-  captureHeight()
+  else {
+    clearLockedMinHeight()
+  }
 
   if (renderedHtml.value)
     return
@@ -470,8 +524,7 @@ onBeforeUnmount(() => {
     currentAbortController.abort()
     currentAbortController = null
   }
-  resizeObserver?.disconnect()
-  resizeObserver = null
+  stopResizeObserver()
 })
 </script>
 

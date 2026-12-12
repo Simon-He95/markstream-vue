@@ -3,7 +3,7 @@ import type {
   MathBlockNodeProps,
   MathInlineNodeProps,
 } from '../../types/component-props'
-import { defineAsyncComponent, defineComponent, getCurrentInstance, h, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { defineAsyncComponent, defineComponent, getCurrentInstance, h, onBeforeUnmount, provide, ref, shallowRef, watch } from 'vue'
 import { useOffscreenHeavyNodeDeferral, useViewportPriority, useViewportPriorityOptions } from '../../composables/viewportPriority'
 import { getKatex } from '../MathInlineNode/katex'
 import PreCodeNode from '../PreCodeNode'
@@ -38,6 +38,7 @@ export function withViewportDeferredLoading(name: string, component: Component, 
         || hydratedFromServer
         || !offscreenHeavyNodeDeferral.value,
       )
+      provide('markstreamParentViewportReady', viewportReady)
       const target = shallowRef<HTMLElement | null>(null)
       let viewportHandle: ReturnType<typeof registerViewport> | null = null
 

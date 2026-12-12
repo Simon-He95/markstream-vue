@@ -117,6 +117,29 @@ function hasRenderableSlots(slots: Record<string, unknown>): boolean {
   return false
 }
 
+function isNonContentRawPropKey(key: string): boolean {
+  return key !== 'content' && key !== 'key' && key !== 'ref'
+}
+
+function sameNonContentRawProps(
+  rawProps: Record<string, unknown>,
+  snapshot: Record<string, unknown> | null,
+  snapshotCount: number,
+): boolean {
+  if (!snapshot)
+    return false
+
+  let currentCount = 0
+  for (const key in rawProps) {
+    if (!hasOwn.call(rawProps, key) || !isNonContentRawPropKey(key))
+      continue
+    currentCount += 1
+    if (!hasOwn.call(snapshot, key) || !Object.is(rawProps[key], snapshot[key]))
+      return false
+  }
+  return currentCount === snapshotCount
+}
+
 function sameAttrsSnapshot(
   attrs: Record<string, unknown>,
   snapshot: Record<string, unknown> | null,
@@ -161,8 +184,14 @@ const MarkdownRenderShell = defineComponent({
     let lastVNode: VNode | null = null
     let lastRenderedContent: string | undefined
     let lastRenderedHasContentProp = false
+    let lastRawPropsSnapshot: Record<string, unknown> | null = null
+    let lastRawNonContentCount = 0
     let lastAttrsSnapshot: Record<string, unknown> | null = null
     let lastAttrsKeyCount = 0
+    let lastBypass = true
+    let lastInheritedSmooth = false
+    let lastParseOptions: { final?: unknown } | undefined
+    let lastNodes: unknown[] | undefined
 
     const externalCoalesceBridge: ExternalFrameCoalesceBridge = {
       isActive: () => shellCoalescingEnabled,
@@ -228,8 +257,14 @@ const MarkdownRenderShell = defineComponent({
       pendingContent = undefined
       preCommitReadHooks.clear()
       lastVNode = null
+      lastRawPropsSnapshot = null
+      lastRawNonContentCount = 0
       lastAttrsSnapshot = null
       lastAttrsKeyCount = 0
+      lastBypass = true
+      lastInheritedSmooth = false
+      lastParseOptions = undefined
+      lastNodes = undefined
     }
 
     onBeforeUnmount(cleanup)
@@ -257,10 +292,41 @@ const MarkdownRenderShell = defineComponent({
 
       const nextContent = props.content as string | undefined
       const rawProps = instance?.vnode.props as Record<string, unknown> | null | undefined
+      const hasSlots = hasRenderableSlots(slots as Record<string, unknown>)
+
+      // Zero-Proxy fast path for intra-frame streaming bursts: read plain
+      // `vnode.props` directly instead of enumerating Vue's `ctx.attrs` Proxy.
+      if (
+        shellCoalescingEnabled
+        && shellRafId !== null
+        && lastVNode !== null
+        && !lastBypass
+        && !hasSlots
+        && rawProps != null
+        && lastRenderedHasContentProp
+        && typeof coalescedContent === 'string'
+        && coalescedContent.length > 0
+        && typeof nextContent === 'string'
+        && nextContent.length > coalescedContent.length
+        && lastInheritedSmooth === Boolean(inheritedSmoothStreaming?.value)
+        && !(lastParseOptions && lastParseOptions.final === true)
+        && !(lastNodes && lastNodes.length > 0)
+        && sameNonContentRawProps(rawProps, lastRawPropsSnapshot, lastRawNonContentCount)
+      ) {
+        if (!hasPendingContent || pendingContent !== nextContent)
+          externalCoalescedCount += 1
+        hasPendingContent = true
+        pendingContent = nextContent
+        return lastVNode
+      }
+
       const hasContentProp = nextContent !== undefined
         || (rawProps != null && hasOwn.call(rawProps, 'content'))
+      const propSource = rawProps ?? (attrs as Record<string, unknown>)
+      const bypass = !shellCoalescingEnabled
+        || shouldBypassCoalescing(propSource, nextContent, inheritedSmoothStreaming)
 
-      if (!shellCoalescingEnabled || shouldBypassCoalescing(attrs, nextContent, inheritedSmoothStreaming)) {
+      if (bypass) {
         clearShellFrame()
         coalescedContent = nextContent
         pendingContent = undefined
@@ -292,14 +358,16 @@ const MarkdownRenderShell = defineComponent({
       }
 
       const currentContent = coalescedContent
-      const hasSlots = hasRenderableSlots(slots as Record<string, unknown>)
+      const sameNonContentProps = rawProps != null
+        ? sameNonContentRawProps(rawProps, lastRawPropsSnapshot, lastRawNonContentCount)
+        : sameAttrsSnapshot(attrs, lastAttrsSnapshot, lastAttrsKeyCount)
 
       if (
         lastVNode !== null
         && currentContent === lastRenderedContent
         && hasContentProp === lastRenderedHasContentProp
         && !hasSlots
-        && sameAttrsSnapshot(attrs, lastAttrsSnapshot, lastAttrsKeyCount)
+        && sameNonContentProps
       ) {
         return lastVNode
       }
@@ -311,22 +379,47 @@ const MarkdownRenderShell = defineComponent({
       if (hasContentProp)
         childProps.content = currentContent
 
-      // Vue 3 mutates `ctx.attrs` in place across renders; snapshot a plain
-      // shallow copy whenever `lastVNode` is rebuilt so future attr changes
-      // (such as `:final="true"` or `:is-dark`) are always detected.
-      const snapshot: Record<string, unknown> = {}
-      let keyCount = 0
-      for (const key in attrs) {
-        if (hasOwn.call(attrs, key)) {
-          snapshot[key] = attrs[key]
-          keyCount += 1
+      // Snapshot plain non-content keys from `rawProps` (zero Proxy traps on
+      // subsequent bursts), falling back to an `attrs` snapshot when `rawProps == null`.
+      if (rawProps != null) {
+        const rawSnapshot: Record<string, unknown> = {}
+        let rawCount = 0
+        for (const key in rawProps) {
+          if (hasOwn.call(rawProps, key) && isNonContentRawPropKey(key)) {
+            rawSnapshot[key] = rawProps[key]
+            rawCount += 1
+          }
         }
+        lastRawPropsSnapshot = rawSnapshot
+        lastRawNonContentCount = rawCount
+        lastAttrsSnapshot = null
+        lastAttrsKeyCount = 0
+      }
+      else {
+        const snapshot: Record<string, unknown> = {}
+        let keyCount = 0
+        for (const key in attrs) {
+          if (hasOwn.call(attrs, key)) {
+            snapshot[key] = attrs[key]
+            keyCount += 1
+          }
+        }
+        lastAttrsSnapshot = snapshot
+        lastAttrsKeyCount = keyCount
+        lastRawPropsSnapshot = null
+        lastRawNonContentCount = 0
       }
 
+      const nodesAttr = readAttr(propSource, 'nodes')
+      lastNodes = Array.isArray(nodesAttr) ? nodesAttr : undefined
+      const parseOptsAttr = readAttr(propSource, 'parseOptions', 'parse-options')
+      lastParseOptions = parseOptsAttr && typeof parseOptsAttr === 'object'
+        ? parseOptsAttr as { final?: unknown }
+        : undefined
+      lastBypass = bypass
+      lastInheritedSmooth = Boolean(inheritedSmoothStreaming?.value)
       lastRenderedContent = currentContent
       lastRenderedHasContentProp = hasContentProp
-      lastAttrsSnapshot = snapshot
-      lastAttrsKeyCount = keyCount
       lastVNode = h(NodeRenderer, childProps, hasSlots ? slots : undefined)
       return lastVNode
     }

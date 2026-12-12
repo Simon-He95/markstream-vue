@@ -395,4 +395,67 @@ describe('streaming coalescing perf guards', () => {
 
     wrapper.unmount()
   })
+
+  it('handles kebab-case rawProps (:is-dark, :max-live-nodes, :parse-options) and slots on the plain-vnode.props fast path (Verifier #81 #1)', async () => {
+    const content = ref('')
+    const isDark = ref(false)
+    const maxLiveNodes = ref(220)
+    const parseOptions = reactive<{ final?: boolean }>({ final: false })
+
+    const Host = defineComponent({
+      components: { MarkdownRender },
+      setup() {
+        return { content, isDark, maxLiveNodes, parseOptions }
+      },
+      template: '<MarkdownRender :content="content" :is-dark="isDark" :max-live-nodes="maxLiveNodes" :parse-options="parseOptions" />',
+    })
+
+    const wrapper = mount(Host, {
+      global: {
+        provide: {
+          markstreamForceShellCoalescing: true,
+        },
+      },
+    })
+    await flushAll()
+
+    // Leading token flushes synchronously & arms 1 rAF
+    content.value = 'Lead'
+    await flushAll()
+    expect(wrapper.findComponent(NodeRenderer).props('content')).toBe('Lead')
+    expect(wrapper.findComponent(NodeRenderer).props('isDark')).toBe(false)
+
+    // Intra-frame burst coalesces via plain vnode.props fast path
+    content.value = 'Lead + burst 1'
+    await flushAll()
+    content.value = 'Lead + burst 2'
+    await flushAll()
+    expect(wrapper.findComponent(NodeRenderer).props('content')).toBe('Lead')
+
+    // Kebab-case :is-dark flip breaks out of plain rawProps fast path immediately
+    isDark.value = true
+    await flushAll()
+    expect(wrapper.findComponent(NodeRenderer).props('isDark')).toBe(true)
+
+    // Kebab-case :max-live-nodes="0" triggers smooth-streaming bypass & flushes immediately
+    maxLiveNodes.value = 0
+    await flushAll()
+    expect(wrapper.findComponent(NodeRenderer).props('content')).toBe('Lead + burst 2')
+
+    // Return to coalescing mode (maxLiveNodes=220), burst, then mutate parseOptions.final = true in place
+    maxLiveNodes.value = 220
+    await flushAll()
+    content.value = 'Lead + burst 2 + frame 2'
+    await flushAll()
+    content.value = 'Lead + burst 2 + frame 2 + pending'
+    await flushAll()
+    expect(wrapper.findComponent(NodeRenderer).props('content')).toBe('Lead + burst 2 + frame 2')
+
+    parseOptions.final = true
+    content.value = 'Lead + burst 2 + frame 2 + pending!'
+    await flushAll()
+    expect(wrapper.findComponent(NodeRenderer).props('content')).toBe('Lead + burst 2 + frame 2 + pending!')
+
+    wrapper.unmount()
+  })
 })

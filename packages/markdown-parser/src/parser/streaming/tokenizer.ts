@@ -162,6 +162,7 @@ function isBlankLineBetween(source: string, start: number, end: number) {
 }
 
 const TASK_LIST_MARKER_RE = /\[[ x\u00A0]\][ \u00A0]/gi
+const TASK_LIST_ITEM_PREFIX_RE = /(?<=(?:^|[ \t>])(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|[ \t]*(?:\r\n|[\r\n])[ \t>]+))\[/my
 
 function updateIncrementalSyntaxFlags(runtime: ParserRuntime, source: string) {
   const prevCursor = runtime.tokenizerScanCursor
@@ -191,7 +192,15 @@ function updateIncrementalSyntaxFlags(runtime: ParserRuntime, source: string) {
   }
   if (!runtime.tokenizerHasTaskListSyntax) {
     TASK_LIST_MARKER_RE.lastIndex = scanFrom
-    runtime.tokenizerHasTaskListSyntax = TASK_LIST_MARKER_RE.test(source)
+    // Check list context only at candidate markers, including a marker on the next list-item line.
+    let marker: RegExpExecArray | null
+    while ((marker = TASK_LIST_MARKER_RE.exec(source)) !== null) {
+      TASK_LIST_ITEM_PREFIX_RE.lastIndex = marker.index
+      if (TASK_LIST_ITEM_PREFIX_RE.test(source)) {
+        runtime.tokenizerHasTaskListSyntax = true
+        break
+      }
+    }
   }
   runtime.tokenizerScanCursor = source.length
 }

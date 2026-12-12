@@ -107,9 +107,8 @@ const simpleCellCache = new WeakMap<TableCellNode, {
   info: SimpleCellInfo
 }>()
 
-function getSimpleCellInfo(cell: TableCellNode, textFastPath: boolean, paragraphFastPath: boolean): SimpleCellInfo {
+function getSimpleCellInfo(cell: TableCellNode, textFastPath: boolean, paragraphFastPath: boolean, cacheable: boolean): SimpleCellInfo {
   const children = cell.children
-  const cacheable = !isProxy(cell) && !isProxy(children)
   const cached = cacheable ? simpleCellCache.get(cell) : undefined
   if (
     cached?.children === children
@@ -139,14 +138,15 @@ const resolvedRowCellsCache = new WeakMap<TableRowNode, {
   paragraphFastPath: boolean
   entries: ResolvedTableCell[]
 }>()
+const rowsWithReactiveCells = new WeakSet<TableRowNode>()
 
 function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
   const textFastPath = canRenderPlainTextCell()
   const paragraphFastPath = !hasParagraphOverride.value
   const cells = row.cells
   // Reactive callers can replace a cell or edit its alignment without replacing the row.
-  const cacheable = !isProxy(row) && !isProxy(cells)
-  const cached = cacheable ? resolvedRowCellsCache.get(row) : undefined
+  const cacheableRow = !isProxy(row) && !isProxy(cells)
+  const cached = cacheableRow ? resolvedRowCellsCache.get(row) : undefined
   if (
     cached
     && cached.cells === cells
@@ -157,8 +157,11 @@ function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
   }
 
   const entries: ResolvedTableCell[] = []
+  let hasReactiveCells = false
   for (let i = 0; i < cells.length; i++) {
     const cell = cells[i]!
+    const reactiveCell = isProxy(cell) || isProxy(cell.children)
+    hasReactiveCells ||= reactiveCell
     entries.push({
       cell,
       alignClass: cell.align === 'right'
@@ -166,11 +169,15 @@ function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
         : cell.align === 'center'
           ? 'text-center'
           : 'text-left',
-      info: getSimpleCellInfo(cell, textFastPath, paragraphFastPath),
+      info: getSimpleCellInfo(cell, textFastPath, paragraphFastPath, !reactiveCell),
     })
   }
-  if (cacheable)
-    resolvedRowCellsCache.set(row, { cells, textFastPath, paragraphFastPath, entries })
+  if (cacheableRow) {
+    if (hasReactiveCells)
+      rowsWithReactiveCells.add(row)
+    else
+      resolvedRowCellsCache.set(row, { cells, textFastPath, paragraphFastPath, entries })
+  }
   return entries
 }
 
@@ -305,7 +312,7 @@ onBeforeUnmount(stopColumnResize)
           v-for="(row, rowIndex) in bodyRows"
           :key="rowIndex"
           v-memo="[
-            isProxy(row) || isProxy(row.cells) ? [] : row,
+            isProxy(row) || isProxy(row.cells) || rowsWithReactiveCells.has(row) ? [] : row,
             row.cells,
             row.raw,
             props.indexKey,

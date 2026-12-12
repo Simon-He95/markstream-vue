@@ -477,6 +477,8 @@ export function combineStructuredDetailsHtmlBlocks(
     const closeSliceEnd = explicitClose
       ? Math.max(closeStart + closeRaw.length, extendHtmlBlockCloseToLineEnding(source, closeMarkupEnd))
       : source.length
+    // A closing token can include text after </details>, so it may not identify a reusable source boundary.
+    const hasClosedBoundary = explicitClose && closeStart < source.length && closeSliceEnd <= source.length
     const renderedCloseRaw = explicitClose
       ? source.slice(closeStart, closeSliceEnd)
       : closeRaw
@@ -496,7 +498,7 @@ export function combineStructuredDetailsHtmlBlocks(
           preEnd: (closeIndex !== -1 ? closeIndex : i) + 1,
           postEnd: merged.length,
           cursor,
-          closed: explicitClose,
+          closed: hasClosedBoundary,
           rawEnd: explicitClose ? closeSliceEnd : source.length,
           endsWithNewline: mergedRaw.endsWith('\n'),
         })
@@ -588,7 +590,7 @@ export function combineStructuredDetailsHtmlBlocks(
     // Only closed details are cached: an open details grows every append, so
     // caching it would return a stale (still-loading) node once its close
     // arrives (the open-to-closed transition can share the same middleSource).
-    if (stitchCache && explicitClose)
+    if (stitchCache && hasClosedBoundary)
       stitchCache.set(node, { openRaw, openStart, closeRaw, explicitClose, closeSliceEnd, middleSource, mergedRaw, node: detailsNode })
 
     merged.push(detailsNode)
@@ -599,7 +601,7 @@ export function combineStructuredDetailsHtmlBlocks(
         preEnd: (closeIndex !== -1 ? closeIndex : i) + 1,
         postEnd: merged.length,
         cursor,
-        closed: explicitClose,
+        closed: hasClosedBoundary,
         rawEnd: explicitClose ? closeSliceEnd : source.length,
         endsWithNewline: mergedRaw.endsWith('\n'),
       })

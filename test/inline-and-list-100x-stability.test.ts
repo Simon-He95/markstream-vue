@@ -473,9 +473,19 @@ describe('100x inline, list, table, and code-block stability', () => {
     })
   })
 
-  it('renders in-place table cell edits from reactive nodes and standalone tables', async () => {
+  it.each(['table', 'cells', 'cell'])('renders in-place table edits with a reactive %s', async (reactivePart) => {
     const source = '| Header | Heading |\n| --- | --- |\n| initial | cell |'
-    const node = reactive(parseMarkdownToStructure(source, getMarkdown('reactive-table'), { final: true })[0] as ParsedTableNode)
+    const parsed = parseMarkdownToStructure(source, getMarkdown('reactive-table'), { final: true })[0] as ParsedTableNode
+    const node = reactivePart === 'table' ? reactive(parsed) : parsed
+    const row = node.rows[0]!
+    if (reactivePart === 'cells') {
+      node.header.cells = reactive(node.header.cells)
+      row.cells = reactive(row.cells)
+    }
+    else if (reactivePart === 'cell') {
+      node.header.cells[0] = reactive(node.header.cells[0]!)
+      row.cells[0] = reactive(row.cells[0]!)
+    }
     const replacement = parseMarkdownToStructure(source.replace('initial', 'changed'), getMarkdown('reactive-table-replacement'), { final: true })[0] as ParsedTableNode
     const nodes = [node]
     const wrapper = mount(defineComponent({
@@ -488,12 +498,16 @@ describe('100x inline, list, table, and code-block stability', () => {
     try {
       await flushAll()
       node.header.cells[0]!.align = 'center'
-      node.rows[0]!.cells[0]!.align = 'right'
+      row.cells[0]!.align = 'right'
       await nextTick()
       expect(wrapper.findAll('th:first-child').map(cell => cell.classes())).toEqual([['text-center'], ['text-center']])
       expect(wrapper.findAll('td:first-child').map(cell => cell.classes())).toEqual([['text-right'], ['text-right']])
 
-      node.rows[0]!.cells[0] = replacement.rows[0]!.cells[0]!
+      const replacementCell = replacement.rows[0]!.cells[0]!
+      if (reactivePart === 'cell')
+        row.cells[0]!.children = replacementCell.children
+      else
+        row.cells[0] = replacementCell
       await nextTick()
       expect(wrapper.findAll('td:first-child').map(cell => cell.text())).toEqual(['changed', 'changed'])
     }

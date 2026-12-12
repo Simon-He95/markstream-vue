@@ -403,7 +403,9 @@ describe('100x incremental streaming parser optimizations', () => {
   it.each([
     ['nested details', '<div>\n\nopen body\n\n<details>\n<summary>Title</summary>\n\n**body**\n\n</details>\n'],
     ['text appended to a closing details token', '<details>\n<summary>Title</summary>\n\n**body**\n\n</details>\n- last'],
+    ['text on a closing details line', '<details>\n<summary>Title</summary>\n\n**body**\n\n</details> text\n\n- a\n- b\n\nAfter'],
     ['task-list labels', '- [x] alpha\n- [ ] beta\n- [x] gamma\n- delta'],
+    ['task markers on the next list-item line', '-\n  [x] alpha\n-\n  [ ] beta\n-\n  [X] gamma\n- delta'],
   ])('matches a cold parse for every streamed prefix with %s', (_name, tail) => {
     const source = `# Intro\n\nAlpha text.\n\nBeta paragraph.\n\n${tail}`
     const md = getMarkdown('streaming-html-and-task-lists')
@@ -415,6 +417,35 @@ describe('100x incremental streaming parser optimizations', () => {
       const streamed = parseMarkdownToStructure(prefix, md, { streamParse: true, reuseStableTopLevelNodes: true, final: false })
       expect(streamed).toEqual(parseMarkdownToStructure(prefix, coldMd, { streamParse: false, final: false }))
     }
+    const final = parseMarkdownToStructure(source, md, { streamParse: true, reuseStableTopLevelNodes: true, final: true })
+    expect(final).toEqual(parseMarkdownToStructure(source, coldMd, { streamParse: false, final: true }))
+  })
+
+  it('keeps the growing-list tokenizer active after a literal task marker in prose', () => {
+    const source = 'The literal marker [x] appears here.\n\n- a\n- b\n- c\n- d'
+    const md = getMarkdown('literal-task-marker')
+    const options = { streamParse: true, reuseStableTopLevelNodes: true, final: false }
+    parseMarkdownToStructure(source, md, options)
+    expect(getParserRuntime(md).growingListPrefix).toBeDefined()
+    const calls = md.stream?.stats?.().total
+    parseMarkdownToStructure(`${source} more`, md, options)
+    expect(md.stream?.stats?.().total).toBe(calls)
+  })
+
+  it.each([
+    '<details>\n<summary>Title</summary>\n\n**body**\n\n</details>',
+    '<div>\n\nwrapped **bold**\n\n</div>',
+    '<div>\n\nwrapped',
+  ])('structures HTML arriving in the final batch after a growing list (%s)', (html) => {
+    const prefix = '- a\n- b\n- c\n- d'
+    const source = `${prefix}\n\n${html}\n\nAfter`
+    const md = getMarkdown('list-final-html')
+    const options = { streamParse: true, reuseStableTopLevelNodes: true }
+    const streamed = parseMarkdownToStructure(prefix, md, options)[0] as ListNode
+    const final = parseMarkdownToStructure(source, md, { ...options, final: true })
+
+    expect(final).toEqual(parseMarkdownToStructure(source, getMarkdown('list-final-html-cold'), { final: true }))
+    expect((final[0] as ListNode).items[0]).toBe(streamed.items[0])
   })
 
   it('enforces __markstreamLastReusePrefixCount = 0 guardrails and clears runtime caches on final/reset/dispose', () => {

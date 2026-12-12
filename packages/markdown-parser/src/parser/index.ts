@@ -99,7 +99,12 @@ function resolveValidateLink(md: MarkdownIt, options: ParseOptions) {
     ?? (typeof mdAny.validateLink === 'function' ? mdAny.validateLink : undefined)
 }
 
-function parseMarkdownWithContext(markdown: string, inputContext: ParseContext, skipStandaloneHtml = false): ParsedNode[] {
+function parseMarkdownWithContext(
+  markdown: string,
+  inputContext: ParseContext,
+  skipStandaloneHtml = false,
+  pretokenized?: { safeMarkdown: string, tokens: MarkdownToken[] },
+): ParsedNode[] {
   const runtime = inputContext.runtime!
   const md = inputContext.markdownIt!
   const options: ParseContext = {
@@ -119,9 +124,9 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext, 
   if (!options.isFragment)
     resetTopLevelTokenizerForFinalAutoParse(runtime, options)
 
-  const safeMarkdown = getSafeMarkdown(runtime, sourceMarkdown, isFinal, options)
+  const safeMarkdown = pretokenized?.safeMarkdown ?? getSafeMarkdown(runtime, sourceMarkdown, isFinal, options)
 
-  if (timing)
+  if (timing && !pretokenized)
     addTiming(timing, 'safeMarkdownMs', getParserNow() - parseStartedAt)
 
   const standaloneHtmlDocument = skipStandaloneHtml || (!options.isFragment && runtime.safeMarkdown?.cannotBeStandaloneHtml)
@@ -156,8 +161,8 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext, 
   const tokenEnv: Record<string, unknown> = { __markstreamFinal: isFinal }
   if (options.isFragment && options.referenceDefinitions)
     tokenEnv.__markstreamOuterReferences = options.referenceDefinitions
-  const tokens = parseTopLevelTokens(runtime, safeMarkdown, tokenEnv, options, tokenizerTiming)
-  if (timing)
+  const tokens = pretokenized?.tokens ?? parseTopLevelTokens(runtime, safeMarkdown, tokenEnv, options, tokenizerTiming)
+  if (timing && !pretokenized)
     addTiming(timing, 'tokenizeMs', getParserNow() - tokenizeStartedAt)
   // Defensive: ensure tokens is an array
   if (!tokens || !Array.isArray(tokens))
@@ -490,7 +495,7 @@ function parseMarkdownWithContext(markdown: string, inputContext: ParseContext, 
   if (options.debug) {
     console.log('Parsed Markdown Tree Structure:', result)
   }
-  return finishTimedParse(result, timing, parseStartedAt)
+  return pretokenized ? result : finishTimedParse(result, timing, parseStartedAt)
 }
 
 function isBlankLineEndingAt(source: string, offset: number) {
@@ -666,12 +671,12 @@ function tryIncrementalFinalCommit(
             isFragment: true,
             disableStreamParse: true,
             disableStructuredReuse: true,
-            sourceMarkdown: tailSafe,
-            sourceLineOffsets: computeSourceLineOffsets(tailSafe),
-            customHtmlBlockCursor: 0,
             linkifyDemotionSeedContext: tailSeedLinkify,
           }
-          const tailNodes = processTokensWithTiming(tailTokens, tailProcessContext, timing)
+          const tailNodes = parseMarkdownWithContext(tailSource, tailProcessContext, true, {
+            safeMarkdown: tailSafe,
+            tokens: tailTokens,
+          })
           if (tailNodes.length > 0 && tailNodes[0]?.type === 'list') {
             const tailList = tailNodes[0] as ListNode
             const mergedItems = frozenItems.concat(tailList.items)
@@ -688,10 +693,7 @@ function tryIncrementalFinalCommit(
               items: mergedItems,
               raw: mergedRaw,
             }
-            const extraTail = tailNodes.slice(1)
-            if (extraTail.length > 0)
-              finalizeHtmlBlockLoading(extraTail)
-            const finalResult = prefixNodes.concat([mergedList], extraTail)
+            const finalResult = prefixNodes.concat([mergedList], tailNodes.slice(1))
             const verifiedPrefix = computeVerifiedReusePrefixCount(finalResult, prevReturned, prefixNodes.length)
             mdState.__markstreamLastReusePrefixCount = verifiedPrefix
             addTiming(timing, 'processTokensReusedTopLevelNodes', prefixNodes.length)

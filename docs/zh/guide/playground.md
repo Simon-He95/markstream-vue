@@ -21,6 +21,12 @@ keywords:
 - Nuxt: https://markstream-nuxt.pages.dev/
 - Vue 2: https://markstream-vue2.pages.dev/
 
+## 分享复现示例
+
+把能触发问题的最小 Markdown 示例粘贴到 [Vue 3 实验页](https://markstream-vue.simonhe.me/test)，点击 **复制实验页链接**。用新的浏览器配置文件或[独立的 Chrome 桌面](https://cloudbrowser.tv/browser-in-browser)打开链接，确认接收者能够载入同一份示例。
+
+如果按钮显示 **复制本地实验页链接**，示例就保存在当前浏览器配置文件中。可以缩短示例，直到实验页生成可分享的链接。也可以用 **复制 Issue 链接** 复制已填入 Markdown 的 GitHub issue 链接。如果链接太长而打不开，可以直接把 Markdown 粘贴到 issue 中。提交前请补上触发渲染问题的步骤和设置。
+
 ## 本地运行
 
 运行演示：

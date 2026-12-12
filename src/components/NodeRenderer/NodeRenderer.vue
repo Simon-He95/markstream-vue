@@ -235,6 +235,8 @@ const resolvedDeferNodesUntilVisible = computed(() => resolveRendererProp('defer
 const resolvedMaxLiveNodes = computed(() => resolveRendererProp('maxLiveNodes') ?? resolvedModeDefaults.value.maxLiveNodes)
 const resolvedLiveNodeBuffer = computed(() => resolveRendererProp('liveNodeBuffer') ?? resolvedModeDefaults.value.liveNodeBuffer)
 const resolvedNodeVirtual = computed(() => resolveRendererProp('nodeVirtual') ?? resolvedModeDefaults.value.nodeVirtual)
+const resolvedIsDark = computed(() => resolveRendererProp('isDark'))
+const resolvedCustomId = computed(() => resolveRendererProp('customId'))
 
 const rendererProps = {
   get content() { return props.content },
@@ -261,8 +263,8 @@ const rendererProps = {
   get infographicProps() { return resolveRendererProp('infographicProps') },
   get showTooltips() { return resolvedShowTooltipsProp.value },
   get themes() { return resolveRendererProp('themes') },
-  get isDark() { return resolveRendererProp('isDark') },
-  get customId() { return resolveRendererProp('customId') },
+  get isDark() { return resolvedIsDark.value },
+  get customId() { return resolvedCustomId.value },
   get indexKey() { return props.indexKey },
   get typewriter() { return resolveRendererProp('typewriter') },
   get smoothStreaming() { return props.smoothStreaming },
@@ -523,14 +525,25 @@ watch(
 )
 
 watch(
-  [() => props.content, () => props.nodes, requestedFinal],
-  ([content, nodes, finalRequested]) => {
-    if (hasObservedNonFinalContent.value && !nodes?.length && finalRequested !== true)
+  () => props.content,
+  (content) => {
+    if (hasObservedNonFinalContent.value || props.nodes?.length || requestedFinal.value === true)
       return
-    if (!nodes?.length && finalRequested !== true && Boolean(content))
+    if (content)
       hasObservedNonFinalContent.value = true
   },
   { flush: 'sync', immediate: true },
+)
+
+watch(
+  [() => props.nodes, requestedFinal],
+  ([nodes, finalRequested]) => {
+    if (hasObservedNonFinalContent.value || nodes?.length || finalRequested === true)
+      return
+    if (props.content)
+      hasObservedNonFinalContent.value = true
+  },
+  { flush: 'sync' },
 )
 
 function logPerf(label: string, data: Record<string, unknown>) {
@@ -1009,6 +1022,10 @@ const codeBlockEstimationEnabled = computed(() => {
     && heightExperimentConfig.value?.codeBlockEstimation !== false
 })
 const nodeSlotElements = new Map<number, HTMLElement | null>()
+// Always tracks live mounted `.node-content` elements regardless of whether
+// height measurement is active, so crossing maxLiveNodes can attach
+// ResizeObserver directly in O(live) without invalidating .node-slot v-memo.
+const liveMountedContentEls = new Map<number, HTMLElement>()
 /**
  * Snapshot of the visibility-registration inputs an element was last
  * registered under. `setNodeSlotElement` re-runs for every rendered node on
@@ -1575,6 +1592,41 @@ const {
   },
 })
 
+// Coalesce commit-driven focus syncs into at most one rAF callback per frame,
+// cancelling any redundant commit sync when a scroll-driven focus sync runs
+// inside useScrollListener's own per-frame rAF.
+let commitFocusSyncRafId: number | null = null
+let pendingCommitFocusSync = false
+
+function cancelCommitFocusSync() {
+  if (commitFocusSyncRafId != null) {
+    cancelFrame?.(commitFocusSyncRafId)
+    commitFocusSyncRafId = null
+  }
+  pendingCommitFocusSync = false
+}
+
+function scheduleCommitFocusSync() {
+  if (!virtualizationEnabled.value || !isClient || pendingCommitFocusSync)
+    return
+  pendingCommitFocusSync = true
+  if (requestFrame) {
+    commitFocusSyncRafId = requestFrame(() => {
+      commitFocusSyncRafId = null
+      pendingCommitFocusSync = false
+      scheduleFocusSync({ immediate: true })
+    })
+  }
+  else {
+    queueMicrotask(() => {
+      if (!pendingCommitFocusSync)
+        return
+      pendingCommitFocusSync = false
+      scheduleFocusSync({ immediate: true })
+    })
+  }
+}
+
 const {
   cleanupScrollListener,
   setupScrollListener,
@@ -1584,7 +1636,13 @@ const {
   listenerEnabled: scrollListenerEnabled,
   scrollRootElement,
   resolveScrollContainer,
-  scheduleFocusSync,
+  // useScrollListener's observer already runs inside its own per-frame rAF;
+  // collapse the 2-hop rAF here while preserving ±1 hysteresis on small scrolls.
+  scheduleFocusSync: (options) => {
+    cancelCommitFocusSync()
+    cancelScheduledFocusSync()
+    syncFocusToScroll(Boolean(options?.immediate))
+  },
   onScroll: handleVirtualScrollRootScroll,
   requestFrame,
   cancelFrame,
@@ -1601,6 +1659,10 @@ const {
 function syncFocusToScroll(force = false) {
   if (!virtualizationEnabled.value)
     return
+  // Flush any already-delivered ResizeObserver heights into the Fenwick tree
+  // before estimating focus from scrollTop, preventing a 2-wave render whipsaw.
+  if (pendingHeightMeasurements.size > 0)
+    forceFlushPendingHeightMeasurements()
   const root = scrollRootElement.value || resolveScrollContainer()
   if (!root)
     return
@@ -2418,6 +2480,11 @@ const providedNodeLifecycle: MarkstreamNodeLifecycle = {
 }
 
 provide(MARKSTREAM_NODE_LIFECYCLE_KEY, providedNodeLifecycle)
+const inheritedLifecycleActive = inject<{ value?: boolean } | undefined>('markstreamNodeLifecycleActive', undefined)
+provide(
+  'markstreamNodeLifecycleActive',
+  computed(() => virtualScrollEnabled.value || (inheritedLifecycleActive ? inheritedLifecycleActive.value === true : parentNodeLifecycle != null)),
+)
 
 function getVisibleDomHeight(preMeasuredHeight?: number) {
   // Prefer the total captured by the same-pass measureTrackedNodeHeights()
@@ -4427,7 +4494,7 @@ function setNodeSlotElement(index: number, el: HTMLElement | null) {
   nodeVisibilityHandles.set(index, handle)
   nodeSlotRegistrationKeys.set(index, nodeSlotRegistrationKey.value)
   markNodeVisible(index, handle.isVisible.value)
-  if (deferNodes.value)
+  if (deferNodes.value && !liveMountedContentEls.has(index))
     scheduleVisibilityFallback(index)
   let stopWatchingVisibility: (() => void) | null = null
   stopWatchingVisibility = watch(
@@ -4614,10 +4681,6 @@ function scheduleFinalHeightConvergence() {
 
 // Deferral controls initial mounting; moving a mounted key must not hide it again.
 const mountedNodeKeys = new Set<string>()
-// Always tracks live mounted `.node-content` elements regardless of whether
-// height measurement is active, so crossing maxLiveNodes can attach
-// ResizeObserver directly in O(live) without invalidating .node-slot v-memo.
-const liveMountedContentEls = new Map<number, HTMLElement>()
 
 function isResizeObserverTestFallbackEnv() {
   if (isTestEnv)
@@ -4669,11 +4732,12 @@ function registerNodeContentForMeasurement(index: number, el: HTMLElement) {
   // initial box sizes post-layout with zero forced reflows. Keep the microtask
   // offsetHeight fallback when ResizeObserver is unavailable or in test
   // environments where RO stubs are no-ops.
-  if (!observer || isResizeObserverTestFallbackEnv())
+  const needsFallbackMeasure = !observer || isResizeObserverTestFallbackEnv()
+  if (needsFallbackMeasure)
     queueMicrotask(measure)
   if (typeof window !== 'undefined') {
     const deferredMeasureDelays = node?.type === 'code_block'
-      ? [16, 80, 240, 800]
+      ? (needsFallbackMeasure ? [16, 80, 240, 800] : [])
       : effectiveFinal.value
         ? [80]
         : []
@@ -4897,6 +4961,7 @@ watch(
   ([listenerEnabled, virtualized]) => {
     if (!listenerEnabled) {
       cleanupScrollListener()
+      cancelCommitFocusSync()
       cancelScheduledFocusSync()
       return
     }
@@ -4910,42 +4975,12 @@ watch(
         scheduleFocusSync({ immediate: true })
     }
     else {
+      cancelCommitFocusSync()
       cancelScheduledFocusSync()
     }
   },
   { flush: 'post', immediate: true },
 )
-
-// Some scroll containers (e.g. `flex-direction: column-reverse` chat lists)
-// report `scrollTop=0` when visually at the bottom. To avoid a blank initial
-// viewport in virtualized mode, resync focus after the DOM has committed.
-//
-// Three watchers fire on every streaming commit (parsedNodes.length x2 and
-// renderedCount) and each called scheduleFocusSync({ immediate: true }),
-// which cancels any pending sync and runs syncFocusToScroll synchronously —
-// up to 3 synchronous layout reads per commit. Deduplicate them into a single
-// per-frame sync so a commit pays for one focus sync instead of three. The
-// focus target is computed from the same state, so the final scroll position
-// is identical.
-let pendingCommitFocusSync = false
-
-function scheduleCommitFocusSync() {
-  if (!virtualizationEnabled.value || !isClient || pendingCommitFocusSync)
-    return
-  pendingCommitFocusSync = true
-  if (requestFrame) {
-    requestFrame(() => {
-      pendingCommitFocusSync = false
-      scheduleFocusSync({ immediate: true })
-    })
-  }
-  else {
-    queueMicrotask(() => {
-      pendingCommitFocusSync = false
-      scheduleFocusSync({ immediate: true })
-    })
-  }
-}
 
 watch(
   [() => parsedNodes.value.length, () => virtualizationEnabled.value],
@@ -5610,6 +5645,7 @@ onBeforeUnmount(() => {
   clearActiveVirtualBottomAnchor()
   clearVirtualMetricsSchedule()
   cleanupScrollListener()
+  cancelCommitFocusSync()
   cancelScheduledFocusSync()
   resetEstimatedNodeHeightCache()
   resetRenderedItemCaches()
@@ -6464,6 +6500,12 @@ function resolveVirtualRenderedItems(
   globalSignature: readonly unknown[],
   globalChanged: boolean,
 ) {
+  if (renderedItemsNonVirtual.length > 0) {
+    renderedItemsNonVirtual.length = 0
+    renderedItemSourceNodes.length = 0
+    lastNonVirtualParsedRevision = -1
+  }
+
   const start = clamp(liveRange.start, 0, total)
   const end = clamp(liveRange.end, start, total)
   const count = end - start

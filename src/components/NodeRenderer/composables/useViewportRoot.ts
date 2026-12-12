@@ -44,56 +44,74 @@ function isTestRuntime() {
   return globalProcess?.env?.NODE_ENV === 'test' || Boolean(globalProcess?.env?.VITEST)
 }
 
+function getElementClassKey(element: HTMLElement) {
+  return typeof element.className === 'string'
+    ? element.className
+    : String(element.className ?? '')
+}
+
 interface AncestorStyleEntry {
   el: HTMLElement
   parent: HTMLElement | null
   className: string
-  cssText: string
+  overflow: string
+  overflowY: string
 }
 
 export function useViewportRoot(
   containerRef: Ref<HTMLElement | undefined>,
   options: ViewportRootOptions,
 ): ViewportRootController {
-  // Microtask-scoped memoization of ancestor viewport-root walks for arbitrary
-  // non-container targets.
-  let tickRootCache: Map<HTMLElement, HTMLElement | null> | null = null
-  let tickClearScheduled = false
+  // Per-frame (rAF in browsers, microtask in tests) memoization for both
+  // ancestor viewport-root walks and candidate scrollability checks, avoiding
+  // repeated getComputedStyle + scrollHeight/clientHeight reads while never
+  // permanently caching `null` before content overflows.
+  const frameRootCache = new Map<HTMLElement, HTMLElement | null>()
+  const frameScrollableCache = new Map<HTMLElement, boolean>()
+  let cachedFrameRootContainer: HTMLElement | undefined
+  let frameCacheClearScheduled = false
 
-  function getTickRootCache() {
-    if (!tickRootCache)
-      tickRootCache = new Map()
-    if (!tickClearScheduled) {
-      tickClearScheduled = true
-      queueMicrotask(() => {
-        tickRootCache?.clear()
-        tickClearScheduled = false
-      })
+  function scheduleFrameCacheClear() {
+    if (frameCacheClearScheduled)
+      return
+    frameCacheClearScheduled = true
+    const clear = () => {
+      frameRootCache.clear()
+      frameScrollableCache.clear()
+      frameCacheClearScheduled = false
     }
-    return tickRootCache
+    if (!isTestRuntime() && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function')
+      window.requestAnimationFrame(clear)
+    else
+      queueMicrotask(clear)
   }
 
   // Per-element cache for `hasOverflowScrollStyle` validated against className
-  // and inline cssText so repeated viewport-root lookups skip getComputedStyle.
-  const overflowStyleCache = new WeakMap<HTMLElement, { className: string, cssText: string, result: boolean }>()
+  // and inline overflow/overflowY (avoiding `style.cssText` serialization of
+  // dozens of CSS custom properties).
+  const overflowStyleCache = new WeakMap<
+    HTMLElement,
+    { className: string, overflow: string, overflowY: string, result: boolean }
+  >()
 
   function hasOverflowScrollStyleCached(element: HTMLElement) {
-    const className = element.className
-    const cssText = element.style?.cssText ?? ''
+    const className = getElementClassKey(element)
+    const overflow = element.style?.overflow ?? ''
+    const overflowY = element.style?.overflowY ?? ''
     const cached = overflowStyleCache.get(element)
-    if (cached && cached.className === className && cached.cssText === cssText)
+    if (
+      cached
+      && cached.className === className
+      && cached.overflow === overflow
+      && cached.overflowY === overflowY
+    ) {
       return cached.result
+    }
 
     const result = hasOverflowScrollStyle(window.getComputedStyle(element))
-    overflowStyleCache.set(element, { className, cssText, result })
+    overflowStyleCache.set(element, { className, overflow, overflowY, result })
     return result
   }
-
-  // Per-frame memoization for `isActuallyScrollableElement(candidate)` so
-  // scrollHeight/clientHeight are read at most once per frame per candidate
-  // without ever permanently caching `null` before content overflows.
-  const frameScrollableCache = new Map<HTMLElement, boolean>()
-  let frameScrollableClearScheduled = false
 
   function isActuallyScrollableCached(element: HTMLElement) {
     const cached = frameScrollableCache.get(element)
@@ -102,22 +120,12 @@ export function useViewportRoot(
 
     const result = isActuallyScrollableElement(element)
     frameScrollableCache.set(element, result)
-    if (!frameScrollableClearScheduled) {
-      frameScrollableClearScheduled = true
-      const clear = () => {
-        frameScrollableCache.clear()
-        frameScrollableClearScheduled = false
-      }
-      if (!isTestRuntime() && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function')
-        window.requestAnimationFrame(clear)
-      else
-        queueMicrotask(clear)
-    }
+    scheduleFrameCacheClear()
     return result
   }
 
   // Cached overflow-scroll candidate ancestors for `containerRef.value`,
-  // validated against ancestor parent links, className, and inline cssText.
+  // validated against ancestor parent links, className, and inline overflow.
   let cachedContainerEl: HTMLElement | null = null
   let cachedAncestorChain: AncestorStyleEntry[] = []
   let cachedScrollCandidates: HTMLElement[] = []
@@ -129,8 +137,9 @@ export function useViewportRoot(
       const entry = cachedAncestorChain[i]!
       if (
         entry.el.parentElement !== entry.parent
-        || entry.el.className !== entry.className
-        || (entry.el.style?.cssText ?? '') !== entry.cssText
+        || getElementClassKey(entry.el) !== entry.className
+        || (entry.el.style?.overflow ?? '') !== entry.overflow
+        || (entry.el.style?.overflowY ?? '') !== entry.overflowY
       ) {
         return false
       }
@@ -150,9 +159,10 @@ export function useViewportRoot(
 
     while (current && current !== doc.body && current !== rootScrollable) {
       const parent = current.parentElement
-      const className = current.className
-      const cssText = current.style?.cssText ?? ''
-      chain.push({ el: current, parent, className, cssText })
+      const className = getElementClassKey(current)
+      const overflow = current.style?.overflow ?? ''
+      const overflowY = current.style?.overflowY ?? ''
+      chain.push({ el: current, parent, className, overflow, overflowY })
       if (hasOverflowScrollStyleCached(current))
         candidates.push(current)
       current = parent
@@ -174,10 +184,12 @@ export function useViewportRoot(
     return null
   }
 
-  // Per-root cache for `isReverseFlexScrollRoot` validated against className and
-  // inline cssText so scroll events avoid calling `getComputedStyle(root)` on
-  // every tick while reflecting any class/style mutation immediately.
-  const reverseFlexCache = new WeakMap<HTMLElement, { className: string, cssText: string, result: boolean }>()
+  // Per-root cache for `isReverseFlexScrollRoot` validated against className,
+  // inline display, and inline flexDirection (avoiding `style.cssText`).
+  const reverseFlexCache = new WeakMap<
+    HTMLElement,
+    { className: string, display: string, flexDirection: string, result: boolean }
+  >()
 
   function resolveExplicitScrollRoot() {
     return options.scrollRoot?.() ?? null
@@ -197,30 +209,16 @@ export function useViewportRoot(
     if (!base)
       return null
 
-    if (container) {
-      if (base === container)
-        return resolveContainerViewportRoot(container)
-      // Fast path for `.node-slot` (1 level) and `.node-content` (2 levels)
-      // inside `containerRef.value`: delegate directly to container's cached
-      // ancestor candidates once local non-scrollable wrapper styles are verified.
-      const parent = base.parentElement
-      if (parent === container) {
-        if (hasOverflowScrollStyleCached(base) && isActuallyScrollableCached(base))
-          return base
-        return resolveContainerViewportRoot(container)
-      }
-      if (parent && parent.parentElement === container) {
-        if (hasOverflowScrollStyleCached(base) && isActuallyScrollableCached(base))
-          return base
-        if (hasOverflowScrollStyleCached(parent) && isActuallyScrollableCached(parent))
-          return parent
-        return resolveContainerViewportRoot(container)
-      }
+    if (cachedFrameRootContainer !== container) {
+      frameRootCache.clear()
+      cachedFrameRootContainer = container
     }
 
-    const cache = getTickRootCache()
-    if (cache.has(base))
-      return cache.get(base) ?? null
+    if (container && base === container)
+      return resolveContainerViewportRoot(container)
+
+    if (frameRootCache.has(base))
+      return frameRootCache.get(base) ?? null
 
     const doc = base.ownerDocument || document
     const rootScrollable = doc.scrollingElement || doc.documentElement
@@ -235,8 +233,8 @@ export function useViewportRoot(
         break
       }
 
-      if (cache.has(current)) {
-        found = cache.get(current) ?? null
+      if (frameRootCache.has(current)) {
+        found = frameRootCache.get(current) ?? null
         break
       }
 
@@ -245,7 +243,7 @@ export function useViewportRoot(
 
       if (hasOverflowScrollStyleCached(current) && isActuallyScrollableCached(current)) {
         found = current
-        cache.set(current, current)
+        frameRootCache.set(current, current)
         break
       }
 
@@ -254,7 +252,8 @@ export function useViewportRoot(
     }
 
     for (let i = 0; i < visited.length; i++)
-      cache.set(visited[i]!, found)
+      frameRootCache.set(visited[i]!, found)
+    scheduleFrameCacheClear()
 
     return found
   }
@@ -282,19 +281,26 @@ export function useViewportRoot(
     if (!options.isClient)
       return false
 
-    const className = root.className
-    const cssText = root.style?.cssText ?? ''
+    const className = getElementClassKey(root)
+    const display = root.style?.display ?? ''
+    const flexDirection = root.style?.flexDirection ?? ''
     const cached = reverseFlexCache.get(root)
-    if (cached && cached.className === className && cached.cssText === cssText)
+    if (
+      cached
+      && cached.className === className
+      && cached.display === display
+      && cached.flexDirection === flexDirection
+    ) {
       return cached.result
+    }
 
     try {
       const style = window.getComputedStyle(root)
-      const display = (style.display || '').toLowerCase()
-      const result = display.includes('flex')
+      const computedDisplay = (style.display || '').toLowerCase()
+      const result = computedDisplay.includes('flex')
         && (style.flexDirection || '').toLowerCase().endsWith('reverse')
 
-      reverseFlexCache.set(root, { className, cssText, result })
+      reverseFlexCache.set(root, { className, display, flexDirection, result })
       return result
     }
     catch {

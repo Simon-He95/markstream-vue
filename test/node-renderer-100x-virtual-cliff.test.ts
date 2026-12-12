@@ -532,4 +532,113 @@ describe('node renderer 100x virtualization cliff & memoization', () => {
       scrollHost.remove()
     })
   })
+
+  it('ignores non-overflow inline style mutations and detects nested scrollers at arbitrary depth in useViewportRoot', async () => {
+    await withProductionEnv(async () => {
+      const { ref } = await import('vue')
+      const { useViewportRoot } = await import('../src/components/NodeRenderer/composables/useViewportRoot')
+
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        frames.push(cb)
+        return frames.length
+      })
+
+      const outerScroll = document.createElement('div')
+      outerScroll.style.overflowY = 'auto'
+      const container = document.createElement('div')
+      const slot = document.createElement('div')
+      const content = document.createElement('div')
+      const codeBlockContainer = document.createElement('div')
+      const nestedScroller = document.createElement('div')
+      const deepChild = document.createElement('div')
+
+      nestedScroller.appendChild(deepChild)
+      codeBlockContainer.appendChild(nestedScroller)
+      content.appendChild(codeBlockContainer)
+      slot.appendChild(content)
+      container.appendChild(slot)
+      outerScroll.appendChild(container)
+      document.body.appendChild(outerScroll)
+
+      vi.spyOn(outerScroll, 'clientHeight', 'get').mockReturnValue(400)
+      vi.spyOn(outerScroll, 'scrollHeight', 'get').mockReturnValue(1200)
+      vi.spyOn(outerScroll, 'clientWidth', 'get').mockReturnValue(600)
+      vi.spyOn(outerScroll, 'scrollWidth', 'get').mockReturnValue(600)
+
+      vi.spyOn(nestedScroller, 'clientHeight', 'get').mockReturnValue(200)
+      vi.spyOn(nestedScroller, 'scrollHeight', 'get').mockReturnValue(600)
+      vi.spyOn(nestedScroller, 'clientWidth', 'get').mockReturnValue(400)
+      vi.spyOn(nestedScroller, 'scrollWidth', 'get').mockReturnValue(400)
+
+      const computedStyleSpy = vi.spyOn(window, 'getComputedStyle')
+      const viewport = useViewportRoot(ref(container), { isClient: true })
+
+      // Initial resolve at depth 5 hits outerScroll
+      expect(viewport.resolveViewportRoot(deepChild)).toBe(outerScroll)
+      const callsAfterWarm = computedStyleSpy.mock.calls.length
+
+      // Next frame: mutate height & CSS custom properties on codeBlockContainer (not overflow/overflowY)
+      while (frames.length)
+        frames.shift()!(performance.now())
+      codeBlockContainer.style.height = '240px'
+      codeBlockContainer.style.setProperty('--ms-code-bg', '#111')
+      expect(viewport.resolveViewportRoot(deepChild)).toBe(outerScroll)
+      expect(computedStyleSpy.mock.calls.length).toBe(callsAfterWarm)
+
+      // Next frame: nestedScroller becomes overflow-y: auto -> detected immediately
+      while (frames.length)
+        frames.shift()!(performance.now())
+      nestedScroller.style.overflowY = 'auto'
+      expect(viewport.resolveViewportRoot(deepChild)).toBe(nestedScroller)
+
+      outerScroll.remove()
+    })
+  })
+
+  it('releases renderedItemsNonVirtual cache on entering virtualization and flushes pending RO heights before syncFocusToScroll', async () => {
+    await withProductionEnv(async () => {
+      const platform = installBrowserResizeObserverPlatform()
+      const NodeRenderer = (await import('../src/components/NodeRenderer')).default
+      const makeContent = (count: number) =>
+        Array.from({ length: count }, (_, i) => `Paragraph ${i}`).join('\n\n')
+
+      const wrapper = mount(NodeRenderer, {
+        props: {
+          content: makeContent(5),
+          maxLiveNodes: 6,
+          liveNodeBuffer: 2,
+          fade: false,
+          smoothStreaming: false,
+          batchRendering: false,
+          viewportPriority: false,
+        },
+      })
+
+      await flushAll()
+      platform.flushFrames()
+      const state = setupState(wrapper)
+      expect(state.renderedItemsNonVirtual.length).toBe(5)
+
+      // Cross maxLiveNodes into virtualization -> renderedItemsNonVirtual released
+      await wrapper.setProps({ content: makeContent(8) })
+      await flushAll()
+      expect(wrapper.classes()).toContain('virtualized')
+      expect(state.renderedItemsNonVirtual.length).toBe(0)
+
+      // Emit ResizeObserverEntry height (queued for rAF) and invoke syncFocusToScroll
+      // BEFORE flushing frames: pending RO height must flush into Fenwick tree first!
+      const liveStart = state.liveRange.start as number
+      const el = wrapper.get(`.node-slot[data-node-index="${liveStart}"] .node-content`).element as HTMLElement
+      platform.emitEntries([{
+        target: el,
+        borderBoxSize: [{ blockSize: 137, inlineSize: 640 } as ResizeObserverSize],
+      }])
+
+      state.syncFocusToScroll(true)
+      expect(state.getFallbackNodeHeight(liveStart)).toBe(137)
+
+      wrapper.unmount()
+    })
+  })
 })

@@ -6,7 +6,7 @@ import type { TableNode as ParsedTableNode } from 'stream-markdown-parser'
 import { mount } from '@vue/test-utils'
 import { getMarkdown, parseMarkdownToStructure } from 'stream-markdown-parser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, onUpdated, reactive, ref } from 'vue'
+import { defineComponent, h, nextTick, onUpdated, reactive, ref, shallowRef } from 'vue'
 import CodeBlockNode from '../src/components/CodeBlockNode/CodeBlockNode.vue'
 import { markCodeBlockRuntimeReady, resetCodeBlockRuntimeReadyForTest } from '../src/components/CodeBlockNode/runtime'
 import * as streamDiffs from '../src/components/CodeBlockNode/streamDiffs'
@@ -404,7 +404,7 @@ describe('100x inline, list, table, and code-block stability', () => {
       }
     })
 
-    it('keeps settled TableNode rows stable with v-memo while updating tail rows and reactive props', async () => {
+    it('keeps settled TableNode rows stable while updating tail rows and reactive props', async () => {
       const makeCell = (text: string, header = false) => ({
         type: 'table_cell' as const,
         header,
@@ -462,7 +462,7 @@ describe('100x inline, list, table, and code-block stability', () => {
         expect(wrapper.findAll('tbody tr')[1]!.text()).toContain('r1b updated')
         expect(wrapper.findAll('tbody tr')[2]!.text()).toContain('r2b')
 
-        // Changing `customId` invalidates v-memo and updates cell attributes.
+        // Changing `customId` updates the cell attributes.
         await wrapper.setProps({ customId: 'tbl-custom' })
         await nextTick()
         expect(wrapper.findAll('tbody tr')[0]!.get('.text-node').attributes('custom-id')).toBe('tbl-custom')
@@ -539,6 +539,51 @@ describe('100x inline, list, table, and code-block stability', () => {
       await nextTick()
       expect(wrapper.get('th:first-child').text()).toBe('Updated header')
       expect(wrapper.get('td:first-child').text()).toBe('Updated body')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('renders plain cells from Markdown content without mounting text components', async () => {
+    const wrapper = mount(MarkdownRender, {
+      props: { content: '| Header |\n| --- |\n| Body |', final: true, fade: true },
+    })
+
+    try {
+      await flushAll()
+      expect(wrapper.get('th .text-node').text()).toBe('Header')
+      expect(wrapper.get('td .text-node').text()).toBe('Body')
+      expect(wrapper.findComponent(TextNode).exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([true, false])('renders replacement cells published in a new table (row raw changes: %s)', async (updateRaw) => {
+    const source = '| Header | Heading |\n| --- | --- |\n| initial | cell |'
+    const table = parseMarkdownToStructure(source, getMarkdown('table-republished'), { final: true })[0] as ParsedTableNode
+    const nodes = shallowRef([table])
+    const wrapper = mount(defineComponent({
+      setup: () => () => h(MarkdownRender, { nodes: nodes.value, final: true, fade: true }),
+    }))
+
+    try {
+      await flushAll()
+      expect(wrapper.get('th:first-child').text()).toBe('Header')
+      expect(wrapper.get('td:first-child').text()).toBe('initial')
+      for (const [row, content] of [[table.header, 'Updated header'], [table.rows[0]!, 'Updated body']] as const) {
+        row.cells[0] = { ...row.cells[0]!, align: 'right', children: [{ type: 'text', content, raw: content }] }
+        if (updateRaw)
+          row.raw = content
+      }
+      nodes.value = [{ ...table }]
+      await flushAll()
+      expect(wrapper.get('th:first-child').text()).toBe('Updated header')
+      expect(wrapper.get('td:first-child').text()).toBe('Updated body')
+      expect(wrapper.get('th:first-child').classes()).toContain('text-right')
+      expect(wrapper.get('td:first-child').classes()).toContain('text-right')
     }
     finally {
       wrapper.unmount()

@@ -728,6 +728,14 @@ const {
   getParsedNodesDirtyStartIndex,
   getParsedNodesRevision,
 } = markdownParsingState
+let parsedTableNodes: WeakSet<ParsedNode> | undefined
+provide('markstreamCanCacheTable', (node: ParsedNode) => {
+  return !props.nodes?.length
+    && !rendererProps.customMarkdownIt
+    && !mergedParseOptions.value.postTransformTokens
+    && !mergedParseOptions.value.postTransformNodes
+    && parsedTableNodes?.has(node) === true
+})
 const wasLastCommitPrefixAppend = (
   markdownParsingState as { wasLastCommitPrefixAppend?: () => boolean }
 ).wasLastCommitPrefixAppend
@@ -6283,6 +6291,10 @@ function buildRenderedItem(item: { node: ParsedNode, index: number }, globalSign
   let node = getCodeBlockRenderNode(item.node, item.index)
   const language = getCodeBlockLanguage(node)
   let component = getNodeComponent(node, language)
+  if (component === TableNode && !props.nodes?.length) {
+    parsedTableNodes ??= new WeakSet()
+    parsedTableNodes.add(node)
+  }
 
   // When an html_block or html_inline node resolved to its default
   // component, check whether the node's tag matches a registered custom

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SimpleInlineNode } from 'markstream-core'
 import { getPlainTextContent, resolveSimpleInlineChildren } from 'markstream-core'
-import { computed, inject, isProxy, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
 import NodeRenderer from '../NodeRenderer'
 import SimpleInlineRenderer from '../SimpleInlineRenderer'
@@ -88,6 +88,9 @@ provide('markstreamShowTooltips', computed(() => props.showTooltips))
 provide('markstreamFade', computed(() => props.fade))
 
 const customComponents = useCustomNodeComponents(() => props.customId)
+const canCacheTable = inject<(node: TableNode) => boolean>('markstreamCanCacheTable')
+// Only renderer-owned parser snapshots guarantee that an unchanged row reference has unchanged cells.
+const cacheParsedRows = computed(() => canCacheTable?.(props.node) === true)
 const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
 const mountedFinal = inheritedTextFinal?.value === true
 const hasTextOverride = computed(() =>
@@ -97,7 +100,7 @@ const hasParagraphOverride = computed(() =>
   Boolean((customComponents.value as any).paragraph),
 )
 function canRenderPlainTextCell() {
-  return (props.fade === false || mountedFinal) && !hasTextOverride.value
+  return (props.fade === false || (mountedFinal && cacheParsedRows.value)) && !hasTextOverride.value
 }
 
 const simpleCellCache = new WeakMap<TableCellNode, {
@@ -122,7 +125,7 @@ function getSimpleCellInfo(cell: TableCellNode, textFastPath: boolean, paragraph
 
   const info: SimpleCellInfo = {
     simpleChildren,
-    plainText: simpleChildren && textFastPath && !isProxy(simpleChildren) && !simpleChildren.some(isProxy)
+    plainText: simpleChildren && textFastPath
       ? getPlainTextContent(simpleChildren)
       : null,
   }
@@ -138,15 +141,13 @@ const resolvedRowCellsCache = new WeakMap<TableRowNode, {
   paragraphFastPath: boolean
   entries: ResolvedTableCell[]
 }>()
-const rowsWithReactiveCells = new WeakSet<TableRowNode>()
 
 function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
   const textFastPath = canRenderPlainTextCell()
   const paragraphFastPath = !hasParagraphOverride.value
   const cells = row.cells
-  // Reactive callers can replace a cell or edit its alignment without replacing the row.
-  const cacheableRow = !isProxy(row) && !isProxy(cells)
-  const cached = cacheableRow ? resolvedRowCellsCache.get(row) : undefined
+  const cacheable = cacheParsedRows.value
+  const cached = cacheable ? resolvedRowCellsCache.get(row) : undefined
   if (
     cached
     && cached.cells === cells
@@ -157,11 +158,8 @@ function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
   }
 
   const entries: ResolvedTableCell[] = []
-  let hasReactiveCells = false
   for (let i = 0; i < cells.length; i++) {
     const cell = cells[i]!
-    const reactiveCell = isProxy(cell) || isProxy(cell.children)
-    hasReactiveCells ||= reactiveCell
     entries.push({
       cell,
       alignClass: cell.align === 'right'
@@ -169,15 +167,11 @@ function getRowCellEntries(row: TableRowNode): ResolvedTableCell[] {
         : cell.align === 'center'
           ? 'text-center'
           : 'text-left',
-      info: getSimpleCellInfo(cell, textFastPath, paragraphFastPath, !reactiveCell),
+      info: getSimpleCellInfo(cell, textFastPath, paragraphFastPath, cacheable),
     })
   }
-  if (cacheableRow) {
-    if (hasReactiveCells)
-      rowsWithReactiveCells.add(row)
-    else
-      resolvedRowCellsCache.set(row, { cells, textFastPath, paragraphFastPath, entries })
-  }
+  if (cacheable)
+    resolvedRowCellsCache.set(row, { cells, textFastPath, paragraphFastPath, entries })
   return entries
 }
 
@@ -312,7 +306,7 @@ onBeforeUnmount(stopColumnResize)
           v-for="(row, rowIndex) in bodyRows"
           :key="rowIndex"
           v-memo="[
-            isProxy(row) || isProxy(row.cells) || rowsWithReactiveCells.has(row) ? [] : row,
+            cacheParsedRows ? row : [],
             row.cells,
             row.raw,
             props.indexKey,

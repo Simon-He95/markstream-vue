@@ -899,23 +899,27 @@ function ensureBlankLineBeforeCustomHtmlBlocks(markdown: string, tags: string[])
     if (isIndentedCodeLine(line))
       return null
 
-    const trimmed = trimStartIndentWs(line).replace(/[ \t]+$/, '')
-    if (!trimmed.startsWith('<'))
-      return null
-    if (/^<\s*(?:!--|!doctype\b|\?)/i.test(trimmed))
+    const trimmed = trimStartIndentWs(line).trimEnd()
+    if (!trimmed.startsWith('<') || !trimmed.endsWith('>'))
       return null
 
-    const selfClosingMatch = trimmed.match(/^<\s*([A-Z][\w:-]*)\b[^>]*\/\s*>\s*$/i)
-    if (selfClosingMatch?.[1])
-      return selfClosingMatch[1].toLowerCase()
-
-    const fullMatch = trimmed.match(/^<\s*([A-Z][\w:-]*)\b[^>]*>[\s\S]*<\s*\/\s*([A-Z][\w:-]*)\s*>\s*$/i)
-    if (!fullMatch?.[1] || !fullMatch[2])
+    // Bound each match to one tag so the tag name and attributes never backtrack together.
+    const openEnd = trimmed.indexOf('>')
+    const opening = trimmed.slice(0, openEnd)
+    const openTag = /^<\s*([A-Z][\w:-]*)\b/i.exec(opening)?.[1]
+    if (!openTag)
       return null
 
-    const openTag = fullMatch[1].toLowerCase()
-    const closeTag = fullMatch[2].toLowerCase()
-    return openTag === closeTag ? openTag : null
+    if (openEnd === trimmed.length - 1)
+      return opening.trimEnd().endsWith('/') ? openTag.toLowerCase() : null
+
+    const closeStart = trimmed.lastIndexOf('<')
+    if (closeStart <= openEnd)
+      return null
+
+    const closeTag = /^<\s*\/\s*([A-Z][\w:-]*)\s*>$/i.exec(trimmed.slice(closeStart))?.[1]
+    const name = openTag.toLowerCase()
+    return closeTag?.toLowerCase() === name ? name : null
   }
 
   // Track fenced code blocks so we don't touch their contents.

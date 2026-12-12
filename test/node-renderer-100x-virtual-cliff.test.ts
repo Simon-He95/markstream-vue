@@ -781,4 +781,109 @@ describe('node renderer 100x virtualization cliff & memoization', () => {
       scrollHost.remove()
     })
   })
+
+  it('cancels pending scroll observation rAF and reuses getInitialScrollTop in useScrollListener', async () => {
+    const { computed, ref } = await import('vue')
+    const { useScrollListener } = await import('../src/components/NodeRenderer/composables/useScrollListener')
+
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    const cancelFrame = vi.fn((id: number) => {
+      frames.delete(id)
+    })
+    const requestFrame = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextId++
+      frames.set(id, cb)
+      return id
+    })
+
+    const root = document.createElement('div')
+    const scrollRootElement = ref<HTMLElement | null>(null)
+    const scheduleFocusSync = vi.fn()
+    const getScrollTop = vi.fn(() => 240)
+    const getInitialScrollTop = vi.fn(() => 240)
+
+    const listener = useScrollListener({
+      isClient: true,
+      virtualizationEnabled: computed(() => true),
+      scrollRootElement,
+      resolveScrollContainer: () => root,
+      scheduleFocusSync,
+      getScrollTop,
+      getInitialScrollTop,
+      requestFrame: requestFrame as any,
+      cancelFrame: cancelFrame as any,
+    })
+
+    // setupScrollListener uses getInitialScrollTop without reading getScrollTop
+    listener.setupScrollListener()
+    expect(getInitialScrollTop).toHaveBeenCalledTimes(1)
+    expect(getScrollTop).not.toHaveBeenCalled()
+
+    // Scroll queues a per-frame observation rAF; cancelPendingScrollObservation cancels it
+    root.dispatchEvent(new Event('scroll'))
+    expect(frames.size).toBe(1)
+    listener.cancelPendingScrollObservation()
+    expect(cancelFrame).toHaveBeenCalledTimes(1)
+    expect(frames.size).toBe(0)
+    expect(scheduleFocusSync).not.toHaveBeenCalled()
+
+    listener.cleanupScrollListener()
+  })
+
+  it('cancels stale frameClearRafId and warms scrollability on primeCleanFrame in useViewportRoot', async () => {
+    await withProductionEnv(async () => {
+      const { ref } = await import('vue')
+      const { useViewportRoot } = await import('../src/components/NodeRenderer/composables/useViewportRoot')
+
+      const frames = new Map<number, FrameRequestCallback>()
+      let nextId = 1
+      const cancelRaf = vi.fn((id: number) => {
+        frames.delete(id)
+      })
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        const id = nextId++
+        frames.set(id, cb)
+        return id
+      })
+      vi.stubGlobal('cancelAnimationFrame', cancelRaf)
+
+      const scrollHost = document.createElement('div')
+      scrollHost.style.overflowY = 'auto'
+      const container = document.createElement('div')
+      const child = document.createElement('div')
+      child.className = 'node-slot'
+      container.appendChild(child)
+      scrollHost.appendChild(container)
+      document.body.appendChild(scrollHost)
+
+      const scrollHeightSpy = vi.spyOn(scrollHost, 'scrollHeight', 'get').mockReturnValue(1200)
+      vi.spyOn(scrollHost, 'clientHeight', 'get').mockReturnValue(400)
+
+      const viewport = useViewportRoot(ref(container), { isClient: true })
+
+      // Frame F-1 queues a frame-clear rAF
+      expect(viewport.resolveViewportRoot(child)).toBe(scrollHost)
+      expect(frames.size).toBe(1)
+      const firstRafId = Array.from(frames.keys())[0]!
+
+      // Frame F clean pre-commit prime cancels Frame F-1's stale clear rAF and warms scrollHost
+      scrollHeightSpy.mockClear()
+      viewport.primeCleanFrame()
+      expect(cancelRaf).toHaveBeenCalledWith(firstRafId)
+      expect(scrollHeightSpy).toHaveBeenCalledTimes(1)
+
+      // Post-patch queries in Frame F reuse warmed scrollability with 0 extra scrollHeight reads
+      expect(viewport.resolveViewportRoot(child)).toBe(scrollHost)
+      expect(scrollHeightSpy).toHaveBeenCalledTimes(1)
+
+      // Unmount disposal cancels the newly scheduled frame-clear rAF
+      const secondRafId = Array.from(frames.keys())[0]!
+      viewport.disposeViewportRoot()
+      expect(cancelRaf).toHaveBeenCalledWith(secondRafId)
+      expect(frames.size).toBe(0)
+
+      scrollHost.remove()
+    })
+  })
 })

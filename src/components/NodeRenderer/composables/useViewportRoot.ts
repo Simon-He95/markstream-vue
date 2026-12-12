@@ -17,6 +17,8 @@ export interface ViewportRootController {
     isViewportRoot: boolean,
   ) => number
   getOffsetTopWithinRoot: (node: HTMLElement, root: HTMLElement) => number
+  primeCleanFrame: () => void
+  disposeViewportRoot: () => void
 }
 
 function hasOverflowScrollStyle(style: CSSStyleDeclaration | null | undefined) {
@@ -121,20 +123,30 @@ export function useViewportRoot(
   const frameScrollableCache = new Map<HTMLElement, boolean>()
   let cachedFrameRootContainer: HTMLElement | undefined
   let frameCacheClearScheduled = false
+  let frameClearRafId: number | null = null
+
+  function clearFrameCaches() {
+    frameClearRafId = null
+    frameRootCache.clear()
+    frameScrollableCache.clear()
+    frameCacheClearScheduled = false
+  }
+
+  function cancelScheduledFrameCacheClear() {
+    if (frameClearRafId != null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function')
+      window.cancelAnimationFrame(frameClearRafId)
+    frameClearRafId = null
+    frameCacheClearScheduled = false
+  }
 
   function scheduleFrameCacheClear() {
     if (frameCacheClearScheduled)
       return
     frameCacheClearScheduled = true
-    const clear = () => {
-      frameRootCache.clear()
-      frameScrollableCache.clear()
-      frameCacheClearScheduled = false
-    }
     if (!isTestRuntime() && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function')
-      window.requestAnimationFrame(clear)
+      frameClearRafId = window.requestAnimationFrame(clearFrameCaches)
     else
-      queueMicrotask(clear)
+      queueMicrotask(clearFrameCaches)
   }
 
   // Per-element cache for `hasOverflowScrollStyle` validated against className
@@ -441,11 +453,32 @@ export function useViewportRoot(
     return nodeRect.top - rootRect.top + normalizedScrollTop
   }
 
+  function primeCleanFrame() {
+    cancelScheduledFrameCacheClear()
+    frameRootCache.clear()
+    frameScrollableCache.clear()
+    const container = containerRef.value
+    if (container)
+      resolveContainerViewportRoot(container)
+  }
+
+  function disposeViewportRoot() {
+    cancelScheduledFrameCacheClear()
+    frameRootCache.clear()
+    frameScrollableCache.clear()
+    classOverflowStyleCache.clear()
+    cachedContainerEl = null
+    cachedAncestorChain = []
+    cachedScrollCandidates = []
+  }
+
   return {
     resolveViewportRoot,
     resolveScrollContainer,
     isReverseFlexScrollRoot,
     getNormalizedScrollTop,
     getOffsetTopWithinRoot,
+    primeCleanFrame,
+    disposeViewportRoot,
   }
 }

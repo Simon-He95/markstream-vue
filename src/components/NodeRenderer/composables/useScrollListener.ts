@@ -9,6 +9,7 @@ export interface ScrollListenerOptions {
   scheduleFocusSync: (options?: { immediate?: boolean }) => void
   onScroll?: () => void
   getScrollTop?: (root: HTMLElement) => number
+  getInitialScrollTop?: (root: HTMLElement) => number | null
   requestFrame?: typeof window.requestAnimationFrame | null
   cancelFrame?: typeof window.cancelAnimationFrame | null
 }
@@ -16,6 +17,7 @@ export interface ScrollListenerOptions {
 export interface ScrollListener {
   cleanupScrollListener: () => void
   setupScrollListener: () => void
+  cancelPendingScrollObservation: () => void
 }
 
 export function useScrollListener(
@@ -42,12 +44,16 @@ export function useScrollListener(
     ? (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null)
     : options.cancelFrame
 
-  function cleanupScrollListener() {
+  function cancelPendingScrollObservation() {
     if (scrollObservationRafId != null) {
       cancelFrame?.(scrollObservationRafId)
       scrollObservationRafId = null
     }
     scrollObservationPending = false
+  }
+
+  function cleanupScrollListener() {
+    cancelPendingScrollObservation()
 
     if (detachScrollHandler) {
       detachScrollHandler()
@@ -83,7 +89,10 @@ export function useScrollListener(
 
     cleanupScrollListener()
 
-    lastObservedScrollTop = readObservedScrollTop(root)
+    const initialScrollTop = options.getInitialScrollTop?.(root)
+    lastObservedScrollTop = typeof initialScrollTop === 'number' && Number.isFinite(initialScrollTop)
+      ? Math.max(0, Math.abs(initialScrollTop))
+      : readObservedScrollTop(root)
 
     // Scroll events fire at input frequency (120Hz+) while the browser only
     // paints at 60fps, so reading scrollTop (a synchronous layout read) and
@@ -159,5 +168,6 @@ export function useScrollListener(
   return {
     cleanupScrollListener,
     setupScrollListener,
+    cancelPendingScrollObservation,
   }
 }

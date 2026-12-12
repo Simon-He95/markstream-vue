@@ -408,6 +408,8 @@ const {
   isReverseFlexScrollRoot,
   getNormalizedScrollTop,
   getOffsetTopWithinRoot,
+  primeCleanFrame,
+  disposeViewportRoot,
 } = useViewportRoot(containerRef, {
   isClient,
   scrollRoot: resolveVirtualScrollRoot,
@@ -1606,6 +1608,8 @@ const preCommitReadHooks = inject<Set<() => void> | undefined>('markstreamPreCom
 let pinnedNearBottom = false
 let sawPreVirtualScroll = false
 let preVirtualScrollListenerAttached = false
+let lastCleanScrollRoot: HTMLElement | null = null
+let lastCleanScrollTop: number | null = null
 
 function handlePreVirtualScroll(event: Event) {
   const target = event.target
@@ -1649,10 +1653,14 @@ function updatePinnedNearBottomFromCleanLayout(root: HTMLElement, doc: Document,
   const reverseFlex = !isViewportRoot && isReverseFlexScrollRoot(root)
   if (reverseFlex) {
     const rawScrollTop = readLayout('preCommit.scrollTop', () => root.scrollTop)
+    lastCleanScrollRoot = root
+    lastCleanScrollTop = rawScrollTop
     pinnedNearBottom = Math.abs(rawScrollTop) <= 96
     return
   }
   const scrollTop = readLayout('preCommit.scrollTop', () => getNormalizedScrollTop(root, doc, isViewportRoot))
+  lastCleanScrollRoot = root
+  lastCleanScrollTop = scrollTop
   if (scrollTop <= 0) {
     pinnedNearBottom = false
     return
@@ -1666,31 +1674,6 @@ function updatePinnedNearBottomFromCleanLayout(root: HTMLElement, doc: Document,
     : readLayout('preCommit.scrollHeight', () => root.scrollHeight)
   pinnedNearBottom = scrollHeight - scrollTop - clientHeight <= 96
 }
-
-function runPreCommitCleanRead() {
-  if (!isClient || renderAsFragment.value || !containerRef.value)
-    return
-  if (pendingHeightMeasurements.size > 0)
-    forceFlushPendingHeightMeasurements()
-  if (!sawPreVirtualScroll && !virtualizationEnabled.value) {
-    pinnedNearBottom = false
-    return
-  }
-  const root = scrollRootElement.value || resolveScrollContainer()
-  if (!root)
-    return
-  const doc = root.ownerDocument || containerRef.value.ownerDocument || document
-  const isViewportRoot = root === doc?.documentElement || root === doc?.body || root === doc?.scrollingElement
-  updatePinnedNearBottomFromCleanLayout(root, doc, isViewportRoot)
-  if (virtualizationEnabled.value) {
-    cancelCommitFocusSync()
-    cancelScheduledFocusSync()
-    syncFocusToScroll()
-  }
-}
-
-if (preCommitReadHooks && isClient && !renderAsFragment.value)
-  preCommitReadHooks.add(runPreCommitCleanRead)
 
 onMounted(() => {
   attachPreVirtualScrollListener()
@@ -1741,6 +1724,7 @@ function scheduleCommitFocusSync() {
 const {
   cleanupScrollListener,
   setupScrollListener,
+  cancelPendingScrollObservation,
 } = useScrollListener({
   isClient,
   virtualizationEnabled,
@@ -1759,6 +1743,7 @@ const {
   onScroll: handleVirtualScrollRootScroll,
   requestFrame,
   cancelFrame,
+  getInitialScrollTop: root => (root === lastCleanScrollRoot ? lastCleanScrollTop : null),
   getScrollTop: (root) => {
     const doc = root.ownerDocument || containerRef.value?.ownerDocument || document
     const isViewportRoot = root === doc.documentElement
@@ -1768,6 +1753,37 @@ const {
     return readLayout('scrollListener.getScrollTop', () => getNormalizedScrollTop(root, doc, isViewportRoot))
   },
 })
+
+function runPreCommitCleanRead() {
+  if (!isClient || renderAsFragment.value || !containerRef.value)
+    return
+  // Cancel any scroll-event rAF appended behind onShellFrame in this frame so
+  // it does not run after DOM mutation and force a dirty-layout scrollTop read.
+  cancelPendingScrollObservation()
+  // Cancel stale frame-clear rAF from the previous frame and warm viewport
+  // scrollability on clean layout before post-patch queuePostFlushCb runs.
+  primeCleanFrame()
+  if (pendingHeightMeasurements.size > 0)
+    forceFlushPendingHeightMeasurements()
+  if (!sawPreVirtualScroll && !virtualizationEnabled.value) {
+    pinnedNearBottom = false
+    return
+  }
+  const root = scrollRootElement.value || resolveScrollContainer()
+  if (!root)
+    return
+  const doc = root.ownerDocument || containerRef.value.ownerDocument || document
+  const isViewportRoot = root === doc?.documentElement || root === doc?.body || root === doc?.scrollingElement
+  updatePinnedNearBottomFromCleanLayout(root, doc, isViewportRoot)
+  if (virtualizationEnabled.value) {
+    cancelCommitFocusSync()
+    cancelScheduledFocusSync()
+    syncFocusToScroll()
+  }
+}
+
+if (preCommitReadHooks && isClient && !renderAsFragment.value)
+  preCommitReadHooks.add(runPreCommitCleanRead)
 
 function syncFocusToScroll(force = false) {
   if (!virtualizationEnabled.value)
@@ -5068,6 +5084,8 @@ const {
     liveMountedContentEls.clear()
     pinnedNearBottom = false
     sawPreVirtualScroll = false
+    lastCleanScrollRoot = null
+    lastCleanScrollTop = null
     cleanupPreVirtualScrollListener()
     attachPreVirtualScrollListener()
     markFallbackHeightPrefixDirty()
@@ -5788,6 +5806,9 @@ onBeforeUnmount(() => {
   clearVirtualMetricsSchedule()
   cleanupScrollListener()
   cleanupPreVirtualScrollListener()
+  disposeViewportRoot()
+  lastCleanScrollRoot = null
+  lastCleanScrollTop = null
   preCommitReadHooks?.delete(runPreCommitCleanRead)
   cancelCommitFocusSync()
   cancelScheduledFocusSync()

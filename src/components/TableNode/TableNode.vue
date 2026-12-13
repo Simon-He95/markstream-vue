@@ -523,6 +523,12 @@ onBeforeUnmount(stopColumnResize)
   max-width: none;
 }
 
+/* Keep fixed column widths during streaming without letting unbreakable math paint into the next cell. */
+.table-node :deep(.math-inline-wrapper) {
+  max-inline-size: 100%;
+  overflow-x: clip;
+}
+
 .hr + .table-node-wrapper {
   margin-top: 0;
 }

@@ -152,6 +152,7 @@
     "test:e2e:diff-handoff-check:classic": "node scripts/e2e-diff-handoff-check.mjs --classic-scrollbar",
     "test:e2e:nuxt-ssr": "node scripts/e2e-nuxt-ssr.mjs",
     "test:e2e:katex-unicode-unit": "node scripts/e2e-katex-unicode-unit-regression.mjs",
+    "test:e2e:table-streaming": "node scripts/e2e-table-streaming.mjs",
     "lint": "eslint . --cache",
     "lint:fix": "pnpm run lint --fix",
     "test:ui": "vitest --ui",

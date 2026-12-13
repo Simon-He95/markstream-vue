@@ -1,3 +1,9 @@
+## [2.0.37](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.36...markstream-vue@2.0.37) (2026-12-13)
+
+### Fixes
+
+- Scan standalone custom HTML tag lines in linear time. This release includes `stream-markdown-parser@1.2.35`. ([#872](https://github.com/Simon-He95/markstream-vue/pull/872))
+
 ## [2.0.36](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.35...markstream-vue@2.0.36) (2026-12-12)
 
 ### Performance and fixes

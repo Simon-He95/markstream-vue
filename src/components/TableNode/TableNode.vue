@@ -523,10 +523,17 @@ onBeforeUnmount(stopColumnResize)
   max-width: none;
 }
 
-/* Keep fixed column widths during streaming without letting unbreakable math paint into the next cell. */
-.table-node :deep(.math-inline-wrapper) {
+/* A formula can scroll without redistributing fixed columns or changing the loading indicator's layout. */
+.table-node :deep(.math-inline-wrapper),
+.table-node :deep(.math-inline-wrapper > .math-inline) {
   max-inline-size: 100%;
-  overflow-x: clip;
+}
+
+.table-node :deep(.math-inline-wrapper > .math-inline) {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
 }
 
 .hr + .table-node-wrapper {

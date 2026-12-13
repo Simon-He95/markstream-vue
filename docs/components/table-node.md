@@ -16,4 +16,4 @@ import ComponentDetail from '../.vitepress/theme/ComponentDetail.vue'
 
 <ComponentDetail slug="table-node" />
 
-GFM tables keep a fixed layout during and after streaming, so incoming content does not redistribute column widths. Drag a header divider to resize its columns. Inline formulas that are wider than their cell are clipped horizontally rather than covering the next column. Widen the formula's column to reveal more of it.
+GFM tables keep a fixed layout during and after streaming, so incoming content does not redistribute column widths. Drag a header divider to resize its columns. If an inline formula is wider than its cell, scroll horizontally within the formula to read it in full. The formula does not cover the neighboring column.

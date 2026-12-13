@@ -32,10 +32,22 @@ const server = await createServer({
   server: { host: '127.0.0.1', fs: { allow: [repo] } },
 })
 const baseline = process.argv.includes('--baseline')
-const baselineCSS = '.table-node .math-inline-wrapper { max-inline-size: none !important; overflow: visible !important; }'
+const baselineCSS = `.table-node .math-inline-wrapper, .table-node .math-inline-wrapper > .math-inline {
+  max-inline-size: none !important;
+  overflow: visible !important;
+}`
 const classic = process.argv.includes('--classic-scrollbar')
 const screenshotDir = process.env.TABLE_SCREENSHOT_DIR
 const expectedNeighbors = ['缩酮保护羰基', '硼氢化氧化、溴代', '格氏反应', '臭氧氧化裂解', '硼氢化氧化', '炔烃选择性还原']
+async function assertScrolledToEnd(formula) {
+  await formula.page().waitForFunction((el) => {
+    const remaining = el.scrollWidth - el.clientWidth - el.scrollLeft
+    const ink = el.querySelector('.katex-html').getBoundingClientRect()
+    return el.scrollLeft > 0 && remaining <= 1 && ink.right <= el.getBoundingClientRect().left + el.clientWidth + 1
+  }, await formula.elementHandle(), { timeout: 4000 })
+  assert.deepEqual(await formula.evaluate(el => [el.closest('.table-node-wrapper').scrollLeft, window.scrollX]), [0, 0])
+}
+
 const metrics = ['LayoutCount', 'RecalcStyleCount', 'LayoutDuration', 'RecalcStyleDuration', 'ScriptDuration']
 const issue = header + issueRows.join('\n')
 
@@ -43,6 +55,7 @@ async function checkOverlap(page) {
   return page.evaluate(() => Array.from(document.querySelectorAll('td .katex-html'), (formula) => {
     const cell = formula.closest('td')
     const rect = formula.getBoundingClientRect()
+    const scroller = formula.closest('.math-inline')
     const box = formula.closest('.math-inline-wrapper').getBoundingClientRect()
     const right = cell.getBoundingClientRect().right
     const y = rect.top + rect.height / 2
@@ -51,6 +64,7 @@ async function checkOverlap(page) {
     return {
       crossesBoundary: rect.right > x,
       wrapperContained: box.right <= right,
+      scrollRange: getComputedStyle(scroller).overflowX === 'auto' ? scroller.scrollWidth - scroller.clientWidth : 0,
       neighborHit: Boolean(hit && cell.nextElementSibling.contains(hit)),
     }
   }))
@@ -134,7 +148,7 @@ try {
   await page.goto(server.resolvedUrls.local[0])
   await page.waitForFunction(() => window.updateMarkdown)
   if (classic)
-    await page.addStyleTag({ content: '::-webkit-scrollbar { width: 12px; height: 12px; }' })
+    await page.addStyleTag({ content: '* { scrollbar-width: auto !important; } ::-webkit-scrollbar { width: 12px; height: 12px; }' })
   // This restores the old overflow behaviour on the same build for paired browser traces.
   if (baseline)
     await page.addStyleTag({ content: baselineCSS })
@@ -150,16 +164,63 @@ try {
     await mkdir(screenshotDir, { recursive: true })
     await table.screenshot({ path: path.join(screenshotDir, baseline ? 'before.png' : 'after.png') })
   }
-  if (baseline)
+  if (baseline) {
     assert.ok(overlap.some(row => !row.neighborHit), 'baseline must reproduce the overlap')
-  else
+  }
+  else {
     assert.ok(overlap.every(row => row.neighborHit && row.wrapperContained), 'wide math must not cover the neighboring cell')
+    const wideFormula = table.locator('tbody tr:nth-child(3) .math-inline')
+    const scrollbarHeight = await wideFormula.evaluate(el => el.offsetHeight - el.clientHeight)
+    if (classic)
+      assert.ok(scrollbarHeight > 0, 'classic mode must test an actual non-overlay scrollbar')
+    await wideFormula.hover()
+    await page.mouse.wheel(1000, 0)
+    await assertScrolledToEnd(wideFormula)
+    await wideFormula.evaluate(el => el.scrollLeft = 0)
+    await table.getByRole('button', { name: 'Resize columns 2 and 3' }).focus()
+    for (let i = 0; i < 8 && !await wideFormula.evaluate(el => el === document.activeElement); i++)
+      await page.keyboard.press('Tab')
+    assert.ok(await wideFormula.evaluate(el => el === document.activeElement), 'wide formula must be reachable by keyboard')
+    await page.keyboard.press('End')
+    // Some Chromium builds route End to vertical scrolling; Right reliably scrolls the focused horizontal box.
+    for (let i = 0; i < 8; i++)
+      await page.keyboard.press('ArrowRight')
+    await assertScrolledToEnd(wideFormula)
+    if (screenshotDir)
+      await table.screenshot({ path: path.join(screenshotDir, 'scrolled-end.png') })
+    const scrolledFormula = await wideFormula.elementHandle()
+    const offset = await scrolledFormula.evaluate(el => el.scrollLeft)
+    await page.evaluate(async (text) => {
+      await window.updateMarkdown(text)
+      await window.updateMarkdown(text, true)
+    }, [issue, '| J | extra | still visible |'].join('\n'))
+    assert.ok(await scrolledFormula.evaluate(el => el.isConnected))
+    assert.equal(await scrolledFormula.evaluate(el => el.scrollLeft), offset)
+    await wideFormula.evaluate(el => el.blur())
+    await page.mouse.move(0, 0)
+  }
 
   await page.setViewportSize({ width: 360, height: 760 })
   const narrowOverlap = await checkOverlap(page)
   assert.ok(narrowOverlap.some(row => row.crossesBoundary))
-  if (!baseline)
+  if (!baseline) {
     assert.ok(narrowOverlap.every(row => row.neighborHit && row.wrapperContained), 'wide math must also stay inside its cell at mobile widths')
+    const wideFormula = table.locator('tbody tr:nth-child(3) .math-inline')
+    const box = await wideFormula.boundingBox()
+    const touch = await page.context().newCDPSession(page)
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await wideFormula.evaluate(el => el.scrollLeft = 0)
+    await touch.send('Input.synthesizeScrollGesture', {
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      xDistance: -400,
+      gestureSourceType: 'touch',
+      preventFling: true,
+    })
+    await assertScrolledToEnd(wideFormula)
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await touch.detach()
+  }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0)
   await page.setViewportSize({ width: 600, height: 760 })
 
@@ -181,6 +242,7 @@ try {
   assert.equal(await table.locator('[data-markstream-math="inline"]').count(), 1)
   assert.ok(await tableHandle.evaluate(el => el === document.querySelector('table.table-node')))
 
+  await page.evaluate(() => window.scrollTo(0, 0))
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Performance.enable')
   const cpuRate = Number(process.env.TABLE_CPU_RATE ?? 1)
@@ -194,6 +256,7 @@ try {
     assert.equal(stream.regressedMath, 0)
     assert.equal(stream.renderedMathRows, 5)
     assert.equal(stream.rows, 86)
+    assert.deepEqual(stream.scroll, [0, 0, 0])
     results.push(stream)
   }
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
@@ -229,7 +292,11 @@ try {
         const offset = el.getBoundingClientRect().top - el.closest('td').getBoundingClientRect().top
         return Math.round(offset * 10) / 10
       })
-      samples.push({ cols, rowHeights, mathOffsets, scroll: [window.scrollX, window.scrollY, wrapper.scrollLeft], pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth })
+      const bars = [...table.tBodies[0].rows].map((row) => {
+        const math = row.querySelector('.math-inline')
+        return math ? math.offsetHeight - math.clientHeight : 0
+      })
+      samples.push({ cols, rowHeights, mathOffsets, bars, scroll: [window.scrollX, window.scrollY, wrapper.scrollLeft], pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth })
     }
     return samples
   }, { header, issueRows })
@@ -238,10 +305,24 @@ try {
     const oldStyle = await page.addStyleTag({ content: baselineCSS })
     const oldGeometry = await sampleGeometry()
     await oldStyle.evaluate(el => el.remove())
-    assert.deepEqual(geometry, oldGeometry, 'clipping must preserve columns, row heights, formula offsets and scrolling')
+    for (const [i, sample] of geometry.entries()) {
+      const old = oldGeometry[i]
+      assert.deepEqual(sample.cols, old.cols)
+      assert.deepEqual(sample.scroll, old.scroll)
+      assert.equal(sample.pageOverflow, old.pageOverflow)
+      for (const [row, height] of sample.rowHeights.entries()) {
+        assert.ok(Math.abs(height - old.rowHeights[row]) <= sample.bars[row] + 1, 'scrollbar space may affect its own row only')
+      }
+    }
   }
-  for (const sample of geometry) {
+  for (const [i, sample] of geometry.entries()) {
     assert.deepEqual(sample.cols, geometry[0].cols)
+    const preceding = geometry[i - 1]
+    if (preceding) {
+      // The preceding last row may gain a 1px bottom border when another row arrives.
+      const settledRows = preceding.rowHeights.slice(0, -1)
+      assert.deepEqual(sample.rowHeights.slice(0, settledRows.length), settledRows)
+    }
     assert.deepEqual(sample.scroll, [0, 20, 0])
     assert.equal(sample.pageOverflow, 0)
   }
@@ -260,6 +341,7 @@ try {
     const afterDrag = await checkOverlap(page)
     assert.equal(afterDrag.length, 5)
     assert.ok(afterDrag.every(row => row.neighborHit && row.wrapperContained), 'dragging must not reintroduce overlap')
+    assert.ok(afterDrag[2].scrollRange > 0, 'resized formula must remain scrollable')
   }
   const ticks = String.fromCharCode(96)
   const codeMarkdown = `${header}| A | ${ticks}${'abcdef'.repeat(28)}${ticks} | visible |`
@@ -270,6 +352,27 @@ try {
     const lines = [...code.getClientRects()]
     return lines.length > 1 && lines.every(line => line.right <= edge)
   }), 'long inline code must still wrap inside the cell')
+  if (!baseline) {
+    await page.evaluate(() => window.updateMarkdown('| $a$ | topic |\n| --- | --- |\n| text | other |', true))
+    const headerMath = table.locator('thead .math-inline')
+    await headerMath.locator('.katex-html').waitFor()
+    assert.equal(await headerMath.evaluate(el => el.scrollWidth - el.clientWidth), 0, 'short formulas must not gain a scrollbar')
+  }
+  if (!baseline) {
+    for (const alignment of [':---:', '---:']) {
+      const alignedTable = ['| row | formula | neighbor |', ['| --- |', alignment, '| --- |'].join(' '), issueRows[2]].join('\n')
+      await page.evaluate(text => window.updateMarkdown(text, true), alignedTable)
+      const formula = table.locator('tbody .math-inline')
+      await formula.locator('.katex-html').waitFor()
+      const startVisible = await formula.evaluate((el) => {
+        el.scrollLeft = 0
+        return el.querySelector('.katex-html').getBoundingClientRect().left >= el.getBoundingClientRect().left - 1
+      })
+      assert.ok(startVisible, 'formula start must be reachable in aligned columns')
+      await formula.evaluate(el => el.scrollLeft = el.scrollWidth)
+      await assertScrolledToEnd(formula)
+    }
+  }
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ browser: browser.version(), baseline, classic, cpuRate, overlap, geometry, results }, null, 2))
 }

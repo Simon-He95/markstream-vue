@@ -1,5 +1,5 @@
 function OptionalD2Unavailable() {
-  throw new Error('Optional dependency "@terrastruct/d2" is not available in playground-vue2-cli.')
+  throw new Error('Optional dependency "@d2lang/d2" is not available in playground-vue2-cli.')
 }
 
 module.exports = OptionalD2Unavailable

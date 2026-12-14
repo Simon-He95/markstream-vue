@@ -112,10 +112,10 @@ export default defineConfig(({ mode }) => {
             return true
           if (/node_modules\/stream-diffs(?:\/|$)/.test(id))
             return true
-          if (id === '@terrastruct/d2' || id.startsWith('@terrastruct/d2/'))
+          if (id === '@d2lang/d2' || id.startsWith('@d2lang/d2/'))
             return true
-          // also match resolved node_modules paths that include /node_modules/@terrastruct/d2
-          if (/node_modules\/@terrastruct\/d2(?:\/|$)/.test(id))
+          // also match resolved node_modules paths that include /node_modules/@d2lang/d2
+          if (/node_modules\/@d2lang\/d2(?:\/|$)/.test(id))
             return true
           if (id === '@floating-ui/dom' || id.startsWith('@floating-ui/dom/'))
             return true
@@ -138,7 +138,7 @@ export default defineConfig(({ mode }) => {
             'katex',
             'mermaid',
             '@antv/infographic',
-            '@terrastruct/d2',
+            '@d2lang/d2',
             '@floating-ui/dom',
             'katex/contrib/mhchem',
             'katex/dist/contrib/mhchem',

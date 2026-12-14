@@ -60,7 +60,7 @@ export default defineConfig({
           'stream-markdown-parser',
           'shiki',
           '@floating-ui/dom',
-          '@terrastruct/d2',
+          '@d2lang/d2',
         ].includes(id)
       },
       output: {

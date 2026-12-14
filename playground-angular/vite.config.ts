@@ -6,7 +6,7 @@ import { defineConfig } from 'vite'
 
 const D2_VENDOR_PUBLIC_PATH = '/vendor/d2-browser.js'
 const D2_VENDOR_FILE_NAME = 'vendor/d2-browser.js'
-const d2BrowserEntry = path.resolve(__dirname, '../node_modules/@terrastruct/d2/dist/browser/index.js')
+const d2BrowserEntry = path.resolve(__dirname, '../node_modules/@d2lang/d2/dist/browser/index.js')
 
 function normalizeId(id: string) {
   return id.split(path.sep).join('/')
@@ -78,7 +78,7 @@ export default defineConfig({
         replacement: `${path.resolve(__dirname, '../packages/markstream-core/src')}/`,
       },
       {
-        find: /^@terrastruct\/d2$/,
+        find: /^@d2lang\/d2$/,
         replacement: path.resolve(__dirname, './src/vendor/d2-bundled-stub.ts'),
       },
     ],

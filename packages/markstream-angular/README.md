@@ -30,7 +30,7 @@ Optional peer dependencies:
 - `stream-diffs` for enhanced / streaming code blocks
 - `mermaid` for Mermaid diagrams
 - `katex` for math rendering
-- `@terrastruct/d2` for D2 diagrams
+- `@d2lang/d2` for D2 diagrams
 - `@antv/infographic` for infographic blocks
 
 Install only the peers your output actually needs. Plain Markdown does not require Mermaid, KaTeX, stream-diffs enhanced code blocks, D2, or Infographic.
@@ -38,7 +38,7 @@ Install only the peers your output actually needs. Plain Markdown does not requi
 Example:
 
 ```bash
-pnpm add stream-diffs mermaid katex @terrastruct/d2 @antv/infographic
+pnpm add stream-diffs mermaid katex @d2lang/d2 @antv/infographic
 ```
 
 ## Enhanced Code Blocks

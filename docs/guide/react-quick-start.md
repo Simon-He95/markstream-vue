@@ -194,7 +194,7 @@ graph TD
 Install D2:
 
 ```bash
-pnpm add @terrastruct/d2
+pnpm add @d2lang/d2
 ```
 
 ```tsx

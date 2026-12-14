@@ -430,7 +430,7 @@ async function renderDiagram() {
       lastFailedRenderSignature.value = signature
     }
     lastCompletedRenderSignature.value = ''
-    if (message.includes('@terrastruct/d2')) {
+    if (message.includes('@d2lang/d2')) {
       d2Available.value = false
       showSource.value = true
     }

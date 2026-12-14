@@ -92,7 +92,7 @@ pnpm add markstream-svelte svelte@^5
 | `mermaid` | Mermaid diagrams |
 | `katex` | Inline and block math rendering |
 | `stream-diffs` | Enhanced code blocks (recommended) |
-| `@terrastruct/d2` | D2 diagrams |
+| `@d2lang/d2` | D2 diagrams |
 | `@antv/infographic` | Infographic blocks |
 
 Plain Markdown does not require these optional peers. Install them only for the block types you render. Enhanced code blocks fall back to a plain `<pre>` when `stream-diffs` is not installed.

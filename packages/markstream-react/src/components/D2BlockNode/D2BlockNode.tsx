@@ -358,7 +358,7 @@ export function D2BlockNode(rawProps: D2BlockNodeProps) {
       const message = err?.message ? String(err.message) : 'D2 render failed.'
       if (!props.loading)
         setRenderError(message)
-      if (message.includes('@terrastruct/d2')) {
+      if (message.includes('@d2lang/d2')) {
         setD2Available(false)
         setShowSource(true)
       }

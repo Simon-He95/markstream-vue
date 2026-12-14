@@ -114,7 +114,7 @@ export class ChatMessageComponent {
 | `mermaid` | Mermaid diagrams |
 | `katex` | Inline and block math rendering |
 | `stream-diffs` | Enhanced code blocks (recommended) |
-| `@terrastruct/d2` | D2 diagrams |
+| `@d2lang/d2` | D2 diagrams |
 | `@antv/infographic` | Infographic blocks |
 
 Enhanced code blocks fall back to a plain `<pre>` when `stream-diffs` is not installed.

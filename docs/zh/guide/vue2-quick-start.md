@@ -257,7 +257,7 @@ graph TD
 安装 D2：
 
 ```bash
-pnpm add @terrastruct/d2
+pnpm add @d2lang/d2
 ```
 
 导入样式。默认 loader 已经启用，只有在你手动关闭或需要自定义 loader 时才需要调用 `enableD2()`：

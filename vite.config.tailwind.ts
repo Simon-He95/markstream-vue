@@ -54,7 +54,7 @@ export default defineConfig({
         'mermaid',
         'vue-i18n',
         'katex',
-        '@terrastruct/d2',
+        '@d2lang/d2',
         'katex/contrib/mhchem',
         'katex/dist/contrib/mhchem',
         // Syntax-highlighting libraries that can emit many language/theme chunks.
@@ -88,7 +88,7 @@ export default defineConfig({
     format: 'es',
     rollupOptions: {
       // Externalize heavy libs in worker bundling as well
-      external: (id: string) => /(?:^|\/)(?:@terrastruct\/d2|mermaid|katex|shiki|vscode-textmate|vscode-oniguruma)(?:\/|$)/.test(id),
+      external: (id: string) => /(?:^|\/)(?:@d2lang\/d2|mermaid|katex|shiki|vscode-textmate|vscode-oniguruma)(?:\/|$)/.test(id),
       output: {
         entryFileNames: 'workers/[name].js',
         chunkFileNames: 'workers/[name].js',

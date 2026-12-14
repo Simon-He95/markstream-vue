@@ -13,7 +13,7 @@ export interface D2Constructor {
 export type D2Module = D2Constructor | D2Instance
 export type D2Loader = () => Promise<unknown> | unknown
 
-const defaultD2Loader: D2Loader = () => import('@terrastruct/d2')
+const defaultD2Loader: D2Loader = () => import('@d2lang/d2')
 
 let cachedD2: any = null
 let d2Loader: D2Loader | null = defaultD2Loader
@@ -73,7 +73,7 @@ export async function getD2(): Promise<D2Module | null> {
     }
     catch (error) {
       if (loader === defaultD2Loader) {
-        throw new Error('Optional dependency "@terrastruct/d2" is not installed. Please install it to enable D2 diagrams.')
+        throw new Error('Optional dependency "@d2lang/d2" is not installed. Please install it to enable D2 diagrams.')
       }
       throw error
     }

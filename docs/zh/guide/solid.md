@@ -120,7 +120,7 @@ export function StreamingMessage() {
 | 增强代码块和 diff | `stream-diffs` |
 | 行内／块级数学 | `katex` |
 | Mermaid 图表 | `mermaid` |
-| D2 图表 | `@terrastruct/d2` |
+| D2 图表 | `@d2lang/d2` |
 | 信息图 | `@antv/infographic` |
 
 只安装实际使用的 peers。未安装或仍在加载 `stream-diffs` 时，代码块使用原生 `<pre>`。代码字体、行号 gutter、padding 及 pre/highlight surface CSS 与 Vue 3 共用 core 契约。

@@ -302,7 +302,7 @@ Peer mermaid. maxHeight=500px, estimate=360px unless supplied, header/action tog
 
 ### D2BlockNode
 
-Peer @terrastruct/d2. source/preview/copy/export/collapse; maxHeight=500px, progressive rendering is opt-in, interval=400ms. Theme ids are forwarded to D2.
+Peer @d2lang/d2. source/preview/copy/export/collapse; maxHeight=500px, progressive rendering is opt-in, interval=400ms. Theme ids are forwarded to D2.
 
 | Prop | Type | Required |
 | --- | --- | --- |

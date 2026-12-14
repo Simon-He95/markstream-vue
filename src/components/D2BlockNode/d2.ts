@@ -13,7 +13,7 @@ export interface D2Constructor {
 export type D2Module = D2Constructor | D2Instance
 export type D2Loader = () => Promise<unknown> | unknown
 
-const defaultD2Loader: D2Loader = () => import('@terrastruct/d2')
+const defaultD2Loader: D2Loader = () => import('@d2lang/d2')
 
 let cachedD2: any = null
 let d2Loader: D2Loader | null = defaultD2Loader
@@ -68,7 +68,7 @@ function warnDefaultD2LoadFailed(err: unknown) {
 
   defaultD2WarningShown = true
   console.warn(
-    '[markstream-vue] Optional dependency "@terrastruct/d2" is not installed. D2 blocks will render as source.',
+    '[markstream-vue] Optional dependency "@d2lang/d2" is not installed. D2 blocks will render as source.',
     err,
   )
 }

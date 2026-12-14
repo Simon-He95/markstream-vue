@@ -13,7 +13,7 @@
     "@angular/core": "^20.3.26",
     "@angular/platform-browser": "^20.3.26",
     "@antv/infographic": "^0.2.19",
-    "@terrastruct/d2": "^0.1.33",
+    "@d2lang/d2": "^0.1.33",
     "katex": "^0.16.47",
     "markstream-angular": "workspace:*",
     "mermaid": "^11.16.0",

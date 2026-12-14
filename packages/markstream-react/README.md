@@ -138,7 +138,7 @@ export default function Page() {
 | Enhanced code blocks (recommended) | `stream-diffs` |
 | Mermaid diagrams | `mermaid` |
 | KaTeX math | `katex` |
-| D2 diagrams | `@terrastruct/d2` |
+| D2 diagrams | `@d2lang/d2` |
 | Infographic blocks | `@antv/infographic` |
 
 KaTeX still needs its CSS in your app when math rendering is enabled:

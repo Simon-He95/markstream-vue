@@ -107,7 +107,7 @@ Append each incoming chunk to `content`, then set `isDone.value = true` when the
 ```bash
 pnpm add mermaid katex   # diagrams and math
 pnpm add stream-diffs     # enhanced File/Diff code blocks
-pnpm add @antv/infographic @terrastruct/d2  # additional diagram types
+pnpm add @antv/infographic @d2lang/d2  # additional diagram types
 ```
 
 ## Try it

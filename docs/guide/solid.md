@@ -120,7 +120,7 @@ Set `final` only when input completes. Set it back to `false` before appending t
 | Enhanced code blocks and diffs | `stream-diffs` |
 | Inline/block math | `katex` |
 | Mermaid diagrams | `mermaid` |
-| D2 diagrams | `@terrastruct/d2` |
+| D2 diagrams | `@d2lang/d2` |
 | Infographic blocks | `@antv/infographic` |
 
 Install only the peers you use. Enhanced code blocks use a native `<pre>` fallback when `stream-diffs` is absent or still loading. Code typography, line-number gutter, padding, and pre/highlight surface CSS share the Vue 3 core contract.

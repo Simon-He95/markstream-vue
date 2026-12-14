@@ -152,7 +152,7 @@ For a full list of components and props, visit [Components & node renderers](/gu
 
 - `CodeBlockNode` — enhanced File/FileDiff blocks (requires `stream-diffs`).
 - `MermaidBlockNode` — requires `mermaid` ≥ 11 (no extra CSS).
-- `D2BlockNode` — requires `@terrastruct/d2` (no extra CSS).
+- `D2BlockNode` — requires `@d2lang/d2` (no extra CSS).
 - `ImageNode` — emits `click`, `load`, `error` for custom previews.
 
 ## Styling reminders

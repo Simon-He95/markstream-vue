@@ -40,7 +40,7 @@ Install only the heavy features you need:
 | Enhanced code blocks (recommended) | `stream-diffs` |
 | Mermaid diagrams | `mermaid` |
 | KaTeX math | `katex` |
-| D2 diagrams | `@terrastruct/d2` |
+| D2 diagrams | `@d2lang/d2` |
 | AntV infographic blocks | `@antv/infographic` |
 
 Enhanced code blocks use the optional `stream-diffs` peer. When it is not installed, a plain `<pre>` is rendered instead. Direct `CodeBlockNode` props and top-level renderer props both accept `codeBlockOptions`; registered theme names use `theme` and the `[dark, light]` `themes` pair.
@@ -48,7 +48,7 @@ Enhanced code blocks use the optional `stream-diffs` peer. When it is not instal
 Quick install:
 
 ```bash
-pnpm add stream-diffs mermaid katex @terrastruct/d2 @antv/infographic
+pnpm add stream-diffs mermaid katex @d2lang/d2 @antv/infographic
 ```
 
 ## Optional Workers

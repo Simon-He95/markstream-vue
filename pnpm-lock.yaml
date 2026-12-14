@@ -26,12 +26,12 @@ importers:
       '@chenglou/pretext':
         specifier: ^1.0.0
         version: 1.0.0
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       katex:
         specifier: '>=0.16.22'
         version: 0.16.25
@@ -235,12 +235,12 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.3
         version: 0.2.3
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       katex:
         specifier: '>=0.16.22'
         version: 0.16.37
@@ -305,12 +305,12 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.3
         version: 0.2.19
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
@@ -381,12 +381,12 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.3
         version: 0.2.3
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
@@ -451,12 +451,12 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.3
         version: 0.2.19
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       katex:
         specifier: '>=0.16.22'
         version: 0.16.47
@@ -503,12 +503,12 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.3
         version: 0.2.16
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       katex:
         specifier: '>=0.16.22'
         version: 0.16.44
@@ -561,12 +561,12 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.3
         version: 0.2.3
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       '@vue/composition-api':
         specifier: '>=1.7.2'
         version: 1.7.2(vue@2.7.16)
@@ -628,6 +628,9 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.19
         version: 0.2.19
+      '@d2lang/d2':
+        specifier: '>=0.1.33'
+        version: 0.1.33
       '@iconify-json/carbon':
         specifier: ^1.2.24
         version: 1.2.24
@@ -637,9 +640,6 @@ importers:
       '@tailwindcss/typography':
         specifier: ^0.5.20
         version: 0.5.20(tailwindcss@3.4.19(tsx@4.23.1)(yaml@2.9.0))
-      '@terrastruct/d2':
-        specifier: '>=0.1.33'
-        version: 0.1.33
       '@vueuse/core':
         specifier: ^13.9.0
         version: 13.9.0(vue@3.5.25(typescript@5.9.3))
@@ -713,7 +713,7 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.19
         version: 0.2.19
-      '@terrastruct/d2':
+      '@d2lang/d2':
         specifier: ^0.1.33
         version: 0.1.33
       katex:
@@ -747,7 +747,7 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.19
         version: 0.2.19
-      '@terrastruct/d2':
+      '@d2lang/d2':
         specifier: ^0.1.33
         version: 0.1.33
       katex:
@@ -790,7 +790,7 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.19
         version: 0.2.19
-      '@terrastruct/d2':
+      '@d2lang/d2':
         specifier: ^0.1.33
         version: 0.1.33
       katex:
@@ -1041,7 +1041,7 @@ importers:
       '@antv/infographic':
         specifier: ^0.2.19
         version: 0.2.19
-      '@terrastruct/d2':
+      '@d2lang/d2':
         specifier: '>=0.1.33'
         version: 0.1.33
       katex:
@@ -2295,6 +2295,9 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       postcss-selector-parser: ^7.0.0
+
+  '@d2lang/d2@0.1.33':
+    resolution: {integrity: sha512-amVNjWeVHffM2PIZLEiTXiweoqMBtnw85+DuP5htqTRF70nz1PaEq76lkGQB6gLiUqGd8rdSBjobR7TteiZuJA==}
 
   '@devframes/hub@0.7.11':
     resolution: {integrity: sha512-r+qyGg0Hu1w1q7mNDCmuZUryeZAi2sUC8FTwEbwjqPT5SGjWnIoj1rMmRbJIOIBaC+2ofOejTGel4jklmzHc3w==}
@@ -4813,9 +4816,6 @@ packages:
     resolution: {integrity: sha512-hwbzQuNUfcPvbegQFatVPl/MY/tcM9KLl963hQ5laJKPh81TEZ1+dNG9PirGvcaDBkp+BCshExAyKVPW91dozw==}
     peerDependencies:
       tailwindcss: '>=3.0.0 || >=4.0.0 || insiders'
-
-  '@terrastruct/d2@0.1.33':
-    resolution: {integrity: sha512-eK5hyfGIJFolC7sUsiKvWdY9xGFctTe3d+PSijo09IYDso8psztC+A4SammizXtlwYZpnnW0AtDjfBYauceSeA==}
 
   '@testing-library/dom@10.4.1':
     resolution: {integrity: sha512-o4PXJQidqJl82ckFaXUeoAW+XysPLauYI43Abki5hABd853iMhitooc6znOnczgbTYmEP6U6/y1ZyKAIsvMKGg==}
@@ -16469,6 +16469,8 @@ snapshots:
     dependencies:
       postcss-selector-parser: 7.1.1
 
+  '@d2lang/d2@0.1.33': {}
+
   '@devframes/hub@0.7.11(devframe@0.7.11(srvx@0.11.22)(typescript@5.9.3))':
     dependencies:
       birpc: 4.0.0
@@ -18803,8 +18805,6 @@ snapshots:
     dependencies:
       postcss-selector-parser: 6.0.10
       tailwindcss: 3.4.19(tsx@4.23.1)(yaml@2.9.0)
-
-  '@terrastruct/d2@0.1.33': {}
 
   '@testing-library/dom@10.4.1':
     dependencies:

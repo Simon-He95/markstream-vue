@@ -391,6 +391,44 @@ describe('codeBlockNode final Diffs gate', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { maxHeight: undefined, estimatedContentHeightPx: undefined },
+    { maxHeight: 240, estimatedContentHeightPx: 1080 },
+  ])('expands and restores the fallback after editor creation fails (maxHeight: $maxHeight)', async ({ maxHeight, estimatedContentHeightPx }) => {
+    const runtime = helpers()
+    runtime.createEditor.mockRejectedValue(new Error('Editor unavailable'))
+    runtime.getEditorView.mockReturnValue(null)
+    const wrapper = mount(DeferredCodeBlockNode, {
+      props: {
+        node: makeNode('console.log(1)\n'.repeat(60), false),
+        loading: false,
+        enableFontSizeControl: false,
+        codeBlockOptions: { maxHeight },
+        estimatedContentHeightPx,
+      },
+    })
+
+    await flush()
+    observers.at(-1)?.emit()
+    await vi.waitFor(() => expect(runtime.createEditor).toHaveBeenCalled())
+    const pre = wrapper.get('pre.code-pre-fallback').element as HTMLElement
+    const cap = `${maxHeight ?? 500}px`
+    expect(pre.style.maxHeight).toBe(cap)
+    const toggleExpand = async () => {
+      await wrapper.get('button[aria-haspopup="true"]').trigger('click')
+      await wrapper.get('[role="menuitem"]').trigger('click')
+    }
+
+    await toggleExpand()
+    expect(pre.style.maxHeight).toBe('none')
+    expect(pre.style.height).toBe('auto')
+
+    await toggleExpand()
+    expect(pre.style.maxHeight).toBe(cap)
+    expect(pre.style.overflowY).toBe('auto')
+    wrapper.unmount()
+  })
+
   it('maps overflow scroll to a non-wrapping enhanced surface', async () => {
     const runtime = helpers()
     runtime.createEditor.mockImplementation(() => new Promise<void>(() => {}))

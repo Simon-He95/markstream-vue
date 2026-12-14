@@ -543,6 +543,8 @@ async function runScenario(browser, port) {
   await page.locator('.workspace-card--preview').waitFor({ state: 'visible', timeout: 15000 })
   await waitForVisibleBlocksReady(page, rootSelector)
   await page.waitForTimeout(200)
+  // Chrome can deliver the first LCP entry after the visible blocks are ready.
+  await page.waitForFunction(() => window.__playgroundPerfState.lcpMs > 0 || performance.now() >= 5000)
   const initialFrameStats = await frameStatsSince(page, '__playgroundPerfState', initialFrameBaseline)
 
   const result = await page.evaluate((frameStats) => {

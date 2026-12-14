@@ -45,7 +45,7 @@ jobs:
           echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout (for changelog body)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
@@ -53,7 +53,7 @@ jobs:
         uses: pnpm/action-setup@v4
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: pnpm

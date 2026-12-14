@@ -1,3 +1,11 @@
+## [2.0.38](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.37...markstream-vue@2.0.38) (2026-12-14)
+
+### Fixes
+
+- Keep wide formulas inside Vue table cells and allow horizontal scrolling.
+- Allow Vue code blocks to expand when editor creation fails.
+- Switch the optional D2 peer to `@d2lang/d2` across renderers. This release includes `stream-markdown-parser@1.2.36`.
+
 ## [2.0.37](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.36...markstream-vue@2.0.37) (2026-12-13)
 
 ### Fixes

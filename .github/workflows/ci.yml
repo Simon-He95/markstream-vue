@@ -36,7 +36,7 @@ jobs:
           git config --global core.autocrlf false
           git config --global core.eol lf
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Enable Corepack
         run: corepack enable
@@ -45,7 +45,7 @@ jobs:
         run: corepack prepare pnpm@10.33.4 --activate
 
       - name: Set node ${{ matrix.node_version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node_version }}
           cache: pnpm
@@ -98,7 +98,7 @@ jobs:
 
       - name: Upload Solid validation reports
         if: always() && matrix.os == 'ubuntu-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: solid-validation
           path: |
@@ -171,7 +171,7 @@ jobs:
 
       - name: Upload virtual scroll e2e diagnostics
         if: failure() && matrix.os == 'ubuntu-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: virtual-scroll-e2e-diagnostics-${{ matrix.os }}
           path: |

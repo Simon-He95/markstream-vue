@@ -15,6 +15,7 @@ interface PreCodeBlockProps extends PreCodeNodeProps {
   clipboardWriter?: CodeBlockNodeProps['clipboardWriter']
   darkTheme?: CodeBlockTheme
   isDark?: boolean
+  isExpanded?: boolean
   lightTheme?: CodeBlockTheme
   resolvedVisualOptions?: ResolvedPreCodeVisualOptions
   showCopyButton?: boolean
@@ -120,6 +121,8 @@ const preStyle = computed<CSSProperties>(() => {
   return {
     ...resolvePreCodeLayoutStyle(visual, { padding: props.codeBlockOptions?.padding, showLineNumbers: showLineNumbers.value, diff: isDiff.value }),
     ...resolvePreCodeThemeVariables(themePalette.value),
+    // Release both the estimated height and the layout cap while expanded.
+    ...(props.isExpanded ? { 'height': 'auto', 'max-height': 'none' } : {}),
     '--markstream-diff-fallback-handoff-height': reservedDiffHeight ?? 'auto',
     ...(reservedDiffHeight
       ? {

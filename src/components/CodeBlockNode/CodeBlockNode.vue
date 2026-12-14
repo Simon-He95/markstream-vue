@@ -4346,6 +4346,7 @@ onUnmounted(() => {
           :diff-hide-unchanged-regions="preFallbackDiffHideUnchangedRegions"
           :code-block-options="props.codeBlockOptions"
           :resolved-visual-options="preFallbackVisualOptions"
+          :is-expanded="isExpanded"
           :reserved-height-px="isDiff ? diffFallbackHandoffHeight ?? undefined : undefined"
           :is-dark="props.isDark"
           :theme="props.theme"

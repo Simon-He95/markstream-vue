@@ -37,7 +37,7 @@ markstream-react supports various features through optional peer dependencies. I
 |---------|------------------|-----------------|
 | Enhanced code blocks (recommended) | `stream-diffs` | `pnpm add stream-diffs` |
 | Mermaid Diagrams | `mermaid` | `pnpm add mermaid` |
-| D2 Diagrams | `@terrastruct/d2` | `pnpm add @terrastruct/d2` |
+| D2 Diagrams | `@d2lang/d2` | `pnpm add @d2lang/d2` |
 | Math Rendering (KaTeX) | `katex` | `pnpm add katex` |
 
 Enhanced code blocks use the optional `stream-diffs` peer. When it is not installed, a plain `<pre>` is rendered instead. Direct `CodeBlockNode` and top-level `MarkdownRender` both accept `codeBlockOptions`; registered theme names use `darkTheme` / `lightTheme`, with `themes` as the `[dark, light]` preload pair.
@@ -94,9 +94,9 @@ This approach ensures that Tailwind includes all the utility classes used by mar
 To enable all features at once:
 
 ```bash
-pnpm add stream-diffs mermaid @terrastruct/d2 katex
+pnpm add stream-diffs mermaid @d2lang/d2 katex
 # or
-npm install stream-diffs mermaid @terrastruct/d2 katex
+npm install stream-diffs mermaid @d2lang/d2 katex
 ```
 
 ### Feature Details
@@ -142,7 +142,7 @@ pnpm add mermaid
 For rendering D2 diagrams:
 
 ```bash
-pnpm add @terrastruct/d2
+pnpm add @d2lang/d2
 ```
 
 #### KaTeX Math Rendering

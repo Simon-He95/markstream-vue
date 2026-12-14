@@ -283,7 +283,7 @@ function ensureOptionalPeersAbsent() {
   for (const pkg of [
     'mermaid',
     'katex',
-    '@terrastruct/d2',
+    '@d2lang/d2',
     '@antv/infographic',
     'stream-diffs',
     'vue-i18n',
@@ -414,7 +414,7 @@ try {
   if (installOptionalPeers) {
     Object.assign(smokePackage.dependencies, {
       '@antv/infographic': '^0.2.3',
-      '@terrastruct/d2': '>=0.1.33',
+      '@d2lang/d2': '>=0.1.33',
       'katex': '>=0.16.22',
       'mermaid': '>=11',
       'stream-diffs': '>=0.0.2',

@@ -27,7 +27,7 @@ Optional renderer features are peer dependencies. Install only the features used
 | Enhanced code blocks | `stream-diffs` |
 | Mermaid diagrams | `mermaid` |
 | KaTeX math | `katex` |
-| D2 diagrams | `@terrastruct/d2` |
+| D2 diagrams | `@d2lang/d2` |
 | Infographic blocks | `@antv/infographic` |
 
 Enhanced code blocks resolve to `stream-diffs` automatically. Direct `CodeBlockNode` and top-level `NodeRenderer` both accept the shared `codeBlockOptions` / `CodeBlockOptions` contract; `maxHeight` and the single symmetric `padding` value use numeric CSS pixels. Use `codeBlockProps` for header and toolbar controls. Markstream keeps theme, code/language, streaming state, header, mounting, reveal, and disposal host-owned. Themes are registered names and `themes` is the `[dark, light]` pair. An old Monaco JSON theme is not accepted directly: first convert it to a Shiki `ThemeRegistration`, then call `registerCustomTheme(name, loader)` from `stream-diffs/pierre`; see the [coordinated 2.0 family migration guide](https://markstream.simonhe.me/guide/migration-2-0).

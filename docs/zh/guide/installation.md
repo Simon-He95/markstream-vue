@@ -29,7 +29,7 @@ yarn add markstream-vue
 |------|---------|---------|
 | 增强代码块与 diff（推荐） | `stream-diffs` | 需要复制、预览、展开、字体控制、语法高亮和 File/Diff surface |
 | Mermaid 图表 | `mermaid` | 渲染 `mermaid` fenced code block |
-| D2 图表 | `@terrastruct/d2` | 渲染 `d2` / `d2lang` fenced code block |
+| D2 图表 | `@d2lang/d2` | 渲染 `d2` / `d2lang` fenced code block |
 | KaTeX 数学公式 | `katex` | 行内或块级公式 |
 | Infographic 图表 | `@antv/infographic` | 渲染 `infographic` fenced code block；还需要配置 `setInfographicLoader` |
 
@@ -56,13 +56,13 @@ pnpm add markstream-vue stream-diffs mermaid katex
 ### 图表型内容较多
 
 ```bash
-pnpm add markstream-vue mermaid @terrastruct/d2 katex
+pnpm add markstream-vue mermaid @d2lang/d2 katex
 ```
 
 ### 一次性全开
 
 ```bash
-pnpm add markstream-vue stream-diffs mermaid @terrastruct/d2 katex @antv/infographic
+pnpm add markstream-vue stream-diffs mermaid @d2lang/d2 katex @antv/infographic
 ```
 
 Infographic 是显式 opt-in 能力。安装 `@antv/infographic` 后，按 [AntV Infographic](/zh/guide/infographic) 配置 `setInfographicLoader`。
@@ -93,7 +93,7 @@ import 'markstream-vue/index.css'
 import 'katex/dist/katex.min.css'
 ```
 
-`stream-diffs`、`mermaid` 和 `@terrastruct/d2` 不需要再从本包额外引入 CSS。
+`stream-diffs`、`mermaid` 和 `@d2lang/d2` 不需要再从本包额外引入 CSS。
 
 ## 5. 功能加载器（只在 CDN 或自定义控制时需要）
 

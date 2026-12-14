@@ -302,7 +302,7 @@ export function Heading(props: ComponentProps<typeof HeadingNode>) {
 
 ### D2BlockNode
 
-需 @terrastruct/d2。支持源码/预览/复制/导出/折叠；maxHeight=500px，渐进渲染显式启用，interval=400ms，主题 id 转发 D2。
+需 @d2lang/d2。支持源码/预览/复制/导出/折叠；maxHeight=500px，渐进渲染显式启用，interval=400ms，主题 id 转发 D2。
 
 | 参数 | 类型 | 必需 |
 | --- | --- | --- |

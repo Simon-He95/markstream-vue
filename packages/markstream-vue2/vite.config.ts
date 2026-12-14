@@ -147,9 +147,9 @@ export default defineConfig(({ mode }) => {
             return true
           if (/node_modules\/stream-diffs(?:\/|$)/.test(id))
             return true
-          if (id === '@terrastruct/d2' || id.startsWith('@terrastruct/d2/'))
+          if (id === '@d2lang/d2' || id.startsWith('@d2lang/d2/'))
             return true
-          if (/node_modules\/@terrastruct\/d2(?:\/|$)/.test(id))
+          if (/node_modules\/@d2lang\/d2(?:\/|$)/.test(id))
             return true
           if (id === '@floating-ui/dom' || id.startsWith('@floating-ui/dom/'))
             return true
@@ -170,7 +170,7 @@ export default defineConfig(({ mode }) => {
             'stream-markdown-parser',
             'markstream-core',
             '@antv/infographic',
-            '@terrastruct/d2',
+            '@d2lang/d2',
             '@floating-ui/dom',
             'shiki',
           ].includes(id)

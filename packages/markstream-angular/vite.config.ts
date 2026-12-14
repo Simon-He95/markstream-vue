@@ -46,7 +46,7 @@ export default defineConfig(({ mode }) => ({
         '@antv/infographic',
         '@angular/common',
         '@angular/core',
-        '@terrastruct/d2',
+        '@d2lang/d2',
         'katex',
         'katex/contrib/mhchem',
         'katex/dist/contrib/mhchem',

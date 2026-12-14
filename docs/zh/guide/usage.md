@@ -149,7 +149,7 @@ const final = false
 
 - `CodeBlockNode` — 增强的 File/FileDiff 代码块（需要安装 `stream-diffs`）。
 - `MermaidBlockNode` — 需要 `mermaid` ≥ 11（无需额外 CSS）。
-- `D2BlockNode` — 需要 `@terrastruct/d2`（无需额外 CSS）。
+- `D2BlockNode` — 需要 `@d2lang/d2`（无需额外 CSS）。
 - `ImageNode` — 通过 `click`/`load`/`error` 事件接管图片预览。
 
 ## 样式提醒

@@ -287,7 +287,7 @@ when render-code-blocks-as-pre is enabled.
 client -> server: request
 server -> client: response
 \`\`\``,
-    peers: ['@terrastruct/d2'],
+    peers: ['@d2lang/d2'],
     heavy: true,
     guide: '/guide/d2',
     tags: ['extension', 'streaming', 'ssr-fallback'],

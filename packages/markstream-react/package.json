@@ -94,7 +94,7 @@
   },
   "peerDependencies": {
     "@antv/infographic": "^0.2.3",
-    "@terrastruct/d2": ">=0.1.33",
+    "@d2lang/d2": ">=0.1.33",
     "katex": ">=0.16.22",
     "mermaid": ">=11",
     "react": ">=18",
@@ -105,7 +105,7 @@
     "@antv/infographic": {
       "optional": true
     },
-    "@terrastruct/d2": {
+    "@d2lang/d2": {
       "optional": true
     },
     "katex": {

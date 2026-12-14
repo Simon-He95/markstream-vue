@@ -33,7 +33,7 @@ Optional heavy renderers stay as peer dependencies, matching the Vue and React p
 Plain Markdown does not require these packages:
 
 ```bash
-pnpm add katex mermaid stream-diffs @terrastruct/d2 @antv/infographic
+pnpm add katex mermaid stream-diffs @d2lang/d2 @antv/infographic
 ```
 
 `stream-diffs` powers the enhanced code blocks (smaller runtime, no `monaco-editor`).

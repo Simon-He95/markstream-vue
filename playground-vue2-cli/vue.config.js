@@ -135,7 +135,7 @@ setAliasIfExists(alias, '@floating-ui/utils/dom$', floatingUiUtilsRoot ? path.jo
 
 // The CLI demo does not need the full D2 runtime. Use a tiny shim so the
 // optional peer still degrades to source view instead of failing the build.
-setAliasIfExists(alias, '@terrastruct/d2$', path.resolve(__dirname, 'shims/optional-d2.cjs'))
+setAliasIfExists(alias, '@d2lang/d2$', path.resolve(__dirname, 'shims/optional-d2.cjs'))
 
 // Third-party packages that rely on `exports` subpaths (optional features).
 setAliasIfResolved(alias, '@antv/infographic/jsx-runtime', '@antv/infographic/jsx-runtime')

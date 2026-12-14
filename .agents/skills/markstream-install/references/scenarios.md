@@ -19,7 +19,7 @@ Peer sets are package-specific. Confirm the selected package's current `peerDepe
 |---------|-------|---------------|
 | Enhanced File/Diff and diff code blocks | `stream-diffs` | All packages |
 | Mermaid | `mermaid` | All renderer packages |
-| D2 | `@terrastruct/d2` | All renderer packages |
+| D2 | `@d2lang/d2` | All renderer packages |
 | KaTeX math | `katex` | All renderer packages |
 | Infographic blocks | `@antv/infographic` | All renderer packages; Vue 3 also requires `setInfographicLoader(...)` |
 

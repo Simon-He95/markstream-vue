@@ -103,7 +103,7 @@ export default defineConfig(({ mode }) => {
           'stream-markdown-parser',
           'markstream-core',
           '@antv/infographic',
-          '@terrastruct/d2',
+          '@d2lang/d2',
           '@floating-ui/dom',
         ],
         output: {

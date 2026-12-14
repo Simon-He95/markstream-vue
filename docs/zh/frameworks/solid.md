@@ -68,7 +68,7 @@ export function Message(props: { content: string, done: boolean }) {
 | `stream-diffs` | 增强代码块和 diff；加载期间使用原生 pre |
 | `katex` | 数学渲染，同时引入 `katex/dist/katex.min.css` |
 | `mermaid` | Mermaid 图表 |
-| `@terrastruct/d2` | D2 图表 |
+| `@d2lang/d2` | D2 图表 |
 | `@antv/infographic` | infographic，通过 `enableInfographic` 启用 |
 
 普通 Markdown 不要求这些 peers。显式引入一份 renderer CSS；也提供像素和 Tailwind CSS 入口。

@@ -37,7 +37,7 @@ markstream-react 通过可选的对等依赖支持各种功能。只安装你需
 |---------|------------------|-----------------|
 | 增强代码块（推荐） | `stream-diffs` | `pnpm add stream-diffs` |
 | Mermaid 图表 | `mermaid` | `pnpm add mermaid` |
-| D2 图表 | `@terrastruct/d2` | `pnpm add @terrastruct/d2` |
+| D2 图表 | `@d2lang/d2` | `pnpm add @d2lang/d2` |
 | 数学公式渲染（KaTeX） | `katex` | `pnpm add katex` |
 
 增强代码块使用可选的对等依赖 `stream-diffs`。未安装时会回退渲染普通 `<pre>`。直接 `CodeBlockNode` 与顶层 `MarkdownRender` 都接收 `codeBlockOptions`；已注册的主题名称通过 `darkTheme` / `lightTheme` 传入，`themes` 是用于预加载的 `[dark, light]` 对。
@@ -94,9 +94,9 @@ module.exports = {
 一次性启用所有功能：
 
 ```bash
-pnpm add stream-diffs mermaid @terrastruct/d2 katex
+pnpm add stream-diffs mermaid @d2lang/d2 katex
 # 或
-npm install stream-diffs mermaid @terrastruct/d2 katex
+npm install stream-diffs mermaid @d2lang/d2 katex
 ```
 
 ### 功能详情
@@ -142,7 +142,7 @@ pnpm add mermaid
 渲染 D2 图表：
 
 ```bash
-pnpm add @terrastruct/d2
+pnpm add @d2lang/d2
 ```
 
 #### KaTeX 数学公式渲染

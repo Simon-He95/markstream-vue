@@ -76,7 +76,7 @@ codeBlock?.startEditing().then(() => codeBlock?.stopEditing('complete'))
 
 `mermaidProps`, `d2Props` and `infographicProps` control the corresponding source/preview toolbars. Mermaid and infographic support zoom/pan/fullscreen; all three provide copy, SVG export and collapse. Mermaid copy/export/modal/mode events are cancelable. Stream updates retain the previous preview until a new one is ready, and canceled work cannot replace newer output.
 
-Install optional peers as needed: `stream-diffs` for enhanced code/diffs, `katex` plus `katex/dist/katex.min.css` for math, `mermaid`, `@terrastruct/d2`, or `@antv/infographic`. Enable infographic before mounting with `enableInfographic(() => import('@antv/infographic'))`. Worker clients, CDN helpers and worker subpaths are exported; host-owned highlighting pools use `setStreamDiffsWorkerPool`.
+Install optional peers as needed: `stream-diffs` for enhanced code/diffs, `katex` plus `katex/dist/katex.min.css` for math, `mermaid`, `@d2lang/d2`, or `@antv/infographic`. Enable infographic before mounting with `enableInfographic(() => import('@antv/infographic'))`. Worker clients, CDN helpers and worker subpaths are exported; host-owned highlighting pools use `setStreamDiffsWorkerPool`.
 
 ## Custom components and scoped configuration
 

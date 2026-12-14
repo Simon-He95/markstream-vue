@@ -60,7 +60,7 @@ export default defineConfig({
       { find: /^markstream-core$/, replacement: resolve(import.meta.dirname, '../packages/markstream-core/src/index.ts') },
       { find: /^@antv\/infographic$/, replacement: resolve(import.meta.dirname, '../node_modules/@antv/infographic/dist/infographic.min.js') },
     ],
-    dedupe: ['solid-js', 'vue', 'katex', 'mermaid', 'stream-diffs', '@antv/infographic', '@terrastruct/d2'],
+    dedupe: ['solid-js', 'vue', 'katex', 'mermaid', 'stream-diffs', '@antv/infographic', '@d2lang/d2'],
   },
   // The editing demo lazy-imports the Pierre editor from `stream-diffs`.
   // Pre-bundle it so its CommonJS dependencies resolve with a default export.

@@ -1819,7 +1819,7 @@ async function D2BlockNodeAsync() {
   }
   catch (e) {
     console.warn(
-      '[markstream-vue2] Optional peer dependencies for D2BlockNode are missing. Falling back to preformatted code rendering. To enable D2 rendering, please install \"@terrastruct/d2\".',
+      '[markstream-vue2] Optional peer dependencies for D2BlockNode are missing. Falling back to preformatted code rendering. To enable D2 rendering, please install \"@d2lang/d2\".',
       e,
     )
     return PreCodeNode

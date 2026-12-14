@@ -40,7 +40,7 @@ import 'katex/dist/katex.min.css'
 | 增强代码块（推荐） | `stream-diffs` |
 | Mermaid 图表 | `mermaid` |
 | KaTeX 数学公式 | `katex` |
-| D2 图表 | `@terrastruct/d2` |
+| D2 图表 | `@d2lang/d2` |
 | AntV infographic block | `@antv/infographic` |
 
 增强代码块使用可选的对等依赖 `stream-diffs`。未安装时会回退渲染普通 `<pre>`。直接 `CodeBlockNode` props 与顶层 renderer props 都接收 `codeBlockOptions`；主题使用已注册名称和 `[dark, light]` `themes` 对。
@@ -48,7 +48,7 @@ import 'katex/dist/katex.min.css'
 一次性安装：
 
 ```bash
-pnpm add stream-diffs mermaid katex @terrastruct/d2 @antv/infographic
+pnpm add stream-diffs mermaid katex @d2lang/d2 @antv/infographic
 ```
 
 ## 可选 Worker

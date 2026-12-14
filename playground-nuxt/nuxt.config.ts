@@ -36,7 +36,7 @@ export default defineNuxtConfig({
       include: [
         '@antv/infographic',
         '@floating-ui/dom',
-        '@terrastruct/d2',
+        '@d2lang/d2',
         'katex',
         'katex/dist/contrib/mhchem',
         'mermaid',

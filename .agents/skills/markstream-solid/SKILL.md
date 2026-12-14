@@ -11,7 +11,7 @@ Read the [Solid guide](https://markstream.simonhe.me/guide/solid) for setup and 
 
 1. Detect `solid-js` / `@solidjs/start` in the host. TSX alone does not imply React. Require Solid 1.9 and the Solid compiler; SolidStart owns its compiler setup.
 2. While the package is a workspace preview, build and pack the parser, core and Solid packages together. For npm releases, use the package's declared dependency versions; never substitute an older published core/parser for the workspace build.
-3. Add only required peers: `katex`, `mermaid`, `stream-diffs`, `@terrastruct/d2` or `@antv/infographic`. Math also requires `katex/dist/katex.min.css`.
+3. Add only required peers: `katex`, `mermaid`, `stream-diffs`, `@d2lang/d2` or `@antv/infographic`. Math also requires `katex/dist/katex.min.css`.
 4. Load resets before exactly one `markstream-solid/index.css`, `index.px.css` or `index.tailwind.css`. Use `.markstream-solid` around standalone basic nodes.
 5. Keep props reactive: read `props.content` in JSX/accessors. Avoid destructuring reactive props or treating signals as Vue refs.
 

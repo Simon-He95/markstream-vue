@@ -70,12 +70,12 @@ const symptomCards: SymptomCardData[] = [
     },
     causes: {
       en: [
-        'Peer package (mermaid, @terrastruct/d2) not installed',
+        'Peer package (mermaid, @d2lang/d2) not installed',
         'Worker or SSR boundary blocks browser-only rendering',
         'Fence is still unclosed while the stream is running',
       ],
       zh: [
-        'mermaid、@terrastruct/d2 等 peer 没有安装',
+        'mermaid、@d2lang/d2 等 peer 没有安装',
         'worker 或 SSR 边界挡住了浏览器端渲染',
         '流式进行中 fence 还没有闭合',
       ],
@@ -271,7 +271,7 @@ function buildIssueTemplate(): string {
         '- markstream-vue 版本：<!-- 运行 `pnpm list markstream-vue` 并粘贴输出 -->',
         '- Vue 版本：<!-- 如 3.5.x -->',
         '- 框架 / 构建方式：<!-- 纯 Vue、Nuxt、VitePress 文档、Vite、Webpack… -->',
-        '- 已安装的可选 peers：<!-- mermaid / katex / stream-diffs / @terrastruct/d2 / 无 -->',
+        '- 已安装的可选 peers：<!-- mermaid / katex / stream-diffs / @d2lang/d2 / 无 -->',
         '- 是否使用 Tailwind / UnoCSS：<!-- 是 / 否 -->',
         '- 是否涉及 SSR：<!-- 是 / 否 -->',
         '',
@@ -302,7 +302,7 @@ function buildIssueTemplate(): string {
         '- markstream-vue version: <!-- run `pnpm list markstream-vue` and paste the output -->',
         '- Vue version: <!-- e.g. 3.5.x -->',
         '- Framework / build setup: <!-- plain Vue, Nuxt, VitePress docs, Vite, Webpack... -->',
-        '- Optional peers installed: <!-- mermaid / katex / stream-diffs / @terrastruct/d2 / none -->',
+        '- Optional peers installed: <!-- mermaid / katex / stream-diffs / @d2lang/d2 / none -->',
         '- Tailwind or UnoCSS involved: <!-- yes / no -->',
         '- SSR involved: <!-- yes / no -->',
         '',

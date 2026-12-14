@@ -68,7 +68,7 @@ Keep prop reads in JSX/accessors. See [installation and compiler setup](/guide/s
 | `stream-diffs` | Enhanced code blocks and diffs; native pre fallback while loading |
 | `katex` | Math, with `katex/dist/katex.min.css` |
 | `mermaid` | Mermaid diagrams |
-| `@terrastruct/d2` | D2 diagrams |
+| `@d2lang/d2` | D2 diagrams |
 | `@antv/infographic` | Infographic blocks, enabled through `enableInfographic` |
 
 Plain Markdown requires none of these optional peers. Import one renderer stylesheet explicitly; pixel and Tailwind CSS entries are available.

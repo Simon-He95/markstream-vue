@@ -11,10 +11,10 @@
   },
   "dependencies": {
     "@antv/infographic": "^0.2.19",
+    "@d2lang/d2": ">=0.1.33",
     "@iconify-json/carbon": "^1.2.24",
     "@iconify/vue": "^5.0.1",
     "@tailwindcss/typography": "^0.5.20",
-    "@terrastruct/d2": ">=0.1.33",
     "@vueuse/core": "^13.9.0",
     "drauu": "^1.0.0",
     "katex": "^0.16.47",

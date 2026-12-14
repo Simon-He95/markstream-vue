@@ -32,7 +32,7 @@ Then continue with [Quick Start](/guide/quick-start) if you only need basic Mark
 |------------|----------|------------------|
 | Enhanced code blocks and diffs (recommended) | `stream-diffs` | Copy/preview/expand controls, syntax highlighting, and File/Diff surfaces |
 | Mermaid diagrams | `mermaid` | Fenced `mermaid` blocks |
-| D2 diagrams | `@terrastruct/d2` | Fenced `d2` or `d2lang` blocks |
+| D2 diagrams | `@d2lang/d2` | Fenced `d2` or `d2lang` blocks |
 | KaTeX math | `katex` | Inline or block math rendering |
 | Infographic blocks | `@antv/infographic` | Fenced `infographic` blocks; also configure `setInfographicLoader` |
 
@@ -59,13 +59,13 @@ Then follow [AI Chat & Streaming](/guide/ai-chat-streaming) for `mode="chat"`, `
 ### Diagram-heavy content
 
 ```bash
-pnpm add markstream-vue mermaid @terrastruct/d2 katex
+pnpm add markstream-vue mermaid @d2lang/d2 katex
 ```
 
 ### Everything enabled
 
 ```bash
-pnpm add markstream-vue stream-diffs mermaid @terrastruct/d2 katex @antv/infographic
+pnpm add markstream-vue stream-diffs mermaid @d2lang/d2 katex @antv/infographic
 ```
 
 Infographic rendering is explicit opt-in. After installing `@antv/infographic`, follow [AntV Infographic](/guide/infographic) to configure `setInfographicLoader`.
@@ -96,7 +96,7 @@ Also import KaTeX CSS when you use math:
 import 'katex/dist/katex.min.css'
 ```
 
-`stream-diffs`, `mermaid`, and `@terrastruct/d2` do not need extra CSS imports from this package.
+`stream-diffs`, `mermaid`, and `@d2lang/d2` do not need extra CSS imports from this package.
 
 ## 5. Optional loaders (only for CDN or custom control)
 

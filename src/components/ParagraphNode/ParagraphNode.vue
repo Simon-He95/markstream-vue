@@ -495,6 +495,8 @@ const processedChildren = computed<ProcessedParagraphChild[]>((previousEntries) 
   }
   return result
 })
+
+/* eslint-disable vue/no-useless-template-attributes -- Vue compiles v-memo on the v-for fragment. */
 </script>
 
 <template>
@@ -504,14 +506,12 @@ const processedChildren = computed<ProcessedParagraphChild[]>((previousEntries) 
       class="text-node"
       :custom-id="props.customId"
     >{{ plainTextContent }}</span>
-    <!-- eslint-disable vue/no-useless-template-attributes -- Vue compiles v-memo on the v-for fragment. -->
     <template
       v-for="(item, index) in processedChildren"
       v-else
       :key="index"
       v-memo="[item, renderContext]"
     >
-      <!-- eslint-enable vue/no-useless-template-attributes -->
       <template v-if="isMediaOnly && isWhitespaceText(item.originalChild)">
         {{ String((item.originalChild as any).content ?? '') }}
       </template>

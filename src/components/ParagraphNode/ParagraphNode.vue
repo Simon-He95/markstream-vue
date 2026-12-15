@@ -4,6 +4,7 @@ import type { ComputedRef } from 'vue'
 import type { NodeRendererProps } from '../../types/node-renderer-props'
 import { getPlainTextContent } from 'markstream-core'
 import { computed, getCurrentScope, inject } from 'vue'
+import { extendedTextParagraphs } from '../../utils/extendParagraph'
 import { getCustomNodeAttrs, getHtmlTagFromContent, shouldRenderUnknownHtmlTagAsText } from '../../utils/htmlRenderer'
 import { getCachedCustomHtmlTagsSet, getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
@@ -412,7 +413,15 @@ function setPreviousChildCacheEntry(index: number, entry: CachedProcessedChild |
   previousChildCache[index] = entry
 }
 
-const processedChildren = computed(() => {
+const isMediaOnly = computed(() => paragraphChildrenState.value.isMediaOnly)
+const renderContext = computed(() => [
+  props.customId,
+  getResolvedCustomHtmlTags(),
+  isMediaOnly.value,
+  Object.keys(overrides.value).length ? getNestedRendererProps() : null,
+])
+
+const processedChildren = computed<ProcessedParagraphChild[]>((previousEntries) => {
   const children = paragraphChildrenState.value.children
   const len = children.length
   const keyPrefix = props.indexKey || 'paragraph'
@@ -448,6 +457,16 @@ const processedChildren = computed(() => {
 
   const sameContext = updateCacheState(len, ctx)
 
+  // Keep the tail in the same keyed list when later markup turns it into a prefix.
+  if (sameContext && extendedTextParagraphs.has(props.node) && !Object.keys(activeOverrides).length
+    && previousEntries?.length === len && previousEntries[len - 1]?.component === TextNode
+    && previousEntries.every((entry, i) => i === len - 1 || entry.originalChild === children[i])) {
+    const entries = previousEntries.slice()
+    const tail = children[len - 1]!
+    entries[len - 1] = { ...entries[len - 1]!, child: tail, originalChild: tail }
+    return entries
+  }
+
   const result: ProcessedParagraphChild[] = []
   for (let index = 0; index < len; index++) {
     const child = children[index]!
@@ -476,6 +495,8 @@ const processedChildren = computed(() => {
   }
   return result
 })
+
+/* eslint-disable vue/no-useless-template-attributes -- Vue compiles v-memo on the v-for fragment. */
 </script>
 
 <template>
@@ -486,11 +507,12 @@ const processedChildren = computed(() => {
       :custom-id="props.customId"
     >{{ plainTextContent }}</span>
     <template
-      v-for="item in processedChildren"
+      v-for="(item, index) in processedChildren"
       v-else
-      :key="item.key"
+      :key="index"
+      v-memo="[item, renderContext]"
     >
-      <template v-if="paragraphChildrenState.isMediaOnly && isWhitespaceText(item.originalChild)">
+      <template v-if="isMediaOnly && isWhitespaceText(item.originalChild)">
         {{ String((item.originalChild as any).content ?? '') }}
       </template>
       <component

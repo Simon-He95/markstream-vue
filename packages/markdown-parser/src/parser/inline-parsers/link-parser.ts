@@ -29,21 +29,6 @@ function getAttrValue(attrs: AttrTuple[], name: string): string | undefined {
   return undefined
 }
 
-function normalizeLinkAttrs(
-  attrs: AttrTuple[],
-  href: string,
-  title: string | null,
-): AttrTuple[] {
-  const normalized = attrs.slice()
-
-  if (!getAttrValue(normalized, 'href'))
-    normalized.push(['href', href])
-  if (title != null && !getAttrValue(normalized, 'title'))
-    normalized.push(['title', title])
-
-  return normalized
-}
-
 export function parseLinkToken(
   tokens: MarkdownToken[],
   startIndex: number,
@@ -54,11 +39,14 @@ export function parseLinkToken(
   nextIndex: number
 } {
   const openToken = tokens[startIndex]
-  const attrsTuple = toAttrsTuple(openToken.attrs)
-  const href = String(getAttrValue(attrsTuple, 'href') ?? '')
-  const _title = getAttrValue(attrsTuple, 'title')
+  const normalizedAttrs = toAttrsTuple(openToken.attrs)
+  const href = String(getAttrValue(normalizedAttrs, 'href') ?? '')
+  const _title = getAttrValue(normalizedAttrs, 'title')
   const title = _title == null ? null : String(_title)
-  const normalizedAttrs = normalizeLinkAttrs(attrsTuple, href, title)
+  if (!href)
+    normalizedAttrs.push(['href', href])
+  if (title === '')
+    normalizedAttrs.push(['title', title])
 
   let i = startIndex + 1
   const linkTokens: MarkdownToken[] = []

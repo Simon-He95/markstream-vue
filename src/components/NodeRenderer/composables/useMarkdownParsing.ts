@@ -16,6 +16,7 @@ import {
 } from 'stream-markdown-parser'
 import { computed, getCurrentInstance, inject, markRaw, onScopeDispose, ref, watch } from 'vue'
 import { getCustomCodeLanguageComponent } from '../../../utils/customCodeLanguageComponent'
+import { extendParagraph } from '../../../utils/extendParagraph'
 import { isReservedNodeComponentKey } from '../../../utils/nodeComponents'
 
 type RendererParseOptions = NonNullable<NodeRendererProps['parseOptions']>
@@ -834,6 +835,10 @@ function createGlobalReferenceScanner(): GlobalReferenceScanner {
 
 function hasRegisteredMarkdownPlugins(md: MarkdownIt) {
   return Number((md as unknown as Record<string, unknown>).__markstreamRegisteredPluginCount ?? 0) > 0
+}
+
+function parserRules(md: MarkdownIt) {
+  return [md.core.ruler, md.block.ruler, md.inline.ruler, md.inline.ruler2].map(ruler => ruler.getRules(''))
 }
 
 function hasCustomParserExtensions(md: MarkdownIt) {
@@ -2144,7 +2149,14 @@ export function useMarkdownParsing(
   createChunkParser?: CreateChunkParser,
 ): MarkdownParsingState {
   let defaultMd: MarkdownIt | null = null
-  const getDefaultMd = () => (defaultMd ??= getMarkdown(options.instanceMsgId))
+  let defaultRules: ReturnType<typeof parserRules>
+  function getDefaultMd() {
+    if (!defaultMd) {
+      defaultMd = getMarkdown(options.instanceMsgId)
+      defaultRules = parserRules(defaultMd)
+    }
+    return defaultMd
+  }
   const customTagCache = new Map<string, MarkdownIt>()
   const smoothStreamingEnabled = options.smoothStreamingEnabled ?? computed(() => false)
   const contentToParse = ref(options.renderContent.value)
@@ -2557,6 +2569,7 @@ export function useMarkdownParsing(
       ? {}
       : undefined
     const parserHasCustomExtensions = hasCustomParserExtensions(md)
+      || (md === defaultMd && parserRules(md).some((rules, i) => rules !== defaultRules[i]))
     // Custom-boundary nodes are isolated via deep clone before exposure, so the
     // parser's internal structured-stream cache can never be polluted by caller
     // mutations and remains enabled even when customComponents are registered.
@@ -2575,8 +2588,7 @@ export function useMarkdownParsing(
       || (chunkSession.source === previousContent
         ? contentExtendsPrevious
         : isPrefixExtension(chunkSession.source, content))
-    const useChunkParser = createChunkParser
-      && parseOptionsForCall.final !== true
+    const defaultStream = parseOptionsForCall.final !== true
       && parseOptionsForCall.streamParse === true
       && !props.customMarkdownIt
       && !parserHasCustomExtensions
@@ -2584,12 +2596,19 @@ export function useMarkdownParsing(
       && reuseStableTopLevelNodes
       && !collectPerformanceMetrics
       && Object.keys(mergedParseOptions.value).every(key => key === 'streamParse' || key === 'final')
-      && chunkSourceMatches
+
+    const extendedParagraph = defaultStream && !createChunkParser && canReuseParsedNodes
+      && currentParserCacheSemanticKey === previousParserCacheSemanticKey
+      ? extendParagraph(previousParsedNodes, previousContent, content)
+      : undefined
 
     let patch: ChunkPatch | undefined
     let nextParsed: ParsedNode[]
     let rawParserReusePrefix = 0
-    if (useChunkParser) {
+    if (extendedParagraph) {
+      nextParsed = [extendedParagraph]
+    }
+    else if (createChunkParser && defaultStream && chunkSourceMatches) {
       // The patch is relative to the last snapshot this session published to Vue.
       if (!canReuseParsedNodes || chunkSession?.source !== previousContent || chunkSession.md !== md)
         discardChunkSession()
@@ -2612,6 +2631,9 @@ export function useMarkdownParsing(
       nextParsed = parseMarkdownToStructure(content, md, parseOptionsForCall)
       rawParserReusePrefix = Number(mdState.__markstreamLastReusePrefixCount) || 0
     }
+    // The parser installs its fragment reference rule on first use.
+    if (md === defaultMd && !parserHasCustomExtensions && !extendedParagraph)
+      defaultRules = parserRules(md)
     const stablePatch = patch && patch.start > 0 ? patch : undefined
     const reuseStart = collectPerformanceMetrics
       ? getNow()
@@ -2645,7 +2667,11 @@ export function useMarkdownParsing(
 
     const isFinalCommit = options.effectiveFinal.value === true || parseOptionsForCall.final === true
 
-    if (canReuseParsedNodes) {
+    if (extendedParagraph) {
+      parsed = nextParsed
+      primeStartIndex = 1
+    }
+    else if (canReuseParsedNodes) {
       const hasCustomHtmlTags = (mergedParseOptions.value.customHtmlTags?.length ?? 0) > 0
       const allowBasePrefixHandoff = !patch
         && !props.customMarkdownIt

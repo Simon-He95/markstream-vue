@@ -1,4 +1,4 @@
-import type { MarkdownToken, ParsedNode, ParseOptions, SuperscriptNode } from '../../types'
+import type { MarkdownToken, ParseOptions, SuperscriptNode } from '../../types'
 import type { ParseInlineTokensFn } from './inline-parser-types'
 import { collectDelimitedInlineTokens } from './token-range'
 
@@ -11,11 +11,10 @@ export function parseSuperscriptToken(
   node: SuperscriptNode
   nextIndex: number
 } {
-  const children: ParsedNode[] = []
   const { content: supText, innerTokens, nextIndex } = collectDelimitedInlineTokens(tokens, startIndex, 'sup_close')
 
   // Parse inner tokens to handle nested elements
-  children.push(...parseInlineTokens(innerTokens, undefined, undefined, options))
+  const children = parseInlineTokens(innerTokens, undefined, undefined, options)
 
   const node: SuperscriptNode = {
     type: 'superscript',

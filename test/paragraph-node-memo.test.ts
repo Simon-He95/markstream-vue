@@ -3,6 +3,7 @@
  */
 
 import { mount } from '@vue/test-utils'
+import { getMarkdown, parseMarkdownToStructure } from 'stream-markdown-parser'
 import { afterEach, describe, expect, it } from 'vitest'
 import { defineComponent, h } from 'vue'
 import NodeRenderer from '../src/components/NodeRenderer'
@@ -48,6 +49,58 @@ describe('paragraph child memo', () => {
     expect(updatedTextNodes[0].props('node')).toBe(stableNodeProp)
     expect(updatedTextNodes[1].props('node')).not.toBe(tailNodeProp)
     expect(updatedTextNodes[1].props('node')).toMatchObject(nextTail)
+  })
+
+  it('keeps the formatted prefix and text element mounted through appends and finalization', async () => {
+    const content = '**Vue** and *text* 组'
+    const wrapper = mount(NodeRenderer, {
+      props: { content, final: false, smoothStreaming: false, fade: false, batchRendering: false },
+    })
+    try {
+      await flushAll()
+      const strong = wrapper.get('strong').element
+      const tail = wrapper.get('p').element.lastElementChild
+      for (const suffix of ['件', '件 more words', '件 more words123']) {
+        await wrapper.setProps({ content: content + suffix })
+        await flushAll()
+        expect(wrapper.get('strong').element).toBe(strong)
+        expect(wrapper.get('p').element.lastElementChild).toBe(tail)
+        expect(wrapper.get('p').text()).toBe(`Vue and text 组${suffix}`)
+      }
+      await wrapper.setProps({ content: `${content}件 more words123 **done**`, final: true })
+      await flushAll()
+      expect(wrapper.get('strong').element).toBe(strong)
+      expect(tail?.parentElement).toBe(wrapper.get('p').element)
+      expect(wrapper.get('p').text()).toBe('Vue and text 组件 more words123 done')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('preserves the focused link when text overrides are added and removed', async () => {
+    const [node] = parseMarkdownToStructure('[link](https://example.com) **Vue** word', getMarkdown())
+    const wrapper = mount(ParagraphNode, {
+      attachTo: document.body,
+      props: { node, customId },
+    })
+    try {
+      await flushAll()
+      const link = wrapper.get('a').element
+      link.focus()
+      expect(document.activeElement).toBe(link)
+      setCustomComponents(customId, { text: () => h('i', 'override') })
+      await flushAll()
+      expect(wrapper.get('i').text()).toBe('override')
+      expect(document.activeElement).toBe(link)
+      removeCustomComponents(customId)
+      await flushAll()
+      expect(wrapper.find('i').exists()).toBe(false)
+      expect(document.activeElement).toBe(link)
+    }
+    finally {
+      wrapper.unmount()
+    }
   })
 
   it('updates a finalized image when its URL changes with the same alt text', async () => {

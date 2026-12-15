@@ -26,6 +26,22 @@ describe('parseInlineTokens dispatcher characterization', () => {
     expectTypeOf(parseInlineTokens).toEqualTypeOf<PublicParseInlineTokens>()
   })
 
+  it('builds adjacent formatted text without changing plugin tokens', () => {
+    const tokens = [
+      token('strong_open'),
+      token('text', 'Vue'),
+      token('strong_close'),
+      token('em_open'),
+      token('text', '组件'),
+      token('em_close'),
+    ]
+    deepFreeze(tokens)
+    expect(parseInlineTokens(tokens)).toEqual([
+      { type: 'strong', raw: '**Vue**', children: [{ type: 'text', content: 'Vue', raw: 'Vue', center: false }] },
+      { type: 'emphasis', raw: '*组件*', children: [{ type: 'text', content: '组件', raw: '组件', center: false }] },
+    ])
+  })
+
   it('preserves nested strong, link, code, and math order before a sentinel token', () => {
     const nodes = parseInlineTokens([
       token('strong_open', '', { tag: 'strong', markup: '**' }),

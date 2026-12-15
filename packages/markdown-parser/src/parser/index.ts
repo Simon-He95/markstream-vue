@@ -4,6 +4,7 @@ import type { DetailsBlockBoundaryRecord, HtmlStructureContext } from './html/st
 import type { LinkifyDemotionContext } from './linkifyHeuristics'
 import type { ParseContext } from './parse-context'
 import type { ParserRuntime } from './runtime'
+import { tryDirectAst } from './direct-ast'
 import { parseStandaloneHtmlDocument } from './html/source-scanner'
 import {
   combineStructuredDetailsHtmlBlocks,
@@ -854,6 +855,15 @@ export function parseMarkdownToStructure(
         return incrementalFinal
       }
       runtime.resetDocument(true)
+    }
+    if (options.final === true && !runtime.chunkUpdate && !mdState.__markstreamHasCustomParserExtensions
+      && !options.preTransformTokens && !options.postTransformTokens && !options.includeSourceMap
+      && !options.customHtmlTags?.length && !options.debug) {
+      const direct = tryDirectAst(sourceMarkdown, md)
+      if (direct) {
+        resetTopLevelTokenizerForFinalAutoParse(runtime, context)
+        return finishParsedNodes(direct, options, options.parserMetrics, reuseStartedAt)
+      }
     }
     return parseMarkdownWithContext(sourceMarkdown, context)
   }

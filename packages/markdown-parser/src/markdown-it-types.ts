@@ -39,6 +39,7 @@ export interface RuleOptions {
 export type RuleHandler = (...args: any[]) => unknown
 
 export interface RuleManager {
+  readonly version?: number
   before: (name: string, ruleName: string, fn: RuleHandler, options?: RuleOptions) => void
   after: (name: string, ruleName: string, fn: RuleHandler, options?: RuleOptions) => void
   at: (ruleName: string, fn: RuleHandler, options?: RuleOptions) => void

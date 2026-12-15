@@ -17,6 +17,7 @@ import {
   parseMarkdownToStructure,
   processTokens,
 } from './parser'
+import { registerStockParser } from './parser/direct-ast'
 import { getCachedSourceLineOffsets, getParserRuntime } from './parser/runtime'
 import { applyInlinePairs } from './plugins/inlinePairs'
 
@@ -319,6 +320,9 @@ export function getMarkdown(msgId: string = `editor-${Date.now()}`, options: Get
     const id = String(tokensAny[idx].content ?? '')
     return `<span class="reference-link" data-reference-id="${id}" role="button" tabindex="0" title="Click to view reference">${id}</span>`
   }
+
+  if (!mdState.__markstreamHasCustomParserExtensions && !Object.keys(options).length)
+    registerStockParser(md)
 
   const originalUse = md.use.bind(md)
   md.use = ((...args: Parameters<MarkdownIt['use']>) => {

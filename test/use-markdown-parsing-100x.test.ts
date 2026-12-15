@@ -123,6 +123,29 @@ describe('useMarkdownParsing 100x optimizations', () => {
     }
   })
 
+  it.each(['before parsing', 'between appends'])('runs core rules registered directly %s', (when) => {
+    const content = ref('**Vue** word')
+    const { state, scope } = createParsingHarness({ content, frameCoalescing: false })
+    try {
+      if (when === 'between appends')
+        expect(state.parsedNodes.value).toHaveLength(1)
+      state.mdInstance.value.core.ruler.push('suffix', ({ src, tokens }) => {
+        const text = tokens[1].children.find(token => token.content === 'Vue')
+        text.content = src.slice(-1)
+      })
+      expect(state.parsedNodes.value).toHaveLength(1)
+      for (const suffix of ['x', 'y']) {
+        content.value += suffix
+        expect(state.parsedNodes.value[0]).toMatchObject({
+          children: [{ type: 'strong', children: [{ content: suffix }] }, { type: 'text' }],
+        })
+      }
+    }
+    finally {
+      scope.stop()
+    }
+  })
+
   describe('leading-idle + steady-state 1/rAF burst coalescer', () => {
     it('flushes leading token synchronously (0ms), coalesces intra-frame bursts to 1/rAF, and returns cleanly to idle', () => {
       const raf = installRafHarness()

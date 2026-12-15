@@ -3,6 +3,7 @@
  */
 
 import { mount } from '@vue/test-utils'
+import { getMarkdown, parseMarkdownToStructure } from 'stream-markdown-parser'
 import { afterEach, describe, expect, it } from 'vitest'
 import { defineComponent, h } from 'vue'
 import NodeRenderer from '../src/components/NodeRenderer'
@@ -69,7 +70,33 @@ describe('paragraph child memo', () => {
       await wrapper.setProps({ content: `${content}件 more words123 **done**`, final: true })
       await flushAll()
       expect(wrapper.get('strong').element).toBe(strong)
+      expect(tail?.parentElement).toBe(wrapper.get('p').element)
       expect(wrapper.get('p').text()).toBe('Vue and text 组件 more words123 done')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('preserves the focused link when text overrides are added and removed', async () => {
+    const [node] = parseMarkdownToStructure('[link](https://example.com) **Vue** word', getMarkdown())
+    const wrapper = mount(ParagraphNode, {
+      attachTo: document.body,
+      props: { node, customId },
+    })
+    try {
+      await flushAll()
+      const link = wrapper.get('a').element
+      link.focus()
+      expect(document.activeElement).toBe(link)
+      setCustomComponents(customId, { text: () => h('i', 'override') })
+      await flushAll()
+      expect(wrapper.get('i').text()).toBe('override')
+      expect(document.activeElement).toBe(link)
+      removeCustomComponents(customId)
+      await flushAll()
+      expect(wrapper.find('i').exists()).toBe(false)
+      expect(document.activeElement).toBe(link)
     }
     finally {
       wrapper.unmount()

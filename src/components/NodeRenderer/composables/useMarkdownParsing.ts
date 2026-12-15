@@ -837,6 +837,10 @@ function hasRegisteredMarkdownPlugins(md: MarkdownIt) {
   return Number((md as unknown as Record<string, unknown>).__markstreamRegisteredPluginCount ?? 0) > 0
 }
 
+function parserRules(md: MarkdownIt) {
+  return [md.core.ruler, md.block.ruler, md.inline.ruler, md.inline.ruler2].map(ruler => ruler.getRules(''))
+}
+
 function hasCustomParserExtensions(md: MarkdownIt) {
   return (md as unknown as Record<string, unknown>).__markstreamHasCustomParserExtensions === true
     || hasRegisteredMarkdownPlugins(md)
@@ -2145,7 +2149,14 @@ export function useMarkdownParsing(
   createChunkParser?: CreateChunkParser,
 ): MarkdownParsingState {
   let defaultMd: MarkdownIt | null = null
-  const getDefaultMd = () => (defaultMd ??= getMarkdown(options.instanceMsgId))
+  let defaultRules: ReturnType<typeof parserRules>
+  function getDefaultMd() {
+    if (!defaultMd) {
+      defaultMd = getMarkdown(options.instanceMsgId)
+      defaultRules = parserRules(defaultMd)
+    }
+    return defaultMd
+  }
   const customTagCache = new Map<string, MarkdownIt>()
   const smoothStreamingEnabled = options.smoothStreamingEnabled ?? computed(() => false)
   const contentToParse = ref(options.renderContent.value)
@@ -2558,6 +2569,7 @@ export function useMarkdownParsing(
       ? {}
       : undefined
     const parserHasCustomExtensions = hasCustomParserExtensions(md)
+      || (md === defaultMd && parserRules(md).some((rules, i) => rules !== defaultRules[i]))
     // Custom-boundary nodes are isolated via deep clone before exposure, so the
     // parser's internal structured-stream cache can never be polluted by caller
     // mutations and remains enabled even when customComponents are registered.
@@ -2619,6 +2631,9 @@ export function useMarkdownParsing(
       nextParsed = parseMarkdownToStructure(content, md, parseOptionsForCall)
       rawParserReusePrefix = Number(mdState.__markstreamLastReusePrefixCount) || 0
     }
+    // The parser installs its fragment reference rule on first use.
+    if (md === defaultMd && !parserHasCustomExtensions && !extendedParagraph)
+      defaultRules = parserRules(md)
     const stablePatch = patch && patch.start > 0 ? patch : undefined
     const reuseStart = collectPerformanceMetrics
       ? getNow()

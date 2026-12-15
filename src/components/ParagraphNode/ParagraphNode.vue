@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { HtmlPolicy } from 'stream-markdown-parser'
-import type { ComputedRef, FunctionalComponent } from 'vue'
+import type { ComputedRef } from 'vue'
 import type { NodeRendererProps } from '../../types/node-renderer-props'
 import { getPlainTextContent } from 'markstream-core'
 import { computed, getCurrentScope, inject } from 'vue'
@@ -413,33 +413,16 @@ function setPreviousChildCacheEntry(index: number, entry: CachedProcessedChild |
   previousChildCache[index] = entry
 }
 
-const builtinOnly = computed(() => !mountedFinal
-  && !props.customMarkdownIt && !inheritedCustomMarkdownIt?.value
-  && !paragraphChildrenState.value.isMediaOnly && !Object.keys(overrides.value).length)
+const isMediaOnly = computed(() => paragraphChildrenState.value.isMediaOnly)
+const renderContext = computed(() => [
+  props.customId,
+  getResolvedCustomHtmlTags(),
+  isMediaOnly.value,
+  Object.keys(overrides.value).length ? getNestedRendererProps() : null,
+])
 
-const tailText = computed(() => {
+const processedChildren = computed<ProcessedParagraphChild[]>((previousEntries) => {
   const children = paragraphChildrenState.value.children
-  const index = children.length - 1
-  const child = children[index]
-  return builtinOnly.value && child?.type === 'text'
-    ? { child, key: `${props.indexKey || 'paragraph'}-${index}` }
-    : null
-})
-
-// Only parser-owned continuations guarantee immutable earlier children.
-const prefixChildren = computed<NodeChild[]>((previous) => {
-  const children = paragraphChildrenState.value.children
-  if (!tailText.value)
-    return children
-  if (extendedTextParagraphs.has(props.node) && previous?.length === children.length - 1
-    && previous.every((child, index) => child === children[index])) {
-    return previous
-  }
-  return children.slice(0, -1)
-})
-
-const processedChildren = computed(() => {
-  const children = prefixChildren.value
   const len = children.length
   const keyPrefix = props.indexKey || 'paragraph'
   const activeOverrides = overrides.value as Record<string, unknown>
@@ -474,6 +457,16 @@ const processedChildren = computed(() => {
 
   const sameContext = updateCacheState(len, ctx)
 
+  // Keep the tail in the same keyed list when later markup turns it into a prefix.
+  if (sameContext && extendedTextParagraphs.has(props.node) && !Object.keys(activeOverrides).length
+    && previousEntries?.length === len && previousEntries[len - 1]?.component === TextNode
+    && previousEntries.every((entry, i) => i === len - 1 || entry.originalChild === children[i])) {
+    const entries = previousEntries.slice()
+    const tail = children[len - 1]!
+    entries[len - 1] = { ...entries[len - 1]!, child: tail, originalChild: tail }
+    return entries
+  }
+
   const result: ProcessedParagraphChild[] = []
   for (let index = 0; index < len; index++) {
     const child = children[index]!
@@ -502,9 +495,6 @@ const processedChildren = computed(() => {
   }
   return result
 })
-
-// Keep the prefix in its own render effect so tail updates skip its VNodes.
-const BuiltinPrefix: FunctionalComponent = (_, { slots }) => slots.default?.()
 </script>
 
 <template>
@@ -514,34 +504,15 @@ const BuiltinPrefix: FunctionalComponent = (_, { slots }) => slots.default?.()
       class="text-node"
       :custom-id="props.customId"
     >{{ plainTextContent }}</span>
-    <template v-else-if="builtinOnly">
-      <BuiltinPrefix>
-        <component
-          :is="item.component"
-          v-for="item in processedChildren"
-          :key="item.key"
-          :node="item.child"
-          :index-key="item.key"
-          :custom-id="props.customId"
-          :custom-html-tags="getResolvedCustomHtmlTags()"
-          :data-markstream-reference-id="item.referenceId"
-        />
-      </BuiltinPrefix>
-      <TextNode
-        v-if="tailText"
-        :key="tailText.key"
-        :node="tailText.child as any"
-        :index-key="tailText.key"
-        :custom-id="props.customId"
-        :custom-html-tags="getResolvedCustomHtmlTags()"
-      />
-    </template>
+    <!-- eslint-disable vue/no-useless-template-attributes -- Vue compiles v-memo on the v-for fragment. -->
     <template
-      v-for="item in processedChildren"
+      v-for="(item, index) in processedChildren"
       v-else
-      :key="item.key"
+      :key="index"
+      v-memo="[item, renderContext]"
     >
-      <template v-if="paragraphChildrenState.isMediaOnly && isWhitespaceText(item.originalChild)">
+      <!-- eslint-enable vue/no-useless-template-attributes -->
+      <template v-if="isMediaOnly && isWhitespaceText(item.originalChild)">
         {{ String((item.originalChild as any).content ?? '') }}
       </template>
       <component

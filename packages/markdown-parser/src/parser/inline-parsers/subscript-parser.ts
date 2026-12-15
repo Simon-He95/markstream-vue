@@ -1,4 +1,4 @@
-import type { MarkdownToken, ParsedNode, ParseOptions, SubscriptNode } from '../../types'
+import type { MarkdownToken, ParseOptions, SubscriptNode } from '../../types'
 import type { ParseInlineTokensFn } from './inline-parser-types'
 import { collectDelimitedInlineTokens } from './token-range'
 
@@ -11,11 +11,10 @@ export function parseSubscriptToken(
   node: SubscriptNode
   nextIndex: number
 } {
-  const children: ParsedNode[] = []
   const { content: subText, innerTokens, nextIndex } = collectDelimitedInlineTokens(tokens, startIndex, 'sub_close')
 
   // Parse inner tokens to handle nested elements
-  children.push(...parseInlineTokens(innerTokens, undefined, undefined, options))
+  const children = parseInlineTokens(innerTokens, undefined, undefined, options)
 
   const startContent = String(tokens[startIndex].content ?? '')
   const display = subText || startContent

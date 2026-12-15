@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { HtmlPolicy } from 'stream-markdown-parser'
-import type { ComputedRef } from 'vue'
+import type { ComputedRef, FunctionalComponent } from 'vue'
 import type { NodeRendererProps } from '../../types/node-renderer-props'
 import { getPlainTextContent } from 'markstream-core'
 import { computed, getCurrentScope, inject } from 'vue'
+import { extendedTextParagraphs } from '../../utils/extendParagraph'
 import { getCustomNodeAttrs, getHtmlTagFromContent, shouldRenderUnknownHtmlTagAsText } from '../../utils/htmlRenderer'
 import { getCachedCustomHtmlTagsSet, getMergedNodeComponents, isReservedNodeComponentKey, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
@@ -412,8 +413,33 @@ function setPreviousChildCacheEntry(index: number, entry: CachedProcessedChild |
   previousChildCache[index] = entry
 }
 
-const processedChildren = computed(() => {
+const builtinOnly = computed(() => !mountedFinal
+  && !props.customMarkdownIt && !inheritedCustomMarkdownIt?.value
+  && !paragraphChildrenState.value.isMediaOnly && !Object.keys(overrides.value).length)
+
+const tailText = computed(() => {
   const children = paragraphChildrenState.value.children
+  const index = children.length - 1
+  const child = children[index]
+  return builtinOnly.value && child?.type === 'text'
+    ? { child, key: `${props.indexKey || 'paragraph'}-${index}` }
+    : null
+})
+
+// Only parser-owned continuations guarantee immutable earlier children.
+const prefixChildren = computed<NodeChild[]>((previous) => {
+  const children = paragraphChildrenState.value.children
+  if (!tailText.value)
+    return children
+  if (extendedTextParagraphs.has(props.node) && previous?.length === children.length - 1
+    && previous.every((child, index) => child === children[index])) {
+    return previous
+  }
+  return children.slice(0, -1)
+})
+
+const processedChildren = computed(() => {
+  const children = prefixChildren.value
   const len = children.length
   const keyPrefix = props.indexKey || 'paragraph'
   const activeOverrides = overrides.value as Record<string, unknown>
@@ -476,6 +502,9 @@ const processedChildren = computed(() => {
   }
   return result
 })
+
+// Keep the prefix in its own render effect so tail updates skip its VNodes.
+const BuiltinPrefix: FunctionalComponent = (_, { slots }) => slots.default?.()
 </script>
 
 <template>
@@ -485,6 +514,28 @@ const processedChildren = computed(() => {
       class="text-node"
       :custom-id="props.customId"
     >{{ plainTextContent }}</span>
+    <template v-else-if="builtinOnly">
+      <BuiltinPrefix>
+        <component
+          :is="item.component"
+          v-for="item in processedChildren"
+          :key="item.key"
+          :node="item.child"
+          :index-key="item.key"
+          :custom-id="props.customId"
+          :custom-html-tags="getResolvedCustomHtmlTags()"
+          :data-markstream-reference-id="item.referenceId"
+        />
+      </BuiltinPrefix>
+      <TextNode
+        v-if="tailText"
+        :key="tailText.key"
+        :node="tailText.child as any"
+        :index-key="tailText.key"
+        :custom-id="props.customId"
+        :custom-html-tags="getResolvedCustomHtmlTags()"
+      />
+    </template>
     <template
       v-for="item in processedChildren"
       v-else

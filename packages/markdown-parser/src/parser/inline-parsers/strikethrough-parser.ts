@@ -1,6 +1,5 @@
 import type {
   MarkdownToken,
-  ParsedNode,
   ParseOptions,
   StrikethroughNode,
 } from '../../types'
@@ -16,11 +15,10 @@ export function parseStrikethroughToken(
   node: StrikethroughNode
   nextIndex: number
 } {
-  const children: ParsedNode[] = []
   const { content: sText, innerTokens, nextIndex } = collectDelimitedInlineTokens(tokens, startIndex, 's_close')
 
   // Parse inner tokens to handle nested elements
-  children.push(...parseInlineTokens(innerTokens, undefined, undefined, options))
+  const children = parseInlineTokens(innerTokens, undefined, undefined, options)
 
   const node: StrikethroughNode = {
     type: 'strikethrough',

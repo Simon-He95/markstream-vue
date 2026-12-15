@@ -50,6 +50,32 @@ describe('paragraph child memo', () => {
     expect(updatedTextNodes[1].props('node')).toMatchObject(nextTail)
   })
 
+  it('keeps the formatted prefix and text element mounted through appends and finalization', async () => {
+    const content = '**Vue** and *text* 组'
+    const wrapper = mount(NodeRenderer, {
+      props: { content, final: false, smoothStreaming: false, fade: false, batchRendering: false },
+    })
+    try {
+      await flushAll()
+      const strong = wrapper.get('strong').element
+      const tail = wrapper.get('p').element.lastElementChild
+      for (const suffix of ['件', '件 more words', '件 more words123']) {
+        await wrapper.setProps({ content: content + suffix })
+        await flushAll()
+        expect(wrapper.get('strong').element).toBe(strong)
+        expect(wrapper.get('p').element.lastElementChild).toBe(tail)
+        expect(wrapper.get('p').text()).toBe(`Vue and text 组${suffix}`)
+      }
+      await wrapper.setProps({ content: `${content}件 more words123 **done**`, final: true })
+      await flushAll()
+      expect(wrapper.get('strong').element).toBe(strong)
+      expect(wrapper.get('p').text()).toBe('Vue and text 组件 more words123 done')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
   it('updates a finalized image when its URL changes with the same alt text', async () => {
     const wrapper = mount(NodeRenderer, {
       props: {

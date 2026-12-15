@@ -1,8 +1,9 @@
-import type { MarkdownToken, ParsedNode, ParseOptions, StrongNode } from '../../types'
+import type { MarkdownToken, ParseOptions, StrongNode } from '../../types'
 import type { ParseContext } from '../parse-context'
 import type { ParseInlineTokensFn } from './inline-parser-types'
 import { ensureParseContext } from '../parse-context'
 import { ESCAPED_PUNCTUATION_RE } from './literal-text-helpers'
+import { simpleTextNode } from './text-parser'
 import { collectDelimitedInlineTokens } from './token-range'
 
 function resolveInnerRaw(raw: string | undefined, strongText: string) {
@@ -33,7 +34,16 @@ export function parseStrongToken(
   node: StrongNode
   nextIndex: number
 } {
-  const children: ParsedNode[] = []
+  if (tokens[startIndex + 2]?.type === 'strong_close') {
+    const text = simpleTextNode(tokens[startIndex + 1])
+    if (text) {
+      return {
+        node: { type: 'strong', children: [text], raw: `**${text.content}**` },
+        nextIndex: startIndex + 3,
+      }
+    }
+  }
+
   const { content: strongText, innerTokens, nextIndex } = collectDelimitedInlineTokens(
     tokens,
     startIndex,
@@ -46,7 +56,7 @@ export function parseStrongToken(
     ...ensureParseContext(options),
     insideStrong: true,
   }
-  children.push(...parseInlineTokens(innerTokens, resolveInnerRaw(raw, strongText), undefined, innerOptions))
+  const children = parseInlineTokens(innerTokens, resolveInnerRaw(raw, strongText), undefined, innerOptions)
 
   const node: StrongNode = {
     type: 'strong',

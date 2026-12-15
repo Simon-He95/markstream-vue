@@ -1,5 +1,6 @@
-import type { EmphasisNode, MarkdownToken, ParsedNode, ParseOptions } from '../../types'
+import type { EmphasisNode, MarkdownToken, ParseOptions } from '../../types'
 import type { ParseInlineTokensFn } from './inline-parser-types'
+import { simpleTextNode } from './text-parser'
 import { collectDelimitedInlineTokens } from './token-range'
 
 export function parseEmphasisToken(
@@ -11,7 +12,16 @@ export function parseEmphasisToken(
   node: EmphasisNode
   nextIndex: number
 } {
-  const children: ParsedNode[] = []
+  if (tokens[startIndex + 2]?.type === 'em_close') {
+    const text = simpleTextNode(tokens[startIndex + 1])
+    if (text) {
+      return {
+        node: { type: 'emphasis', children: [text], raw: `*${text.content}*` },
+        nextIndex: startIndex + 3,
+      }
+    }
+  }
+
   const { content: emText, innerTokens, nextIndex } = collectDelimitedInlineTokens(
     tokens,
     startIndex,
@@ -21,7 +31,7 @@ export function parseEmphasisToken(
   )
 
   // Parse inner tokens to handle nested elements
-  children.push(...parseInlineTokens(innerTokens, undefined, undefined, options))
+  const children = parseInlineTokens(innerTokens, undefined, undefined, options)
 
   const node: EmphasisNode = {
     type: 'emphasis',

@@ -16,6 +16,7 @@ import {
 } from 'stream-markdown-parser'
 import { computed, getCurrentInstance, inject, markRaw, onScopeDispose, ref, watch } from 'vue'
 import { getCustomCodeLanguageComponent } from '../../../utils/customCodeLanguageComponent'
+import { extendParagraph } from '../../../utils/extendParagraph'
 import { isReservedNodeComponentKey } from '../../../utils/nodeComponents'
 
 type RendererParseOptions = NonNullable<NodeRendererProps['parseOptions']>
@@ -2575,8 +2576,7 @@ export function useMarkdownParsing(
       || (chunkSession.source === previousContent
         ? contentExtendsPrevious
         : isPrefixExtension(chunkSession.source, content))
-    const useChunkParser = createChunkParser
-      && parseOptionsForCall.final !== true
+    const defaultStream = parseOptionsForCall.final !== true
       && parseOptionsForCall.streamParse === true
       && !props.customMarkdownIt
       && !parserHasCustomExtensions
@@ -2584,12 +2584,19 @@ export function useMarkdownParsing(
       && reuseStableTopLevelNodes
       && !collectPerformanceMetrics
       && Object.keys(mergedParseOptions.value).every(key => key === 'streamParse' || key === 'final')
-      && chunkSourceMatches
+
+    const extendedParagraph = defaultStream && !createChunkParser && canReuseParsedNodes
+      && currentParserCacheSemanticKey === previousParserCacheSemanticKey
+      ? extendParagraph(previousParsedNodes, previousContent, content)
+      : undefined
 
     let patch: ChunkPatch | undefined
     let nextParsed: ParsedNode[]
     let rawParserReusePrefix = 0
-    if (useChunkParser) {
+    if (extendedParagraph) {
+      nextParsed = [extendedParagraph]
+    }
+    else if (createChunkParser && defaultStream && chunkSourceMatches) {
       // The patch is relative to the last snapshot this session published to Vue.
       if (!canReuseParsedNodes || chunkSession?.source !== previousContent || chunkSession.md !== md)
         discardChunkSession()
@@ -2645,7 +2652,11 @@ export function useMarkdownParsing(
 
     const isFinalCommit = options.effectiveFinal.value === true || parseOptionsForCall.final === true
 
-    if (canReuseParsedNodes) {
+    if (extendedParagraph) {
+      parsed = nextParsed
+      primeStartIndex = 1
+    }
+    else if (canReuseParsedNodes) {
       const hasCustomHtmlTags = (mergedParseOptions.value.customHtmlTags?.length ?? 0) > 0
       const allowBasePrefixHandoff = !patch
         && !props.customMarkdownIt

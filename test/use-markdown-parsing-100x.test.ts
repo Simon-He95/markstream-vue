@@ -98,6 +98,31 @@ describe('useMarkdownParsing 100x optimizations', () => {
     vi.restoreAllMocks()
   })
 
+  it('shares completed inline runs while extending a word and resumes parsing at markup', () => {
+    const content = ref('**Vue** and *text* 组')
+    const { state, scope, final } = createParsingHarness({ content, frameCoalescing: false })
+    const initial = state.parsedNodes.value
+    const snapshot = JSON.stringify(initial)
+    const cold = getMarkdown('word-append-check')
+    try {
+      for (const chunk of ['件', 'abc', '123', ' more words', ' **bold', '**', ' next', 'word', '\n\n# heading']) {
+        content.value += chunk
+        const nodes = state.parsedNodes.value
+        expect(nodes).toEqual(parseMarkdownToStructure(content.value, cold, { streamParse: false, final: false }))
+        if (chunk === '件' || chunk === 'abc' || chunk === '123') {
+          expect(state.getParsedNodesDirtyStartIndex()).toBe(0)
+          expect(Reflect.get(nodes[0], 'children')[0]).toBe(Reflect.get(initial[0], 'children')[0])
+        }
+      }
+      final.value = true
+      expect(state.parsedNodes.value).toEqual(parseMarkdownToStructure(content.value, cold, { final: true }))
+      expect(JSON.stringify(initial)).toBe(snapshot)
+    }
+    finally {
+      scope.stop()
+    }
+  })
+
   describe('leading-idle + steady-state 1/rAF burst coalescer', () => {
     it('flushes leading token synchronously (0ms), coalesces intra-frame bursts to 1/rAF, and returns cleanly to idle', () => {
       const raf = installRafHarness()

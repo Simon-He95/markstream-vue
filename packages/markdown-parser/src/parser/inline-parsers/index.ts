@@ -7,10 +7,9 @@ import { ensureParseContext } from '../parse-context'
 import { cloneTokenWithMutableChildren } from '../token-copy'
 import { unwrapFinalLoadingNodes } from './inline-final-cleanup'
 import { dispatchInlineToken } from './inline-token-dispatcher'
+import { simpleTextNode } from './text-parser'
 
 export { isLikelyUrl } from './link-image-recovery'
-
-const TEXT_RECOVERY_MARKER_RE = /[!$(*[\\\]_`|~]/
 
 // Process inline tokens (for text inside paragraphs, headings, etc.)
 export function parseInlineTokens(
@@ -22,10 +21,10 @@ export function parseInlineTokens(
   if (!tokens || tokens.length === 0)
     return []
 
-  if (tokens.length === 1 && tokens[0].type === 'text') {
-    const content = tokens[0].content
-    if (typeof content === 'string' && content && content !== '<' && !content.endsWith('undefined') && !TEXT_RECOVERY_MARKER_RE.test(content))
-      return [{ type: 'text', content, raw: content, center: false }]
+  if (tokens.length === 1) {
+    const text = simpleTextNode(tokens[0])
+    if (text)
+      return [text]
   }
 
   let parseContext = ensureParseContext(options)

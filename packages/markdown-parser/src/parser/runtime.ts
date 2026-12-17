@@ -293,6 +293,7 @@ export class ParserRuntime {
   listItemNodeCache = new WeakMap<object, CachedListItemEntry>()
   tableRowCache = new Map<number, CachedTableRowsEntry>()
   siblingHtmlChildren?: SiblingHtmlChildrenRuntimeState
+  normalizedHtmlTail?: { start: number, source: string, raw: string }
   nodeSourceRanges = new WeakMap<object, { start: number, end: number }>()
   sourceLineOffsets?: SourceLineOffsetsRuntimeState
   private documentSource?: string
@@ -452,6 +453,7 @@ export class ParserRuntime {
     this.lastProcessCustomHtmlBlockCursors = undefined
     this.lastReturnedTopLevelNodes = undefined
     this.siblingHtmlChildren = undefined
+    this.normalizedHtmlTail = undefined
     this.detailsStitchCache = new WeakMap()
     this.listItemNodeCache = new WeakMap()
     this.tableRowCache.clear()

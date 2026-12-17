@@ -1,4 +1,5 @@
 import type { ParsedNode } from '../../types'
+import type { ParserRuntime } from '../runtime'
 import { VOID_HTML_TAGS } from '../../htmlTags'
 import { escapeTagForRegExp, findTagCloseIndexOutsideQuotes } from '../../htmlTagUtils'
 import { getCachedRegex } from '../regex-cache'
@@ -319,6 +320,41 @@ export function extendHtmlBlockCloseToLineEnding(source: string, startIndex: num
     return end + 1
 
   return startIndex
+}
+
+// markdown-it normalizes CRLF to LF in token content, so a token's raw text
+// never matches a CRLF source byte-for-byte. Returns the source index where
+// `raw` ends when it matches `source` from `start` modulo that normalization.
+export function findLineEndingNormalizedEnd(source: string, start: number, raw: string, runtime?: ParserRuntime) {
+  let i = start
+  let j = 0
+  // Only resume a proven pair of prefixes. A trailing CR can still become
+  // CRLF on the next append, so never cache that ambiguous boundary.
+  const previous = runtime?.normalizedHtmlTail
+  if (previous?.start === start && source.slice(0, previous.source.length) === previous.source
+    && raw.slice(0, previous.raw.length) === previous.raw) {
+    i = previous.source.length
+    j = previous.raw.length
+  }
+  while (j < raw.length) {
+    if (i >= source.length)
+      return -1
+    const ch = source[i]
+    if (ch === '\r') {
+      if (raw[j] !== '\n')
+        return -1
+      i += source[i + 1] === '\n' ? 2 : 1
+      j++
+      continue
+    }
+    if (ch !== raw[j])
+      return -1
+    i++
+    j++
+  }
+  if (runtime && i === source.length && source[i - 1] !== '\r')
+    runtime.normalizedHtmlTail = { source, start, raw }
+  return i
 }
 
 export function findLastClosingTagStart(raw: string, tag: string) {

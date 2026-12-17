@@ -771,6 +771,21 @@ export function mergeSplitTopLevelHtmlBlocks(
           start = anchor
       }
     }
+    // A split sibling has no map, and its LF token text never matches a CRLF
+    // source verbatim: resume right after the previous block instead of
+    // letting the closed-tag fallback below cut the node short.
+    if (start === -1 && !range && nodeRaw.includes('\n')) {
+      let candidate = sourceHtmlCursor
+      while (candidate < source.length && /\s/.test(source[candidate]))
+        candidate++
+      const normalizedEnd = source.includes('\r')
+        ? findLineEndingNormalizedEnd(source, candidate, nodeRaw, final || options?.isFragment ? undefined : options?.runtime)
+        : -1
+      if (normalizedEnd !== -1) {
+        start = candidate
+        end = normalizedEnd
+      }
+    }
     if (start === -1) {
       start = nodeRaw ? source.indexOf(nodeRaw, sourceHtmlCursor) : -1
       if (start !== -1) {

@@ -10,6 +10,11 @@ const cases = [
   '<div>x</div>\nmore text\n',
   '<div>\nx\n</div>\n2. second\n',
   '<div>\n<b>x</b>\n</div>\n- y\n\nz',
+  // The split second block has no source map, so it was re-found by LF text.
+  '<summary>S</summary>\n<div>x</div>\nzzz',
+  '<summary>S</summary>\n<div>x</div>\nzzz\n\nafter',
+  '<summary>S</summary>\n<div>\nx\n</div>\n- y',
+  '<summary>S</summary>\n<div>x</div>\nzzz\n<div>y</div>\nwww',
 ]
 
 describe('html block with CRLF line endings', () => {

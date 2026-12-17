@@ -337,13 +337,11 @@ function findDetailsRange(
   final: boolean,
 ) {
   const mapped = context.getInternalNodeSourceRange(node)?.start
-  let start = mapped != null && mapped >= cursor ? mapped : cursor
-  if (start === cursor && (source[start] === '\r' || source[start] === '\n' || source[start] === ' ' || source[start] === '\t'))
-    start = extendHtmlBlockCloseToLineEnding(source, start)
-  // The tokenizer trims indentation when it splits off a sibling.
+  const start = mapped != null && mapped > cursor ? mapped : extendHtmlBlockCloseToLineEnding(source, cursor)
+  // Match the whitespace stripped by the tokenizer when splitting siblings.
   let tokenStart = start
   if (raw.startsWith('<')) {
-    while (source[tokenStart] === ' ' || source[tokenStart] === '\t')
+    while (tokenStart < source.length && /\s/.test(source[tokenStart]))
       tokenStart++
   }
   if (source.startsWith(raw, tokenStart))
@@ -353,7 +351,6 @@ function findDetailsRange(
     if (end !== -1)
       return { start, end }
   }
-  // A verbatim match farther ahead may be a completely different sibling.
   return undefined
 }
 
@@ -513,8 +510,9 @@ export function combineStructuredDetailsHtmlBlocks(
     const tokenEnd = explicitClose && closeIndex !== -1
       ? findLineEndingNormalizedEnd(source, closeStart, closeRaw.trimStart())
       : -1
-    // A lone '<' at the stream edge can still become the next sibling.
-    const pendingTag = !final && tokenEnd === source.length && tokenEnd > lineEnd && /^[\t ]*<$/.test(source.slice(lineEnd))
+    // A trailing '<' may start a sibling or a still-incomplete outer close.
+    const pendingTag = !final && tokenEnd === source.length && tokenEnd > lineEnd
+      && '</details>'.startsWith(source.slice(lineEnd).trim().toLowerCase())
     const closeSliceEnd = pendingTag ? lineEnd : Math.max(lineEnd, tokenEnd)
     const hasClosedBoundary = explicitClose && tokenEnd <= lineEnd
     const renderedCloseRaw = explicitClose

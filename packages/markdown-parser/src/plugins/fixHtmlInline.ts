@@ -1475,7 +1475,11 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i] as MarkdownToken & { content?: string, children: MarkdownToken[], loading?: boolean }
       if (t.type === 'html_block') {
-        const rawTag = t.content?.match(/<([^\s>/]+)/)?.[1] ?? ''
+        // A token can begin with two nested closes. Split at the first one
+        // even when there is no subsequent opening tag to supply the name.
+        const rawTag = /^\s*<\/details\s*>\s*<\/details\s*>/i.test(t.content ?? '')
+          ? 'details'
+          : t.content?.match(/<([^\s>/]+)/)?.[1] ?? ''
         const tag = rawTag.toLowerCase()
 
         // Special tags: comments, doctypes, processing instructions

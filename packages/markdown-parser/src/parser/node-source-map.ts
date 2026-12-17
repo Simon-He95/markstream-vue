@@ -25,23 +25,34 @@ function mapSourceLineRange(
   }
 }
 
-function lineAtOffset(source: string, offset: number) {
-  const target = Math.max(0, Math.min(source.length, Math.trunc(offset)))
+function lineAtOffset(source: string, target: number, offsets?: number[]) {
+  if (offsets) {
+    let low = 0
+    let high = offsets.length
+    while (low + 1 < high) {
+      const mid = Math.floor((low + high) / 2)
+      if (offsets[mid] <= target)
+        low = mid
+      else
+        high = mid
+    }
+    return low
+  }
   let line = 0
   for (let i = 0; i < target; i++) {
-    if (source[i] === '\n')
+    if (source[i] === '\n' || (source[i] === '\r' && source[i + 1] !== '\n'))
       line++
   }
   return line
 }
 
-function sourceLineRangeFromOffsets(source: string, start: number, end: number): MarkdownNodeSourceMap {
+function sourceLineRangeFromOffsets(source: string, start: number, end: number, offsets?: number[]): MarkdownNodeSourceMap {
   const startIndex = Math.max(0, Math.min(source.length, Math.trunc(start)))
   const endIndex = Math.max(startIndex, Math.min(source.length, Math.trunc(end)))
-  const startLine = lineAtOffset(source, startIndex)
-  let endLine = lineAtOffset(source, endIndex)
+  const startLine = lineAtOffset(source, startIndex, offsets)
+  let endLine = lineAtOffset(source, endIndex, offsets)
 
-  if (endIndex > startIndex && source[endIndex - 1] !== '\n')
+  if (endIndex > startIndex && source[endIndex - 1] !== '\n' && source[endIndex - 1] !== '\r')
     endLine++
 
   return {
@@ -56,7 +67,8 @@ export function createSourceMapFromOffsets(
   end: number,
   options?: ParseOptions,
 ): MarkdownNodeSourceMap {
-  const range = sourceLineRangeFromOffsets(source, start, end)
+  const offsets = isParseContext(options) && options.sourceMarkdown === source ? options.sourceLineOffsets : undefined
+  const range = sourceLineRangeFromOffsets(source, start, end, offsets)
   return mapSourceLineRange(range.startLine, range.endLine, options)
 }
 

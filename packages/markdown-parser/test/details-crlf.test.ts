@@ -121,6 +121,61 @@ describe('details block with CRLF line endings', () => {
     }
   })
 
+  it('pairs adjacent closes with the inner and outer details separately', () => {
+    for (const gap of ['\n', '\r\n  ', '']) {
+      const inner = '<details>\n\nB\n\n</details>'
+      const source = `<details>\n\n<details>A</details>\n<details />\n${inner}${gap}</details>\n`
+      for (const includeSourceMap of [false, true]) {
+        const md = getMarkdown()
+        const options = { includeSourceMap, streamParse: true, reuseStableTopLevelNodes: true }
+        for (let i = source.indexOf(inner); i <= source.length; i++) {
+          const prefix = source.slice(0, i)
+          const nodes = parseMarkdownToStructure(prefix, md, { ...options, final: false })
+          expect(nodes, JSON.stringify(prefix)).toHaveLength(1)
+          if (i >= source.lastIndexOf('</details>')) {
+            const raw = `${inner}${gap.replace(/ +$/, '')}`
+            expect(nodes[0]).toMatchObject({ children: [{ tag: 'details' }, { tag: 'details' }, { raw }] })
+          }
+          expect(nodes).toEqual(parseMarkdownToStructure(prefix, getMarkdown(), { final: false, includeSourceMap, streamParse: false }))
+        }
+        expect(parseMarkdownToStructure(source, md, { ...options, final: true })).toMatchObject([{
+          raw: source,
+          children: [
+            { tag: 'details', children: [{ raw: 'A' }] },
+            { tag: 'details', children: [] },
+            { tag: 'details', children: [{ raw: 'B' }] },
+          ],
+        }])
+      }
+    }
+  })
+
+  it.each(['a\r', '<details>A</details>\n\u00A0'])('finds the next opener after %j', (prefix) => {
+    const source = `${prefix}<details>\n\nB\n\n</details>\n`
+    for (const final of [false, true]) {
+      const nodes = parseMarkdownToStructure(source, getMarkdown(), { final })
+      expect(nodes).toHaveLength(2)
+      expect(nodes[1]).toMatchObject({ tag: 'details', children: [{ raw: 'B' }], loading: false })
+    }
+  })
+
+  it.each(['\r', '\r\n', '\n'])('keeps line offsets across appends with %j', (eol) => {
+    const source = ['a', '<details>', '', 'B', '', '</details>', ''].join(eol)
+    for (const includeSourceMap of [false, true]) {
+      const md = getMarkdown()
+      const options = { includeSourceMap, streamParse: true, reuseStableTopLevelNodes: true }
+      for (let i = 1; i <= source.length; i++) {
+        const prefix = source.slice(0, i)
+        expect(parseMarkdownToStructure(prefix, md, { ...options, final: false }))
+          .toEqual(parseMarkdownToStructure(prefix, getMarkdown(), { includeSourceMap, streamParse: false, final: false }))
+      }
+      const nodes = parseMarkdownToStructure(source, md, { ...options, final: true })
+      expect(nodes).toMatchObject([{ raw: 'a' }, { tag: 'details', children: [{ raw: 'B' }] }])
+      if (includeSourceMap)
+        expect(nodes[1].sourceMap).toEqual({ startLine: 1, endLine: 6 })
+    }
+  })
+
   it('keeps HTML tails and Markdown semantics after a self-closing line', () => {
     for (const includeSourceMap of [true, false]) {
       const options = { final: true, includeSourceMap }

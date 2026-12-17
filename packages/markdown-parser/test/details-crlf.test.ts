@@ -97,6 +97,30 @@ describe('details block with CRLF line endings', () => {
     }
   })
 
+  it('keeps a self-closing sibling independent after a compact or split close', () => {
+    for (const first of ['<details>A</details>\n', '<details>\r\n\r\nA\r\n\r\n</details>\r\n']) {
+      for (const includeSourceMap of [false, true]) {
+        const md = getMarkdown()
+        const second = '  <details title="a>b" />\r\n'
+        const third = '<details>\n\nB\n\n</details>\n'
+        const source = first + second + third
+        const options = { includeSourceMap, streamParse: true, reuseStableTopLevelNodes: true }
+        for (let i = first.length + second.length; i <= source.length; i++) {
+          const prefix = source.slice(0, i)
+          const nodes = parseMarkdownToStructure(prefix, md, { ...options, final: false })
+          expect(nodes[0]).toMatchObject({ raw: first, loading: false })
+          expect(nodes[1]).toMatchObject({ raw: second, loading: false, children: [] })
+          expect(nodes).toEqual(parseMarkdownToStructure(prefix, getMarkdown(), { final: false, includeSourceMap, streamParse: false }))
+        }
+        expect(parseMarkdownToStructure(source, md, { ...options, final: true })).toMatchObject([
+          { raw: first, children: [{ raw: 'A' }] },
+          { raw: second, children: [] },
+          { raw: third, children: [{ raw: 'B' }] },
+        ])
+      }
+    }
+  })
+
   it('keeps HTML tails and Markdown semantics after a self-closing line', () => {
     for (const includeSourceMap of [true, false]) {
       const options = { final: true, includeSourceMap }

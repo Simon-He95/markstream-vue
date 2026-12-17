@@ -791,15 +791,33 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
     line: number
     push: (type: string, tag: string, nesting: number) => MarkdownToken
     getLines: (start: number, end: number, indent: number, keepLastLF: boolean) => string
-  }, line: number, _end: number, silent: boolean) => {
+  }, line: number, end: number, silent: boolean) => {
     const start = state.bMarks[line] + state.tShift[line]
     if (state.src.charCodeAt(start) !== 60 || !md.options.html || state.sCount[line] - state.blkIndent >= 4)
       return false
-    const raw = state.src.slice(start, state.eMarks[line]).trimEnd()
-    if (!/^<details(?=[\s/])/i.test(raw) || !/\/\s*>$/.test(raw) || findTagCloseIndexOutsideQuotes(raw) !== raw.length - 1)
+    const lineText = (i: number) => state.src.slice(state.bMarks[i] + state.tShift[i], state.eMarks[i]).trimEnd()
+    const isSelfClosed = (raw: string) => /^<details(?=[\s/])/i.test(raw) && /\/\s*>$/.test(raw) && findTagCloseIndexOutsideQuotes(raw) === raw.length - 1
+    let raw = lineText(line)
+    if (!/^<\/?details(?=[\s/>])/i.test(raw))
       return false
+    let next = line + 1
+    if (!isSelfClosed(raw)) {
+      // An HTML block can start on the preceding details close and swallow
+      // the self-closing line. Stop before it, within this nonblank run.
+      while (next < end && state.sCount[next] >= state.blkIndent) {
+        const following = lineText(next)
+        if (!following)
+          return false
+        if (/<\/details\s*>$/i.test(raw) && state.sCount[next] - state.blkIndent < 4 && isSelfClosed(following))
+          break
+        raw = following
+        next++
+      }
+      if (next >= end || state.sCount[next] < state.blkIndent)
+        return false
+    }
     if (!silent) {
-      state.line = line + 1
+      state.line = next
       const token = state.push('html_block', '', 0)
       token.map = [line, state.line]
       token.content = state.getLines(line, state.line, state.blkIndent, true)

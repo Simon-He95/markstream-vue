@@ -1,3 +1,10 @@
+## [2.0.39](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.38...markstream-vue@2.0.39) (2026-12-17)
+
+### Performance and fixes
+
+- Reuse stable inline nodes and skip unchanged Vue paragraph renders as text streams in, while preserving existing DOM nodes and honoring parser rule changes. ([#880](https://github.com/Simon-He95/markstream-vue/pull/880))
+- Keep text after closing HTML tags with CRLF input and preserve streamed tables when indented HTML blocks grow. This release includes `stream-markdown-parser@1.2.37`. ([#882](https://github.com/Simon-He95/markstream-vue/pull/882))
+
 ## [2.0.38](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.37...markstream-vue@2.0.38) (2026-12-14)
 
 ### Fixes

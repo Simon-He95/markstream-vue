@@ -321,6 +321,31 @@ export function extendHtmlBlockCloseToLineEnding(source: string, startIndex: num
   return startIndex
 }
 
+// markdown-it normalizes CRLF to LF in token content, so a token's raw text
+// never matches a CRLF source byte-for-byte. Returns the source index where
+// `raw` ends when it matches `source` from `start` modulo that normalization.
+export function findLineEndingNormalizedEnd(source: string, start: number, raw: string) {
+  let i = start
+  let j = 0
+  while (j < raw.length) {
+    if (i >= source.length)
+      return -1
+    const ch = source[i]
+    if (ch === '\r') {
+      if (raw[j] !== '\n')
+        return -1
+      i += source[i + 1] === '\n' ? 2 : 1
+      j++
+      continue
+    }
+    if (ch !== raw[j])
+      return -1
+    i++
+    j++
+  }
+  return i
+}
+
 export function findLastClosingTagStart(raw: string, tag: string) {
   const closeRe = getCachedRegex(
     String.raw`<\s*\/\s*${escapeTagForRegExp(tag)}(?=\s|>)`,

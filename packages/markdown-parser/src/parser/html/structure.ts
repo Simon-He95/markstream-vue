@@ -14,6 +14,7 @@ import {
   extendHtmlBlockCloseToLineEnding,
   findApproximateConsumedPrefixEnd,
   findLastClosingTagStart,
+  findLineEndingNormalizedEnd,
   findNextHtmlBlockFromSource,
   getMergeableNodeRaw,
   isCloseOnlyHtmlBlockForTag,
@@ -724,10 +725,25 @@ export function mergeSplitTopLevelHtmlBlocks(
 
     const currentContent = String(node.content ?? nodeRaw)
     const currentRaw = String(node.raw ?? currentContent)
-    const currentRawEnd = nodePos + currentRaw.length
-    const preservesCurrentRaw = nodePos !== -1
+    let currentRawPos = nodePos
+    let currentRawEnd = nodePos + currentRaw.length
+    let currentRawMatchesSource = nodePos !== -1 && source.slice(nodePos, currentRawEnd) === currentRaw
+    if (nodePos === -1) {
+      // A CRLF source never contains the LF-normalized token raw verbatim, so
+      // anchor on the token's line range instead of dropping the block tail.
+      const anchor = context.getInternalNodeSourceRange(node)?.start ?? -1
+      const anchoredEnd = anchor >= sourceHtmlCursor
+        ? findLineEndingNormalizedEnd(source, anchor, currentRaw)
+        : -1
+      if (anchoredEnd !== -1) {
+        currentRawPos = anchor
+        currentRawEnd = anchoredEnd
+        currentRawMatchesSource = true
+      }
+    }
+    const preservesCurrentRaw = currentRawPos !== -1
       && exact.end < currentRawEnd
-      && source.slice(nodePos, currentRawEnd) === currentRaw
+      && currentRawMatchesSource
     sourceHtmlCursor = preservesCurrentRaw ? currentRawEnd : exact.end
     if (exact.closed) {
       const range = context.getInternalNodeSourceRange(node)
@@ -738,7 +754,7 @@ export function mergeSplitTopLevelHtmlBlocks(
 
     if (preservesCurrentRaw) {
       if (options?.includeSourceMap)
-        node.sourceMap = createSourceMapFromOffsets(source, nodePos, currentRawEnd, options)
+        node.sourceMap = createSourceMapFromOffsets(source, currentRawPos, currentRawEnd, options)
       continue
     }
 

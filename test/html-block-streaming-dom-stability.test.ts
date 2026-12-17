@@ -3,6 +3,7 @@
  */
 import type { VueWrapper } from '@vue/test-utils'
 import { flushPromises, mount } from '@vue/test-utils'
+import { getMarkdown, parseMarkdownToStructure } from 'stream-markdown-parser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import HtmlBlockNode from '../src/components/HtmlBlockNode/HtmlBlockNode.vue'
@@ -41,6 +42,21 @@ describe('htmlBlockNode streaming DOM stability', () => {
     wrappers.push(wrapper as VueWrapper<any>)
     return wrapper
   }
+  it.each([['whole', ['\r\n']], ['split', ['\r', '\n']]] as const)('preserves a streamed table across a %s CRLF and a growing tail', async (_, newline) => {
+    const md = getMarkdown('html-block-crlf-dom')
+    let source = '<div>\r\n<table><tr><td>1</td></tr></table>\r\n'
+    const parse = () => parseMarkdownToStructure(source, md, { final: false })[0]
+    const wrapper = trackMount(HtmlBlockNode, { props: { node: parse() } })
+    await nextTick()
+    const table = wrapper.get('table').element
+    for (const chunk of ['</div>', ...newline, 'more', '!']) {
+      source += chunk
+      await wrapper.setProps({ node: parse() })
+      expect(wrapper.get('table').element).toBe(table)
+    }
+    expect(wrapper.text()).toContain('more!')
+  })
+
   it('keeps table element stable while loading content grows', async () => {
     const nodeA = {
       type: 'html_block',

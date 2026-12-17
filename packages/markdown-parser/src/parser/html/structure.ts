@@ -694,27 +694,41 @@ export function mergeSplitTopLevelHtmlBlocks(
   for (let i = 0; i < merged.length; i++) {
     const node = merged[i]
     const nodeRaw = getMergeableNodeRaw(node)
-    const nodePos = findNodeRawPosition(node, nodeRaw, source, sourceHtmlCursor, context)
-    if (node?.type !== 'html_block') {
+    const tag = node?.type === 'html_block' ? String(node.tag ?? '').toLowerCase() : ''
+    if (node?.type !== 'html_block' || tag === 'details') {
+      const nodePos = findNodeRawPosition(node, nodeRaw, source, sourceHtmlCursor, context)
       if (nodePos !== -1)
         sourceHtmlCursor = nodePos + nodeRaw.length
       continue
     }
-
-    const tag = String(node.tag ?? '').toLowerCase()
     if (!tag)
       continue
-    if (tag === 'details') {
-      if (nodePos !== -1)
-        sourceHtmlCursor = nodePos + nodeRaw.length
-      continue
-    }
 
-    const exact = findNextHtmlBlockFromSource(
-      source,
-      tag,
-      nodePos !== -1 ? nodePos : sourceHtmlCursor,
-    )
+    const range = context.getInternalNodeSourceRange(node)
+    const anchor = range?.start ?? -1
+    // Prefer the mapped occurrence: a later LF copy can match a CRLF token
+    // verbatim and move the cursor past an entire sibling block.
+    let start = anchor >= sourceHtmlCursor && nodeRaw && source.startsWith(nodeRaw, anchor) ? anchor : -1
+    let end = start === -1 ? -1 : start + nodeRaw.length
+    let exact = null
+    if (start === -1 && range && anchor >= sourceHtmlCursor && nodeRaw.includes('\n')
+      && source.slice(anchor, range.end).includes('\r')) {
+      exact = findNextHtmlBlockFromSource(source, tag, anchor)
+      // A growing wrapper already reaching EOF cannot have a longer tail.
+      if (exact && exact.end < source.length) {
+        end = findLineEndingNormalizedEnd(source, anchor, nodeRaw, final || options?.isFragment ? undefined : options?.runtime)
+        if (end !== -1)
+          start = anchor
+      }
+    }
+    if (start === -1) {
+      start = nodeRaw ? source.indexOf(nodeRaw, sourceHtmlCursor) : -1
+      if (start !== -1) {
+        end = start + nodeRaw.length
+        exact = null
+      }
+    }
+    exact ??= findNextHtmlBlockFromSource(source, tag, start !== -1 ? start : sourceHtmlCursor)
     if (!exact)
       continue
     // An unclosed block whose range runs to the end of the source provably
@@ -725,36 +739,23 @@ export function mergeSplitTopLevelHtmlBlocks(
 
     const currentContent = String(node.content ?? nodeRaw)
     const currentRaw = String(node.raw ?? currentContent)
-    let currentRawPos = nodePos
-    let currentRawEnd = nodePos + currentRaw.length
-    let currentRawMatchesSource = nodePos !== -1 && source.slice(nodePos, currentRawEnd) === currentRaw
-    if (nodePos === -1) {
-      // A CRLF source never contains the LF-normalized token raw verbatim, so
-      // anchor on the token's line range instead of dropping the block tail.
-      const anchor = context.getInternalNodeSourceRange(node)?.start ?? -1
-      const anchoredEnd = anchor >= sourceHtmlCursor
-        ? findLineEndingNormalizedEnd(source, anchor, currentRaw)
-        : -1
-      if (anchoredEnd !== -1) {
-        currentRawPos = anchor
-        currentRawEnd = anchoredEnd
-        currentRawMatchesSource = true
-      }
-    }
-    const preservesCurrentRaw = currentRawPos !== -1
-      && exact.end < currentRawEnd
-      && currentRawMatchesSource
-    sourceHtmlCursor = preservesCurrentRaw ? currentRawEnd : exact.end
+    const preservesCurrentRaw = exact.closed && exact.end < end
+    sourceHtmlCursor = preservesCurrentRaw ? end : exact.end
     if (exact.closed) {
-      const range = context.getInternalNodeSourceRange(node)
       // A token map can end at the opening tag even when this node covers the full wrapper.
       if (range && range.end < sourceHtmlCursor)
         range.end = extendHtmlBlockCloseToLineEnding(source, sourceHtmlCursor)
     }
 
     if (preservesCurrentRaw) {
+      // Keep the source spelling across appends. Switching to LF here would
+      // invalidate the renderer's append-only prefix and remount its subtree.
+      // The source scanner also skips comments and raw text unlike the token matcher.
+      node.raw = source.slice(start, end)
+      node.content = node.raw
+      node.loading = false
       if (options?.includeSourceMap)
-        node.sourceMap = createSourceMapFromOffsets(source, currentRawPos, currentRawEnd, options)
+        node.sourceMap = createSourceMapFromOffsets(source, start, end, options)
       continue
     }
 

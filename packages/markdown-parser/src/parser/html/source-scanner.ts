@@ -202,20 +202,31 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
   let depth = 1
   let index = openEnd + 1
 
-  // A literal tag in a Markdown code span cannot change details depth.
-  // Keep the next '<' until a code span actually crosses it.
+  // Keep code local to this block: a backtick in a later sibling must not
+  // reinterpret the current close. Fences can span blank lines; inline
+  // backticks are considered only on the current line.
   let lt = -1
   while (index < source.length) {
     if (lt < index)
       lt = source.indexOf('<', index)
     if (lowerTag === 'details' && lt > index) {
-      const tick = source.slice(index, lt).indexOf('`')
-      if (tick !== -1) {
-        const start = index + tick
-        const length = countRepeatedChar(source, start, '`')
-        const close = isEscapedDelimiterAt(source, start) ? -1 : findCodeSpanCloseIndex(source, start + length, length)
-        const sameBlock = close !== -1 && !/\r?\n[ \t]*\r?\n/.test(source.slice(start, close))
-        index = (sameBlock ? close : start) + length
+      const marker = /`|~{3,}/.exec(source.slice(index, lt))
+      if (marker) {
+        const start = index + marker.index
+        const length = countRepeatedChar(source, start, source[start])
+        const end = start + length
+        index = end
+        if (length >= 3 && /(?:\r|\n) {0,3}$/.test(source.slice(Math.max(0, start - 4), start))) {
+          const fenceEnd = getCachedRegex(String.raw`^ {0,3}${source[start]}{${length},}[ \t]*$`, 'gm')
+          fenceEnd.lastIndex = end
+          const close = fenceEnd.exec(source)
+          index = close ? close.index + close[0].length : source.length
+        }
+        else if (source[start] === '`' && !isEscapedDelimiterAt(source, start)) {
+          const close = findCodeSpanCloseIndex(source, end, length)
+          if (close !== -1 && !/[\r\n]|<\/details\s*>\s*</i.test(source.slice(end, close)))
+            index = close + length
+        }
         continue
       }
     }
@@ -256,7 +267,8 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
       continue
     }
 
-    if (!markup.closing && RAW_TEXT_HTML_TAGS.has(markup.tag)) {
+    const literalCode = lowerTag === 'details' && !markup.selfClosing && (markup.tag === 'code' || markup.tag === 'pre')
+    if (!markup.closing && (literalCode || RAW_TEXT_HTML_TAGS.has(markup.tag))) {
       const close = findRawTextClose(markup.tag, markup.end)
       index = close?.end ?? source.length
       continue

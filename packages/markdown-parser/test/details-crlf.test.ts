@@ -180,6 +180,30 @@ describe('details block with CRLF line endings', () => {
     }
   })
 
+  it.each([
+    ['<details><code>`</code></details>', '<details><code>`</code></details>', 'details'],
+    ['<details>\n\n```js\nA\n\nB\n```\n</details>', '<details>\n```js\nC\n```\n</details>', 'details'],
+    ['<details>\n\n</details>', '<section>B</section>', 'section'],
+    ['<details>\n\n</details>', '<article>B</article>', 'article'],
+    ['<details>\n\nA\n\n</details>', '<details>B</details>', 'details'],
+  ])('keeps a closed block stable while appending a sibling: %j %j', (left, right, tag) => {
+    for (const gap of ['', '\n', '\r\n']) {
+      const first = left.replace(/\n/g, gap || '\n') + gap
+      const second = right.replace(/\n/g, gap || '\n')
+      const md = getMarkdown()
+      const options = { streamParse: true, reuseStableTopLevelNodes: true, includeSourceMap: true, final: false }
+      const snapshot = structuredClone(parseMarkdownToStructure(first, md, options)[0])
+      expect(snapshot).toMatchObject({ raw: first, loading: false })
+      for (let i = 1; i <= second.length; i++) {
+        const prefix = first + second.slice(0, i)
+        const nodes = parseMarkdownToStructure(prefix, md, options)
+        expect(nodes[0], prefix).toEqual(snapshot)
+      }
+      const nodes = parseMarkdownToStructure(first + second, md, { ...options, final: true })
+      expect(nodes).toMatchObject([{ raw: first, loading: false }, { tag, raw: second, loading: false }])
+    }
+  })
+
   it('bounds fragment recursion while preserving the entire deep source', () => {
     const source = `${'<details>'.repeat(128)}\n\nB\n\n${'</details>'.repeat(128)}`
     const nodes = parse(source, true)

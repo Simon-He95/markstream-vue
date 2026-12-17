@@ -354,8 +354,9 @@ function findDetailsRange(
   return undefined
 }
 
-function isCompleteDetailsToken(raw: string) {
-  return /<\/details\s*>|\/\s*>/i.test(raw) && findNextHtmlBlockFromSource(raw, 'details', 0)?.closed === true
+function detailsTokenDepth(raw: string) {
+  const block = findNextHtmlBlockFromSource(raw, 'details', 0)
+  return block?.closed ? 0 : block?.openDepth ?? 1
 }
 
 export interface DetailsBlockBoundaryRecord {
@@ -423,13 +424,13 @@ export function combineStructuredDetailsHtmlBlocks(
     const openRaw = source.slice(openStart, opener.end)
     // A compact details consumes no subsequent close token, including
     // when nested inside an outer block that does need one.
-    let depth = isCompleteDetailsToken(openRaw) ? 0 : 1
+    const openDepth = detailsTokenDepth(openRaw)
+    let depth = openDepth
     let closeIndex = -1
     for (let j = i + 1; depth > 0 && j < nodes.length; j++) {
       const current = nodes[j]
       if (isDetailsOpenHtmlBlock(current)) {
-        if (!isCompleteDetailsToken(getMergeableNodeRaw(current)))
-          depth++
+        depth += detailsTokenDepth(getMergeableNodeRaw(current))
         continue
       }
       if (!isDetailsCloseHtmlBlock(current))
@@ -546,7 +547,10 @@ export function combineStructuredDetailsHtmlBlocks(
       continue
     }
 
-    const middleNodes = selfContained
+    // When multiple openers share one token, its prefix and the body
+    // belong to the same nested subtree. Parse that slice as a unit.
+    const grouped = openDepth > 1
+    const middleNodes = selfContained || grouped
       ? []
       : closeIndex === -1 ? nodes.slice(i + 1) : nodes.slice(i + 1, closeIndex)
     const [children] = combineStructuredDetailsHtmlBlocks(
@@ -558,7 +562,7 @@ export function combineStructuredDetailsHtmlBlocks(
       openStart + openRaw.length,
     )
     let prefixChildren = buildDetailsPrefixChildren(
-      effectiveOpenRaw,
+      grouped ? source.slice(openStart, closeStart) : effectiveOpenRaw,
       context,
       buildDetailsChildParseOptions(options, final),
     )

@@ -208,6 +208,7 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
         raw: source.slice(start),
         start,
         end: source.length,
+        openDepth: depth,
         closed: false,
       }
     }
@@ -252,6 +253,7 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
     raw: source.slice(start),
     start,
     end: source.length,
+    openDepth: depth,
     closed: false,
   }
 }

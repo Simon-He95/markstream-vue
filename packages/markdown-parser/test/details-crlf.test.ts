@@ -121,6 +121,27 @@ describe('details block with CRLF line endings', () => {
     }
   })
 
+  it('pairs adjacent openers even when markdown-it groups them into one token', () => {
+    for (const gap of ['', '\n', '\r\n  ']) {
+      for (const open of ['<details>', '<details>\n', '<details>\r\n<summary>S</summary>\r\n']) {
+        const source = `${open}<details>\n\nB\n\n</details>${gap}</details>\n`
+        const md = getMarkdown()
+        for (let i = 1; i <= source.length; i++) {
+          const prefix = source.slice(0, i)
+          const nodes = parseMarkdownToStructure(prefix, md, { final: false, streamParse: true, reuseStableTopLevelNodes: true })
+          expect(nodes).toEqual(parseMarkdownToStructure(prefix, getMarkdown(), { final: false, streamParse: false }))
+          expect(nodes.length).toBeLessThanOrEqual(1)
+        }
+        const nodes = parseMarkdownToStructure(source, md, { final: true, includeSourceMap: true })
+        const inner = { tag: 'details', loading: false, children: [{ raw: 'B' }] }
+        expect(nodes).toMatchObject([{
+          raw: source,
+          children: open.includes('summary') ? [{ tag: 'summary' }, inner] : [inner],
+        }])
+      }
+    }
+  })
+
   it('pairs adjacent closes with the inner and outer details separately', () => {
     for (const gap of ['\n', '\r\n  ', '']) {
       const inner = '<details>\n\nB\n\n</details>'

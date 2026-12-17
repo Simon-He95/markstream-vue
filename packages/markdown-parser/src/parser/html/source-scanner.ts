@@ -216,7 +216,9 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
         const length = countRepeatedChar(source, start, source[start])
         const end = start + length
         index = end
-        if (length >= 3 && /(?:\r|\n) {0,3}$/.test(source.slice(Math.max(0, start - 4), start))) {
+        // A backtick in the info string rules out a backtick fence.
+        if (length >= 3 && /[\r\n] {0,3}$/.test(source.slice(Math.max(0, start - 4), start))
+          && (source[start] === '~' || !/^[^\r\n`]*`/.test(source.slice(end)))) {
           const fenceEnd = getCachedRegex(String.raw`^ {0,3}${source[start]}{${length},}[ \t]*$`, 'gm')
           fenceEnd.lastIndex = end
           const close = fenceEnd.exec(source)

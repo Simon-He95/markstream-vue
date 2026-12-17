@@ -204,6 +204,26 @@ describe('details block with CRLF line endings', () => {
     }
   })
 
+  it.each(['\n', '\r\n'])('does not treat a triple-backtick code span as a fence with %j', (eol) => {
+    const first = ['<details>', '', '```foo```', '', '</details>', ''].join(eol)
+    const md = getMarkdown('code-span')
+    const options = { streamParse: true, reuseStableTopLevelNodes: true, includeSourceMap: true, final: false }
+    const [closed] = parseMarkdownToStructure(first, md, options)
+    expect(closed).toMatchObject({
+      raw: first,
+      loading: false,
+      children: [{ type: 'paragraph', children: [{ type: 'inline_code', code: 'foo' }] }],
+    })
+    const snapshot = structuredClone(closed)
+    const tail = `${eol}After`
+    for (let i = 1; i <= tail.length; i++) {
+      const nodes = parseMarkdownToStructure(first + tail.slice(0, i), md, options)
+      expect(nodes[0]).toEqual(snapshot)
+    }
+    const nodes = parseMarkdownToStructure(first + tail, md, { ...options, final: true })
+    expect(nodes).toMatchObject([{ raw: first, loading: false }, { raw: 'After' }])
+  })
+
   it('bounds fragment recursion while preserving the entire deep source', () => {
     const source = `${'<details>'.repeat(128)}\n\nB\n\n${'</details>'.repeat(128)}`
     const nodes = parse(source, true)

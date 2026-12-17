@@ -350,10 +350,25 @@ export function combineStructuredDetailsHtmlBlocks(
     const node = nodes[i]
     const nodeRaw = getMergeableNodeRaw(node)
     let nodePos = -1
+    // Source spelling of the opener when it differs from the LF-normalized token raw.
+    let sourceOpenRaw: string | undefined
     if (nodeRaw) {
       nodePos = findNodeRawPosition(node, nodeRaw, source, cursor, context)
-      if (nodePos !== -1)
+      if (nodePos !== -1) {
         cursor = nodePos + nodeRaw.length
+      }
+      else if (nodeRaw.includes('\n') && isDetailsOpenHtmlBlock(node)) {
+        // markdown-it normalizes CRLF in html_block token content, so a
+        // multi-line opener (`<details>\n<summary>`) never matches a CRLF
+        // source verbatim. Anchor on the token line range instead.
+        const anchor = context.getInternalNodeSourceRange(node)?.start ?? -1
+        const end = anchor >= cursor ? findLineEndingNormalizedEnd(source, anchor, nodeRaw) : -1
+        if (end !== -1) {
+          nodePos = anchor
+          cursor = end
+          sourceOpenRaw = source.slice(anchor, end)
+        }
+      }
     }
 
     if (!isDetailsOpenHtmlBlock(node)) {
@@ -374,7 +389,7 @@ export function combineStructuredDetailsHtmlBlocks(
       continue
     }
 
-    const openRaw = String(node.raw ?? getMergeableNodeRaw(node) ?? '')
+    const openRaw = sourceOpenRaw ?? String(node.raw ?? getMergeableNodeRaw(node) ?? '')
     const openStart = nodePos !== -1 ? nodePos : source.indexOf(openRaw, Math.max(0, cursor - openRaw.length))
     if (openStart === -1) {
       merged.push(node)

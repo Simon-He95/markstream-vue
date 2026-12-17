@@ -494,7 +494,10 @@ export function combineStructuredDetailsHtmlBlocks(
     // The scanner's offsets are absolute. The token can include indentation
     // before '<' and text after the closing tag, neither of which is in exact.raw.
     const explicitClose = exact?.closed === true
-    const closeStart = explicitClose ? exact.closeStart ?? exact.end : source.length
+    // A self-closing tag with inline text still owns that token. Preserve
+    // its text in both the source slice and the rendered Markdown.
+    const inlineTail = explicitClose && exact.closeStart == null && source.slice(exact.end, opener.end).trim() !== ''
+    const closeStart = explicitClose ? exact.closeStart ?? (inlineTail ? opener.end : exact.end) : source.length
     const openTagEndIndex = findTagCloseIndexOutsideQuotes(openRaw)
     // Derive the content boundaries from the source open tag rather than the
     // cached fragment raw: the stream can commit the `<details>` opener as a
@@ -506,7 +509,7 @@ export function combineStructuredDetailsHtmlBlocks(
       ? openStart + openTagEndIndex + 1
       : openStart + openRaw.length
     const middleSource = source.slice(middleSourceStart, closeStart)
-    const lineEnd = explicitClose ? extendHtmlBlockCloseToLineEnding(source, exact.end) : source.length
+    const lineEnd = explicitClose ? Math.max(closeStart, extendHtmlBlockCloseToLineEnding(source, exact.end)) : source.length
     const tokenEnd = explicitClose && closeIndex !== -1
       ? findLineEndingNormalizedEnd(source, closeStart, closeRaw.trimStart())
       : -1

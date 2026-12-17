@@ -97,9 +97,40 @@ describe('details block with CRLF line endings', () => {
     }
   })
 
-  it('splits text in the same token after a self-closing opener', () => {
+  it('keeps HTML tails and Markdown semantics after a self-closing line', () => {
+    for (const includeSourceMap of [true, false]) {
+      const options = { final: true, includeSourceMap }
+      const html = parseMarkdownToStructure('<details />\n<div>B</div>\r\nC', getMarkdown(), options)
+      expect(html).toMatchObject([{ raw: '<details />\n' }, { raw: '<div>B</div>\r\nC' }])
+      const markdown = parseMarkdownToStructure('<details />\n**bold**\n', getMarkdown(), options)
+      expect(markdown).toMatchObject([{ children: [] }, { type: 'paragraph', children: [{ type: 'strong' }] }])
+      const nested = parseMarkdownToStructure('<details>\n\n<details />\nbody\n</details>\n', getMarkdown(), options)
+      expect(nested).toMatchObject([{ children: [{ tag: 'details', children: [] }, { raw: 'body' }] }])
+    }
+  })
+
+  it('tokenizes consecutive self-closing lines individually before inline processing', () => {
+    const source = '<details />\n'.repeat(128)
+    const md = getMarkdown()
+    const tokens = md.parse(source, {})
+    expect(tokens).toHaveLength(128)
+    for (const [i, token] of tokens.entries())
+      expect(token.map).toEqual([i, i + 1])
+  })
+
+  it('splits text after a self-closing line', () => {
     const nodes = parseMarkdownToStructure('<details />\ntext\n', getMarkdown(), { final: true })
-    expect(nodes).toMatchObject([{ raw: '<details />\n', children: [] }, { raw: 'text\n' }])
+    expect(nodes).toMatchObject([{ raw: '<details />\n', children: [] }, { type: 'paragraph', raw: 'text' }])
+  })
+
+  it('preserves Markdown in the same token as a self-closing tag', () => {
+    const source = '<details /> **bold**\r\n'
+    const nodes = parseMarkdownToStructure(source, getMarkdown(), { final: true })
+    expect(nodes).toMatchObject([{
+      raw: source,
+      content: expect.stringContaining('<strong>bold</strong>'),
+      children: [{ type: 'paragraph', children: [{ type: 'strong' }] }],
+    }])
   })
 
   it('keeps summary lookup local to each compact block', () => {

@@ -142,6 +142,57 @@ describe('details block with CRLF line endings', () => {
     }
   })
 
+  it('keeps the nested summary and its body together inside a grouped opener', () => {
+    for (const gap of ['\n', '\n\n']) {
+      const source = ['<details>', '<details title="x">', '<summary>S</summary>', 'B', '</details>', '</details>'].join(gap).replace(/\n/g, '\r\n')
+      const md = getMarkdown()
+      for (const final of [false, true]) {
+        const nodes = parseMarkdownToStructure(source, md, { final, streamParse: true })
+        expect(nodes).toMatchObject([{
+          raw: source,
+          children: [{ tag: 'details', children: [{ tag: 'summary' }, { raw: 'B' }] }],
+        }])
+      }
+    }
+  })
+
+  it.each([
+    ['<details /><details>\n\nB\n\n</details>\n', [{ raw: '<details />', children: [] }, { tag: 'details', children: [{ raw: 'B' }] }]],
+    ['<details>\n\n<details /></details>\n', [{ tag: 'details', children: [{ raw: '<details />', children: [] }] }]],
+    ['<details>\n<summary>Use `<details>`</summary>\n\nB\n\n</details>\n\nAfter', [{ tag: 'details', children: [{ tag: 'summary' }, { raw: 'B' }] }, { raw: 'After' }]],
+    ['<details>\n<summary>Use `</details>`</summary>\n\nB\n\n</details>\n\nAfter', [{ tag: 'details', children: [{ tag: 'summary' }, { raw: 'B' }] }, { raw: 'After' }]],
+    ['<details\n  open />\n**B**\n', [{ tag: 'details', children: [] }, { type: 'paragraph', children: [{ type: 'strong' }] }]],
+  ] as const)('respects details boundaries while streaming %j', (input, expected) => {
+    for (const source of [input, input.replace(/\n/g, '\r\n')]) {
+      const md = getMarkdown()
+      const cold = getMarkdown()
+      const options = { streamParse: true, reuseStableTopLevelNodes: true, includeSourceMap: true }
+      for (let i = 1; i <= source.length; i++) {
+        const prefix = source.slice(0, i)
+        const nodes = parseMarkdownToStructure(prefix, md, { ...options, final: false })
+        expect(nodes, prefix).toEqual(parseMarkdownToStructure(prefix, cold, { ...options, final: false, streamParse: false }))
+        if (prefix.includes('<details /><')) {
+          const first = source.startsWith('<details />') ? nodes[0] : (nodes[0] as any).children[0]
+          expect(first, prefix).toMatchObject({ raw: '<details />', children: [], loading: false })
+        }
+      }
+      expect(parseMarkdownToStructure(source, md, { ...options, final: true })).toMatchObject(expected)
+    }
+  })
+
+  it('bounds fragment recursion while preserving the entire deep source', () => {
+    const source = `${'<details>'.repeat(128)}\n\nB\n\n${'</details>'.repeat(128)}`
+    const nodes = parse(source, true)
+    expect(nodes).toMatchObject([{ raw: source, loading: false }])
+    let child = nodes[0] as any
+    let depth = 0
+    while (child?.children?.length) {
+      depth++
+      child = child.children[0]
+    }
+    expect(depth).toBeLessThanOrEqual(16)
+  })
+
   it('pairs adjacent closes with the inner and outer details separately', () => {
     for (const gap of ['\n', '\r\n  ', '']) {
       const inner = '<details>\n\nB\n\n</details>'

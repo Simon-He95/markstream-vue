@@ -56,6 +56,7 @@ function buildDetailsChildParseOptions(options: ParseContext, final: boolean): P
     validateLink: options.validateLink,
   }
   return createChildParseContext(options, childOptions, {
+    detailsFragmentDepth: (options.detailsFragmentDepth ?? 0) + 1,
     disableStreamParse: true,
     disableStructuredReuse: true,
     isFragment: true,
@@ -311,8 +312,10 @@ function buildDetailsPrefixChildren(
   if (!innerPrefix.trim())
     return []
 
+  // A summary inside a nested details belongs to that child. Splitting
+  // around it here would detach both the summary and its following body.
   const summaryBlock = findNextHtmlBlockFromSource(innerPrefix, 'summary', 0)
-  if (!summaryBlock)
+  if (!summaryBlock || /<details(?=[\s/>])/i.test(innerPrefix.slice(0, summaryBlock.start)))
     return parseDetailsFragmentChildren(innerPrefix, context, options)
 
   const beforeSummary = innerPrefix.slice(0, summaryBlock.start)
@@ -377,6 +380,11 @@ export function combineStructuredDetailsHtmlBlocks(
   sourceCursor = 0,
   boundariesOut?: DetailsBlockBoundaryRecord[],
 ): [ParsedNode[], number] {
+  // Re-parsing a grouped opener restarts markdown-it's nesting budget.
+  // Keep deeper tokens intact rather than recursively parsing every suffix.
+  if ((options.detailsFragmentDepth ?? 0) >= 16)
+    return [nodes, sourceCursor]
+
   const merged: ParsedNode[] = []
   let cursor = sourceCursor
 

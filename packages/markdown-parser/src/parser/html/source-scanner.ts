@@ -2,6 +2,7 @@ import type { ParsedNode } from '../../types'
 import type { ParserRuntime } from '../runtime'
 import { VOID_HTML_TAGS } from '../../htmlTags'
 import { escapeTagForRegExp, findTagCloseIndexOutsideQuotes } from '../../htmlTagUtils'
+import { countRepeatedChar, findCodeSpanCloseIndex, isEscapedDelimiterAt } from '../markdown-context'
 import { getCachedRegex } from '../regex-cache'
 
 const NOT_WHITESPACE = /\S/
@@ -201,8 +202,23 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
   let depth = 1
   let index = openEnd + 1
 
+  // A literal tag in a Markdown code span cannot change details depth.
+  // Keep the next '<' until a code span actually crosses it.
+  let lt = -1
   while (index < source.length) {
-    const lt = source.indexOf('<', index)
+    if (lt < index)
+      lt = source.indexOf('<', index)
+    if (lowerTag === 'details' && lt > index) {
+      const tick = source.slice(index, lt).indexOf('`')
+      if (tick !== -1) {
+        const start = index + tick
+        const length = countRepeatedChar(source, start, '`')
+        const close = isEscapedDelimiterAt(source, start) ? -1 : findCodeSpanCloseIndex(source, start + length, length)
+        const sameBlock = close !== -1 && !/\r?\n[ \t]*\r?\n/.test(source.slice(start, close))
+        index = (sameBlock ? close : start) + length
+        continue
+      }
+    }
     if (lt === -1) {
       return {
         raw: source.slice(start),

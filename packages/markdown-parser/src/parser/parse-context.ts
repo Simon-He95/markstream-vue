@@ -8,6 +8,7 @@ const PARSE_CONTEXT = Symbol('markstream.parse-context')
 export interface ParseContext extends ParseOptions {
   [PARSE_CONTEXT]: true
   customHtmlBlockCursor: number
+  detailsFragmentDepth?: number
   disableStreamParse: boolean
   disableStructuredReuse: boolean
   insideStrong: boolean
@@ -58,6 +59,7 @@ export function createChildParseContext(
 ): ParseContext {
   return createParseContext(options, {
     runtime: parent.runtime,
+    detailsFragmentDepth: parent.detailsFragmentDepth,
     markdownIt: parent.markdownIt,
     referenceDefinitions: parent.referenceDefinitions,
     ...overrides,

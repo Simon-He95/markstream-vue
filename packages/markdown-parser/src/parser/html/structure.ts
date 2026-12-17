@@ -325,9 +325,8 @@ function buildDetailsPrefixChildren(
   ]
 }
 
-// Prefer the mapped spelling before looking farther ahead: a later LF copy
-// can otherwise steal an earlier CRLF block. Split siblings can lose their
-// map, in which case only try the cursor and its immediate line ending.
+// Match locally: a later LF copy can otherwise steal an earlier CRLF block.
+// Split siblings can lose their map, leaving only the previous cursor.
 function findDetailsRange(
   node: ParsedNode,
   raw: string,
@@ -339,17 +338,27 @@ function findDetailsRange(
 ) {
   const mapped = context.getInternalNodeSourceRange(node)?.start
   let start = mapped != null && mapped >= cursor ? mapped : cursor
-  if (start === cursor && (source[start] === '\r' || source[start] === '\n'))
+  if (start === cursor && (source[start] === '\r' || source[start] === '\n' || source[start] === ' ' || source[start] === '\t'))
     start = extendHtmlBlockCloseToLineEnding(source, start)
-  if (source.startsWith(raw, start))
-    return { start, end: start + raw.length }
+  // The tokenizer trims indentation when it splits off a sibling.
+  let tokenStart = start
+  if (raw.startsWith('<')) {
+    while (source[tokenStart] === ' ' || source[tokenStart] === '\t')
+      tokenStart++
+  }
+  if (source.startsWith(raw, tokenStart))
+    return { start, end: tokenStart + raw.length }
   if (raw.includes('\n')) {
-    const end = findLineEndingNormalizedEnd(source, start, raw, final || options?.isFragment ? undefined : options?.runtime)
+    const end = findLineEndingNormalizedEnd(source, tokenStart, raw, final || options?.isFragment ? undefined : options?.runtime)
     if (end !== -1)
       return { start, end }
   }
-  start = source.indexOf(raw, cursor)
-  return start === -1 ? undefined : { start, end: start + raw.length }
+  // A verbatim match farther ahead may be a completely different sibling.
+  return undefined
+}
+
+function isCompleteDetailsToken(raw: string) {
+  return /<\/details\s*>|\/\s*>/i.test(raw) && findNextHtmlBlockFromSource(raw, 'details', 0)?.closed === true
 }
 
 export interface DetailsBlockBoundaryRecord {
@@ -415,12 +424,15 @@ export function combineStructuredDetailsHtmlBlocks(
 
     const openStart = opener.start
     const openRaw = source.slice(openStart, opener.end)
-    let depth = 1
+    // A compact details consumes no subsequent close token, including
+    // when nested inside an outer block that does need one.
+    let depth = isCompleteDetailsToken(openRaw) ? 0 : 1
     let closeIndex = -1
-    for (let j = i + 1; j < nodes.length; j++) {
+    for (let j = i + 1; depth > 0 && j < nodes.length; j++) {
       const current = nodes[j]
       if (isDetailsOpenHtmlBlock(current)) {
-        depth++
+        if (!isCompleteDetailsToken(getMergeableNodeRaw(current)))
+          depth++
         continue
       }
       if (!isDetailsCloseHtmlBlock(current))
@@ -499,7 +511,7 @@ export function combineStructuredDetailsHtmlBlocks(
       ? findLineEndingNormalizedEnd(source, closeStart, closeRaw.trimStart())
       : -1
     // A lone '<' at the stream edge can still become the next sibling.
-    const pendingTag = !final && tokenEnd === source.length && tokenEnd === lineEnd + 1 && source[lineEnd] === '<'
+    const pendingTag = !final && tokenEnd === source.length && tokenEnd > lineEnd && /^[\t ]*<$/.test(source.slice(lineEnd))
     const closeSliceEnd = pendingTag ? lineEnd : Math.max(lineEnd, tokenEnd)
     const hasClosedBoundary = explicitClose && tokenEnd <= lineEnd
     const renderedCloseRaw = explicitClose
@@ -572,16 +584,13 @@ export function combineStructuredDetailsHtmlBlocks(
           ...children.slice(1),
         ]
       }
-      else if (openTagEndIndex !== -1) {
-        const summaryBlock = findNextHtmlBlockFromSource(source, 'summary', openStart + openTagEndIndex + 1)
-        if (summaryBlock && summaryBlock.closed) {
-          const gap = source.slice(openStart + openTagEndIndex + 1, summaryBlock.start)
-          if (/^[\t \r\n]*$/.test(gap)) {
-            prefixChildren = [
-              buildStructuredSummaryNode(summaryBlock.raw, context, buildDetailsChildParseOptions(options, final)),
-              ...prefixChildren,
-            ]
-          }
+      else if (openTagEndIndex !== -1 && /^[\t \r\n]*<summary\b/i.test(middleSource)) {
+        const summaryBlock = findNextHtmlBlockFromSource(middleSource, 'summary', 0)
+        if (summaryBlock?.closed) {
+          prefixChildren = [
+            buildStructuredSummaryNode(summaryBlock.raw, context, buildDetailsChildParseOptions(options, final)),
+            ...prefixChildren,
+          ]
         }
       }
     }

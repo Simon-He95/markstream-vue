@@ -1521,8 +1521,12 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
         // Escaping is what keeps author-controlled text out of the compiler.
         const closeRe = new RegExp(`<\\/\\s*${escapeTagForRegExp(tag)}\\s*>`, 'i')
         const closeMatch = closeRe.exec(raw)
-        const endTagIndex = closeMatch ? closeMatch.index : -1
-        const closeLen = closeMatch ? closeMatch[0].length : 0
+        // A self-closing details can share one markdown-it token with the
+        // next block. Split at its own '>', not the next sibling's close.
+        const openEnd = tag === 'details' && /^\s*<details\b/i.test(raw) ? findTagCloseIndexOutsideQuotes(raw) : -1
+        const selfClosed = openEnd !== -1 && /\/\s*>$/.test(raw.slice(0, openEnd + 1))
+        const endTagIndex = selfClosed ? openEnd : closeMatch ? closeMatch.index : -1
+        const closeLen = selfClosed ? 1 : closeMatch ? closeMatch[0].length : 0
 
         if (endTagIndex !== -1) {
           // Found a closing tag - split content

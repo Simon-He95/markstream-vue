@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { getMarkdown, parseMarkdownToStructure } from '../src'
+import * as scanner from '../src/parser/html/source-scanner'
 
 // Found by comparing LF and CRLF parses of the same text: a <details> whose
 // opener spans lines (`<details>\n<summary>`) was left as a flat html_block
@@ -71,6 +72,58 @@ describe('details block with CRLF line endings', () => {
       sourceMap: { startLine: gap ? 7 : 6, endLine: gap ? 13 : 12 },
       children: [{ tag: 'summary' }, { type: 'paragraph', raw: 'two' }],
     })
+  })
+
+  it.each([false, true])('keeps split siblings stable with source maps: %s', (includeSourceMap) => {
+    const options = { final: false, reuseStableTopLevelNodes: true, includeSourceMap }
+    const block = (body: string) => `<details>\n\n${body}\n\n</details>\n`
+    const middle = ` ${block('y').replace(/\n/g, '\r\n')}`
+    for (const first of [block('x'), '<details />\n', '<details />\r\n']) {
+      const md = getMarkdown('details-split-sibling')
+      const source = first + middle + block('z')
+      const [settled] = parseMarkdownToStructure(first, getMarkdown(), options)
+      for (let i = 1; i <= source.length; i++) {
+        const prefix = source.slice(0, i)
+        const nodes = parseMarkdownToStructure(prefix, md, { ...options, streamParse: true })
+        expect(nodes, JSON.stringify(prefix)).toEqual(parseMarkdownToStructure(prefix, getMarkdown(), { ...options, streamParse: false }))
+        if (i >= first.length)
+          expect(nodes[0], JSON.stringify(prefix)).toEqual(settled)
+      }
+      expect(parseMarkdownToStructure(source, md, { ...options, final: true })).toMatchObject([
+        { raw: first, loading: false },
+        { raw: middle, children: [{ raw: 'y' }] },
+        { raw: block('z'), children: [{ raw: 'z' }] },
+      ])
+    }
+  })
+
+  it('splits text in the same token after a self-closing opener', () => {
+    const nodes = parseMarkdownToStructure('<details />\ntext\n', getMarkdown(), { final: true })
+    expect(nodes).toMatchObject([{ raw: '<details />\n', children: [] }, { raw: 'text\n' }])
+  })
+
+  it('keeps summary lookup local to each compact block', () => {
+    const source = '<details>\r\nx\r\n</details>\r\n\r\n'.repeat(100)
+    const scan = vi.spyOn(scanner, 'findNextHtmlBlockFromSource')
+    try {
+      expect(parseMarkdownToStructure(source, getMarkdown(), { final: true })).toHaveLength(100)
+      // Count the search space, not wall time: every summary miss scans to EOF.
+      const searched = scan.mock.calls.reduce((total, [input, tag, start]) =>
+        tag === 'summary' ? total + input.length - start : total, 0)
+      expect(searched).toBeLessThanOrEqual(source.length)
+    }
+    finally {
+      scan.mockRestore()
+    }
+  })
+
+  it('does not count a compact nested block as an unmatched opener', () => {
+    const outer = '<details>\r\n<summary>Out</summary>\r\n\r\n<details>B</details>\r\n\r\nend\r\n\r\n</details>\r\n'
+    const nodes = parseMarkdownToStructure(`${outer}\r\nmore`, getMarkdown(), { final: true })
+    expect(nodes).toMatchObject([
+      { raw: outer, children: [{ tag: 'summary' }, { tag: 'details', children: [{ raw: 'B' }] }, { raw: 'end' }] },
+      { raw: 'more' },
+    ])
   })
 
   it('does not consume the next paragraph after a self-closing opener', () => {

@@ -56,6 +56,7 @@ function buildDetailsChildParseOptions(options: ParseContext, final: boolean): P
     validateLink: options.validateLink,
   }
   return createChildParseContext(options, childOptions, {
+    detailsFragmentDepth: (options.detailsFragmentDepth ?? 0) + 1,
     disableStreamParse: true,
     disableStructuredReuse: true,
     isFragment: true,
@@ -311,8 +312,10 @@ function buildDetailsPrefixChildren(
   if (!innerPrefix.trim())
     return []
 
+  // A summary inside a nested details belongs to that child. Splitting
+  // around it here would detach both the summary and its following body.
   const summaryBlock = findNextHtmlBlockFromSource(innerPrefix, 'summary', 0)
-  if (!summaryBlock)
+  if (!summaryBlock || /<details(?=[\s/>])/i.test(innerPrefix.slice(0, summaryBlock.start)))
     return parseDetailsFragmentChildren(innerPrefix, context, options)
 
   const beforeSummary = innerPrefix.slice(0, summaryBlock.start)
@@ -323,6 +326,40 @@ function buildDetailsPrefixChildren(
     buildStructuredSummaryNode(summaryBlock.raw, context, options),
     ...parseDetailsFragmentChildren(afterSummary, context, options),
   ]
+}
+
+// Match locally: a later LF copy can otherwise steal an earlier CRLF block.
+// Split siblings can lose their map, leaving only the previous cursor.
+function findDetailsRange(
+  node: ParsedNode,
+  raw: string,
+  source: string,
+  cursor: number,
+  context: HtmlStructureContext,
+  options: ParseContext | undefined,
+  final: boolean,
+) {
+  const mapped = context.getInternalNodeSourceRange(node)?.start
+  const start = mapped != null && mapped > cursor ? mapped : extendHtmlBlockCloseToLineEnding(source, cursor)
+  // Match the whitespace stripped by the tokenizer when splitting siblings.
+  let tokenStart = start
+  if (raw.startsWith('<')) {
+    while (tokenStart < source.length && /\s/.test(source[tokenStart]))
+      tokenStart++
+  }
+  if (source.startsWith(raw, tokenStart))
+    return { start, end: tokenStart + raw.length }
+  if (raw.includes('\n')) {
+    const end = findLineEndingNormalizedEnd(source, tokenStart, raw, final || options?.isFragment ? undefined : options?.runtime)
+    if (end !== -1)
+      return { start, end }
+  }
+  return undefined
+}
+
+function detailsTokenDepth(raw: string) {
+  const block = findNextHtmlBlockFromSource(raw, 'details', 0)
+  return block?.closed ? 0 : block?.openDepth ?? 1
 }
 
 export interface DetailsBlockBoundaryRecord {
@@ -343,20 +380,21 @@ export function combineStructuredDetailsHtmlBlocks(
   sourceCursor = 0,
   boundariesOut?: DetailsBlockBoundaryRecord[],
 ): [ParsedNode[], number] {
+  // Re-parsing a grouped opener restarts markdown-it's nesting budget.
+  // Keep deeper tokens intact rather than recursively parsing every suffix.
+  if ((options.detailsFragmentDepth ?? 0) >= 16)
+    return [nodes, sourceCursor]
+
   const merged: ParsedNode[] = []
   let cursor = sourceCursor
 
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
     const nodeRaw = getMergeableNodeRaw(node)
-    let nodePos = -1
-    if (nodeRaw) {
-      nodePos = findNodeRawPosition(node, nodeRaw, source, cursor, context)
+    if (!isDetailsOpenHtmlBlock(node)) {
+      const nodePos = findNodeRawPosition(node, nodeRaw, source, cursor, context)
       if (nodePos !== -1)
         cursor = nodePos + nodeRaw.length
-    }
-
-    if (!isDetailsOpenHtmlBlock(node)) {
       merged.push(node)
       if (boundariesOut) {
         const nodeLoading = (node as { loading?: boolean }).loading === true
@@ -374,9 +412,8 @@ export function combineStructuredDetailsHtmlBlocks(
       continue
     }
 
-    const openRaw = String(node.raw ?? getMergeableNodeRaw(node) ?? '')
-    const openStart = nodePos !== -1 ? nodePos : source.indexOf(openRaw, Math.max(0, cursor - openRaw.length))
-    if (openStart === -1) {
+    const opener = findDetailsRange(node, nodeRaw, source, cursor, context, options, final)
+    if (!opener) {
       merged.push(node)
       if (boundariesOut) {
         boundariesOut.push({
@@ -391,12 +428,17 @@ export function combineStructuredDetailsHtmlBlocks(
       continue
     }
 
-    let depth = 1
+    const openStart = opener.start
+    const openRaw = source.slice(openStart, opener.end)
+    // A compact details consumes no subsequent close token, including
+    // when nested inside an outer block that does need one.
+    const openDepth = detailsTokenDepth(openRaw)
+    let depth = openDepth
     let closeIndex = -1
-    for (let j = i + 1; j < nodes.length; j++) {
+    for (let j = i + 1; depth > 0 && j < nodes.length; j++) {
       const current = nodes[j]
       if (isDetailsOpenHtmlBlock(current)) {
-        depth++
+        depth += detailsTokenDepth(getMergeableNodeRaw(current))
         continue
       }
       if (!isDetailsCloseHtmlBlock(current))
@@ -455,14 +497,13 @@ export function combineStructuredDetailsHtmlBlocks(
         })()
       : openRaw
 
-    const explicitClose = selfContained || (closeIndex !== -1 && exact?.closed === true)
-    const trimmedCloseRaw = closeRaw.replace(/[\t\r\n ]+$/, '')
-    const closeStart = explicitClose
-      ? (() => {
-          const closeOffset = (exact?.raw ?? '').lastIndexOf(trimmedCloseRaw)
-          return closeOffset === -1 ? source.length : openStart + closeOffset
-        })()
-      : source.length
+    // The scanner's offsets are absolute. The token can include indentation
+    // before '<' and text after the closing tag, neither of which is in exact.raw.
+    const explicitClose = exact?.closed === true
+    // A self-closing tag with inline text still owns that token. Preserve
+    // its text in both the source slice and the rendered Markdown.
+    const inlineTail = explicitClose && exact.closeStart == null && source.slice(exact.end, opener.end).trim() !== ''
+    const closeStart = explicitClose ? exact.closeStart ?? (inlineTail ? opener.end : exact.end) : source.length
     const openTagEndIndex = findTagCloseIndexOutsideQuotes(openRaw)
     // Derive the content boundaries from the source open tag rather than the
     // cached fragment raw: the stream can commit the `<details>` opener as a
@@ -473,13 +514,16 @@ export function combineStructuredDetailsHtmlBlocks(
     const middleSourceStart = openTagEndIndex !== -1
       ? openStart + openTagEndIndex + 1
       : openStart + openRaw.length
-    const middleSource = source.slice(middleSourceStart, closeStart === -1 ? source.length : closeStart)
-    const closeMarkupEnd = closeStart + trimmedCloseRaw.length
-    const closeSliceEnd = explicitClose
-      ? Math.max(closeStart + closeRaw.length, extendHtmlBlockCloseToLineEnding(source, closeMarkupEnd))
-      : source.length
-    // A closing token can include text after </details>, so it may not identify a reusable source boundary.
-    const hasClosedBoundary = explicitClose && closeStart < source.length && closeSliceEnd <= source.length
+    const middleSource = source.slice(middleSourceStart, closeStart)
+    const lineEnd = explicitClose ? Math.max(closeStart, extendHtmlBlockCloseToLineEnding(source, exact.end)) : source.length
+    const tokenEnd = explicitClose && closeIndex !== -1
+      ? findLineEndingNormalizedEnd(source, closeStart, closeRaw.trimStart())
+      : -1
+    // A trailing '<' may start a sibling or a still-incomplete outer close.
+    const pendingTag = !final && tokenEnd === source.length && tokenEnd > lineEnd
+      && '</details>'.startsWith(source.slice(lineEnd).trim().toLowerCase())
+    const closeSliceEnd = pendingTag ? lineEnd : Math.max(lineEnd, tokenEnd)
+    const hasClosedBoundary = explicitClose && tokenEnd <= lineEnd
     const renderedCloseRaw = explicitClose
       ? source.slice(closeStart, closeSliceEnd)
       : closeRaw
@@ -511,7 +555,10 @@ export function combineStructuredDetailsHtmlBlocks(
       continue
     }
 
-    const middleNodes = selfContained
+    // When multiple openers share one token, its prefix and the body
+    // belong to the same nested subtree. Parse that slice as a unit.
+    const grouped = openDepth > 1
+    const middleNodes = selfContained || grouped
       ? []
       : closeIndex === -1 ? nodes.slice(i + 1) : nodes.slice(i + 1, closeIndex)
     const [children] = combineStructuredDetailsHtmlBlocks(
@@ -523,7 +570,7 @@ export function combineStructuredDetailsHtmlBlocks(
       openStart + openRaw.length,
     )
     let prefixChildren = buildDetailsPrefixChildren(
-      effectiveOpenRaw,
+      grouped ? source.slice(openStart, closeStart) : effectiveOpenRaw,
       context,
       buildDetailsChildParseOptions(options, final),
     )
@@ -550,16 +597,13 @@ export function combineStructuredDetailsHtmlBlocks(
           ...children.slice(1),
         ]
       }
-      else if (openTagEndIndex !== -1) {
-        const summaryBlock = findNextHtmlBlockFromSource(source, 'summary', openStart + openTagEndIndex + 1)
-        if (summaryBlock && summaryBlock.closed) {
-          const gap = source.slice(openStart + openTagEndIndex + 1, summaryBlock.start)
-          if (/^[\t \r\n]*$/.test(gap)) {
-            prefixChildren = [
-              buildStructuredSummaryNode(summaryBlock.raw, context, buildDetailsChildParseOptions(options, final)),
-              ...prefixChildren,
-            ]
-          }
+      else if (openTagEndIndex !== -1 && /^[\t \r\n]*<summary\b/i.test(middleSource)) {
+        const summaryBlock = findNextHtmlBlockFromSource(middleSource, 'summary', 0)
+        if (summaryBlock?.closed) {
+          prefixChildren = [
+            buildStructuredSummaryNode(summaryBlock.raw, context, buildDetailsChildParseOptions(options, final)),
+            ...prefixChildren,
+          ]
         }
       }
     }
@@ -695,7 +739,13 @@ export function mergeSplitTopLevelHtmlBlocks(
     const node = merged[i]
     const nodeRaw = getMergeableNodeRaw(node)
     const tag = node?.type === 'html_block' ? String(node.tag ?? '').toLowerCase() : ''
-    if (node?.type !== 'html_block' || tag === 'details') {
+    if (tag === 'details' || isDetailsCloseHtmlBlock(node)) {
+      const range = findDetailsRange(node, nodeRaw, source, sourceHtmlCursor, context, options, final)
+      if (range)
+        sourceHtmlCursor = range.end
+      continue
+    }
+    if (node?.type !== 'html_block') {
       const nodePos = findNodeRawPosition(node, nodeRaw, source, sourceHtmlCursor, context)
       if (nodePos !== -1)
         sourceHtmlCursor = nodePos + nodeRaw.length

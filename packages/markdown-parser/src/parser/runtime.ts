@@ -198,10 +198,11 @@ export function getCachedSourceLineOffsets(runtime: ParserRuntime, source: strin
     const chunk = runtime.getSafeChunk(cached.source, source)
     const scan = chunk ?? source
     const base = chunk === undefined ? 0 : start
-    for (let i = start - base; i < scan.length; i++) {
-      if (scan.charCodeAt(i) === 10)
-        offsets.push(base + i + 1)
-    }
+    // A trailing CR already started a line. If LF arrives separately,
+    // replace that offset rather than counting the same break twice.
+    if (cached.source.endsWith('\r') && scan.charCodeAt(start - base) === 10)
+      offsets.pop()
+    appendLineOffsets(offsets, scan, start - base, base)
     cached.source = source
     return offsets
   }
@@ -216,11 +217,17 @@ export function getCachedSourceLineOffsets(runtime: ParserRuntime, source: strin
  */
 export function computeSourceLineOffsets(source: string): number[] {
   const offsets = [0]
-  for (let i = 0; i < source.length; i++) {
-    if (source.charCodeAt(i) === 10)
-      offsets.push(i + 1)
-  }
+  appendLineOffsets(offsets, source, 0, 0)
   return offsets
+}
+
+// Use the same CR, LF and CRLF boundaries as markdown-it's normalization.
+function appendLineOffsets(offsets: number[], source: string, start: number, base: number) {
+  for (let i = start; i < source.length; i++) {
+    const code = source.charCodeAt(i)
+    if (code === 10 || (code === 13 && source.charCodeAt(i + 1) !== 10))
+      offsets.push(base + i + 1)
+  }
 }
 
 export interface ParserRuntimeSemantics {

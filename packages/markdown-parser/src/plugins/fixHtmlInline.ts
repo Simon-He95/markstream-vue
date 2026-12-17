@@ -3,6 +3,7 @@ import type { MarkdownToken } from '../types'
 import { normalizeCustomHtmlTagName } from '../customHtmlTags'
 import { STANDARD_BLOCK_HTML_TAGS, STANDARD_HTML_TAGS, VOID_HTML_TAGS } from '../htmlTags'
 import { escapeTagForRegExp, findTagCloseIndexOutsideQuotes } from '../htmlTagUtils'
+import { findNextHtmlBlockFromSource } from '../parser/html/source-scanner'
 
 const VOID_TAGS = VOID_HTML_TAGS
 
@@ -778,6 +779,65 @@ const BASE_AUTO_CLOSE_INLINE_TAGS = [
 ]
 
 export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineOptions = {}) {
+  // A standalone self-closing details ends on this line. Let the block
+  // parser handle the following Markdown with its own source map rather
+  // than repeatedly splitting and rescanning an entire HTML suffix.
+  md.block.ruler.before('html_block', 'self_closed_details', (state: {
+    src: string
+    bMarks: number[]
+    eMarks: number[]
+    tShift: number[]
+    sCount: number[]
+    blkIndent: number
+    line: number
+    push: (type: string, tag: string, nesting: number) => MarkdownToken
+    getLines: (start: number, end: number, indent: number, keepLastLF: boolean) => string
+  }, line: number, end: number, silent: boolean) => {
+    const start = state.bMarks[line] + state.tShift[line]
+    if (state.src.charCodeAt(start) !== 60 || !md.options.html || state.sCount[line] - state.blkIndent >= 4)
+      return false
+    const lineText = (i: number) => state.src.slice(state.bMarks[i] + state.tShift[i], state.eMarks[i]).trimEnd()
+    const isSelfClosed = (raw: string) => /^<details(?=[\s/])/i.test(raw) && /\/\s*>$/.test(raw) && findTagCloseIndexOutsideQuotes(raw) === raw.length - 1
+    let raw = lineText(line)
+    if (!/^<\/?details(?=[\s/>]|$)/i.test(raw))
+      return false
+    let next = line + 1
+    // Attribute values may span lines and contain quoted '>'. Stop at
+    // the first real tag end, never at a following sibling's '/>'.
+    if (/^<details/i.test(raw) && findTagCloseIndexOutsideQuotes(raw) === -1) {
+      const close = findTagCloseIndexOutsideQuotes(state.src, start)
+      if (close === -1)
+        return false
+      while (next < end && state.eMarks[next - 1] < close && state.sCount[next] >= state.blkIndent)
+        next++
+      raw = state.src.slice(start, state.eMarks[next - 1]).trimEnd()
+    }
+    if (!isSelfClosed(raw)) {
+      // An HTML block can start on the preceding details close and swallow
+      // the self-closing line. Stop before it, within this nonblank run.
+      while (next < end && state.sCount[next] >= state.blkIndent) {
+        const following = lineText(next)
+        if (!following)
+          return false
+        if (/<\/details\s*>$/i.test(raw) && state.sCount[next] - state.blkIndent < 4
+          && (isSelfClosed(following) || (/^<details(?:\s|$)/i.test(following) && findTagCloseIndexOutsideQuotes(following) === -1))) {
+          break
+        }
+        raw = following
+        next++
+      }
+      if (next >= end || state.sCount[next] < state.blkIndent)
+        return false
+    }
+    if (!silent) {
+      state.line = next
+      const token = state.push('html_block', '', 0)
+      token.map = [line, state.line]
+      token.content = state.getLines(line, state.line, state.blkIndent, true)
+    }
+    return true
+  }, { alt: ['paragraph', 'reference', 'blockquote'] })
+
   const configuredCustomTagSet = new Set<string>()
   if (options.customHtmlTags?.length) {
     for (const t of options.customHtmlTags) {
@@ -1428,7 +1488,11 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i] as MarkdownToken & { content?: string, children: MarkdownToken[], loading?: boolean }
       if (t.type === 'html_block') {
-        const rawTag = t.content?.match(/<([^\s>/]+)/)?.[1] ?? ''
+        // A closing token can also contain a sibling or a second close.
+        // Keep the first close independent even before the next tag is complete.
+        const rawTag = /^\s*<\/details\s*>\s*<(?:[A-Z!?]|\/details\s*>)/i.test(t.content ?? '')
+          ? 'details'
+          : t.content?.match(/<([^\s>/]+)/)?.[1] ?? ''
         const tag = rawTag.toLowerCase()
 
         // Special tags: comments, doctypes, processing instructions
@@ -1503,6 +1567,21 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
         if (['br', 'hr', 'img', 'input', 'link', 'meta', 'div', 'p', 'ul', 'li'].includes(tag))
           continue
 
+        // A self-closing details and an adjacent tag can share one HTML
+        // token. Split before matching closes, including a partial tag at
+        // the stream edge. Plain inline text still belongs to this token.
+        if (tag === 'details' && /^\s*<details(?=[\s/])/i.test(t.content ?? '')) {
+          const content = t.content ?? ''
+          const end = findTagCloseIndexOutsideQuotes(content) + 1
+          if (end && /\/\s*>$/.test(content.slice(0, end))) {
+            const tail = content.slice(end).trimStart()
+            if (tail.startsWith('<')) {
+              t.content = content.slice(0, end)
+              toks.splice(i + 1, 0, { type: 'html_block', content: tail } as MarkdownToken)
+            }
+          }
+        }
+
         // Other HTML tags: convert to inline type for better handling
         // Parse attributes and check for closing tag
         t.type = 'inline'
@@ -1521,8 +1600,15 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
         // Escaping is what keeps author-controlled text out of the compiler.
         const closeRe = new RegExp(`<\\/\\s*${escapeTagForRegExp(tag)}\\s*>`, 'i')
         const closeMatch = closeRe.exec(raw)
-        const endTagIndex = closeMatch ? closeMatch.index : -1
-        const closeLen = closeMatch ? closeMatch[0].length : 0
+        let endTagIndex = closeMatch ? closeMatch.index : -1
+        let closeLen = closeMatch ? closeMatch[0].length : 0
+        // The first textual close may be nested or inside inline code.
+        // In that case use the same boundary as the structure pass.
+        if (closeMatch && tag === 'details' && /^\s*<details\b/i.test(raw)) {
+          const block = findNextHtmlBlockFromSource(raw, tag, 0)
+          endTagIndex = block?.closeStart ?? -1
+          closeLen = block?.closeStart != null ? block.end - block.closeStart : 0
+        }
 
         if (endTagIndex !== -1) {
           // Found a closing tag - split content

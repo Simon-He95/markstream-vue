@@ -2,6 +2,7 @@ import type { ParsedNode } from '../../types'
 import type { ParserRuntime } from '../runtime'
 import { VOID_HTML_TAGS } from '../../htmlTags'
 import { escapeTagForRegExp, findTagCloseIndexOutsideQuotes } from '../../htmlTagUtils'
+import { countRepeatedChar, findCodeSpanCloseIndex, isEscapedDelimiterAt } from '../markdown-context'
 import { getCachedRegex } from '../regex-cache'
 
 const NOT_WHITESPACE = /\S/
@@ -201,13 +202,42 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
   let depth = 1
   let index = openEnd + 1
 
+  // Keep code local to this block: a backtick in a later sibling must not
+  // reinterpret the current close. Fences can span blank lines; inline
+  // backticks are considered only on the current line.
+  let lt = -1
   while (index < source.length) {
-    const lt = source.indexOf('<', index)
+    if (lt < index)
+      lt = source.indexOf('<', index)
+    if (lowerTag === 'details' && lt > index) {
+      const marker = /`|~{3,}/.exec(source.slice(index, lt))
+      if (marker) {
+        const start = index + marker.index
+        const length = countRepeatedChar(source, start, source[start])
+        const end = start + length
+        index = end
+        // A backtick in the info string rules out a backtick fence.
+        if (length >= 3 && /[\r\n] {0,3}$/.test(source.slice(Math.max(0, start - 4), start))
+          && (source[start] === '~' || !/^[^\r\n`]*`/.test(source.slice(end)))) {
+          const fenceEnd = getCachedRegex(String.raw`^ {0,3}${source[start]}{${length},}[ \t]*$`, 'gm')
+          fenceEnd.lastIndex = end
+          const close = fenceEnd.exec(source)
+          index = close ? close.index + close[0].length : source.length
+        }
+        else if (source[start] === '`' && !isEscapedDelimiterAt(source, start)) {
+          const close = findCodeSpanCloseIndex(source, end, length)
+          if (close !== -1 && !/[\r\n]|<\/details\s*>\s*</i.test(source.slice(end, close)))
+            index = close + length
+        }
+        continue
+      }
+    }
     if (lt === -1) {
       return {
         raw: source.slice(start),
         start,
         end: source.length,
+        openDepth: depth,
         closed: false,
       }
     }
@@ -239,7 +269,8 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
       continue
     }
 
-    if (!markup.closing && RAW_TEXT_HTML_TAGS.has(markup.tag)) {
+    const literalCode = lowerTag === 'details' && !markup.selfClosing && (markup.tag === 'code' || markup.tag === 'pre')
+    if (!markup.closing && (literalCode || RAW_TEXT_HTML_TAGS.has(markup.tag))) {
       const close = findRawTextClose(markup.tag, markup.end)
       index = close?.end ?? source.length
       continue
@@ -252,6 +283,7 @@ export function findNextHtmlBlockFromSource(source: string, tag: string, startIn
     raw: source.slice(start),
     start,
     end: source.length,
+    openDepth: depth,
     closed: false,
   }
 }

@@ -748,14 +748,14 @@ export function mergeSplitTopLevelHtmlBlocks(
     }
 
     if (preservesCurrentRaw) {
-      // Keep the source spelling across appends. Switching to LF here would
-      // invalidate the renderer's append-only prefix and remount its subtree.
+      // Start at the same opener as exact.raw. Reintroducing indentation or
+      // switching to LF would break the renderer's append-only prefix.
       // The source scanner also skips comments and raw text unlike the token matcher.
-      node.raw = source.slice(start, end)
+      node.raw = source.slice(exact.start, end)
       node.content = node.raw
       node.loading = false
       if (options?.includeSourceMap)
-        node.sourceMap = createSourceMapFromOffsets(source, start, end, options)
+        node.sourceMap = createSourceMapFromOffsets(source, exact.start, end, options)
       continue
     }
 

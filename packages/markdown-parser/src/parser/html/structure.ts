@@ -734,7 +734,6 @@ export function mergeSplitTopLevelHtmlBlocks(
 
   const merged = nodes.slice()
   let sourceHtmlCursor = initialSourceCursor
-  const hasCarriageReturn = source.includes('\r')
 
   for (let i = 0; i < merged.length; i++) {
     const node = merged[i]
@@ -772,14 +771,15 @@ export function mergeSplitTopLevelHtmlBlocks(
           start = anchor
       }
     }
-    // A split sibling has no map, and its LF token text never matches a CRLF
-    // source verbatim: resume right after the previous block instead of
-    // letting the closed-tag fallback below cut the node short.
-    if (start === -1 && !range && nodeRaw.includes('\n') && hasCarriageReturn) {
+    // A split sibling has no map. Match at the cursor before searching for a
+    // later LF copy, without scanning the whole source for CR per sibling.
+    if (start === -1 && !range && nodeRaw.includes('\n')) {
       let candidate = sourceHtmlCursor
       while (candidate < source.length && /\s/.test(source[candidate]))
         candidate++
-      const normalizedEnd = source.includes('\r')
+      // The first CR must occur within the LF token length: offsets agree
+      // until that first line-ending difference. Otherwise keep the LF path.
+      const normalizedEnd = source.slice(candidate, candidate + nodeRaw.length).includes('\r')
         ? findLineEndingNormalizedEnd(source, candidate, nodeRaw, final || options?.isFragment ? undefined : options?.runtime)
         : -1
       if (normalizedEnd !== -1) {

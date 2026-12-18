@@ -1,3 +1,10 @@
+## [2.0.40](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.39...markstream-vue@2.0.40) (2026-12-18)
+
+### Fixes
+
+- Structure `<details>` with multi-line and CRLF openers, pair nested closes, keep self-closing siblings after a details close, and align streamed line offsets with markdown-it. This release includes `stream-markdown-parser@1.2.38`. ([#883](https://github.com/Simon-He95/markstream-vue/pull/883))
+- Keep HTML lines after an unmapped sibling in CRLF input and bound CR probes to the unmapped sibling, verified for every streamed frame. ([#884](https://github.com/Simon-He95/markstream-vue/pull/884))
+
 ## [2.0.39](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.38...markstream-vue@2.0.39) (2026-12-17)
 
 ### Performance and fixes

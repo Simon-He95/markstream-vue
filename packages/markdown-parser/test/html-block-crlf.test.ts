@@ -51,6 +51,40 @@ describe('html block with CRLF line endings', () => {
     expect(parseMarkdownToStructure(source, md, { final: true })[0]).toMatchObject({ raw: source, content: source, loading: false })
   })
 
+  it('keeps an unmapped CRLF sibling stable across streaming appends', () => {
+    const md = getMarkdown('html-block-crlf-sibling-stream')
+    const cold = getMarkdown('html-block-crlf-sibling-cold')
+    let source = ''
+    for (const chunk of ['<summary>S</summary>', '\r', '\n<div>x</div>', '\r', '\nzzz', '\r', '\n']) {
+      source += chunk
+      const streamed = parseMarkdownToStructure(source, md, {
+        final: false,
+        streamParse: true,
+        reuseStableTopLevelNodes: true,
+      })
+      const coldNodes = parseMarkdownToStructure(source, cold, {
+        final: false,
+        streamParse: false,
+      })
+      expect(streamed.map(node => ({
+        type: node.type,
+        raw: node.raw,
+        content: node.content,
+        loading: node.loading,
+      }))).toEqual(coldNodes.map(node => ({
+        type: node.type,
+        raw: node.raw,
+        content: node.content,
+        loading: node.loading,
+      })))
+    }
+
+    const finalNodes = parseMarkdownToStructure(source, md, { final: true })
+    const coldFinalNodes = parseMarkdownToStructure(source, cold, { final: true })
+    expect(finalNodes.map(node => String(node.raw).replace(/\r\n/g, '\n')))
+      .toEqual(coldFinalNodes.map(node => String(node.raw).replace(/\r\n/g, '\n')))
+  })
+
   it.each(['<!-- <div> -->', '<script>"<div>"</script>'])('ignores a nested opener in %s after the real close', (inner) => {
     const md = getMarkdown('html-block-crlf-close')
     let source = `<div>${inner}</div>`

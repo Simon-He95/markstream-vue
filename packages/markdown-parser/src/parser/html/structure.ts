@@ -734,6 +734,7 @@ export function mergeSplitTopLevelHtmlBlocks(
 
   const merged = nodes.slice()
   let sourceHtmlCursor = initialSourceCursor
+  const hasCarriageReturn = source.includes('\r')
 
   for (let i = 0; i < merged.length; i++) {
     const node = merged[i]
@@ -774,7 +775,7 @@ export function mergeSplitTopLevelHtmlBlocks(
     // A split sibling has no map, and its LF token text never matches a CRLF
     // source verbatim: resume right after the previous block instead of
     // letting the closed-tag fallback below cut the node short.
-    if (start === -1 && !range && nodeRaw.includes('\n')) {
+    if (start === -1 && !range && nodeRaw.includes('\n') && hasCarriageReturn) {
       let candidate = sourceHtmlCursor
       while (candidate < source.length && /\s/.test(source[candidate]))
         candidate++

@@ -363,7 +363,7 @@ export function MarkstreamVirtualTimeline<T = MarkstreamTimelineItem>(props: Mar
       data-markstream-virtual-timeline="1"
       classList={{ 'is-restoring-thread': restorePaint() }}
       aria-busy={restorePaint()}
-      style={{ 'overflow': 'auto', 'overflow-anchor': 'none', 'position': 'relative', 'height': '100%', ...props.style }}
+      style={{ 'overflow': 'auto', 'overflow-anchor': 'auto', 'position': 'relative', 'height': '100%', ...props.style }}
       onScroll={() => {
         lastScrollTop = root.scrollTop
         wasNearBottom = root.scrollHeight - root.scrollTop - root.clientHeight <= 48

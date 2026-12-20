@@ -7,6 +7,7 @@ import { ensureParseContext } from '../parse-context'
 import { cloneTokenWithMutableChildren } from '../token-copy'
 import { unwrapFinalLoadingNodes } from './inline-final-cleanup'
 import { dispatchInlineToken } from './inline-token-dispatcher'
+import { previewStrikethrough } from './strikethrough-parser'
 import { simpleTextNode } from './text-parser'
 
 export { isLikelyUrl } from './link-image-recovery'
@@ -110,6 +111,9 @@ export function parseInlineTokens(
     const token = state.tokens[state.index] as MarkdownToken
     dispatchInlineToken(state, token)
   }
+
+  if (!parseContext.final && raw?.includes('~~'))
+    previewStrikethrough(state.result, raw)
 
   return unwrapFinalLoadingNodes(state.result, parseContext, raw)
 }

@@ -199,7 +199,7 @@ export function reuseFinalizedStreamNodes(runtime: ParserRuntime, source: string
       if (child.type === 'text') {
         if (typeof child.content !== 'string')
           return undefined
-        if (/[\\`*_[\]$<>|]/.test(child.content) || /\(\s*$/.test(child.content))
+        if (/[\\`*_[\]$<>|]|~~/.test(child.content) || /\(\s*$/.test(child.content))
           return undefined
         reconstructed += child.content
       }

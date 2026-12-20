@@ -36,12 +36,18 @@ describe('trailing mid-state marker stripping', () => {
     ])
   })
 
-  it.each([['~', 'strikethrough'], ['*', 'strong']])('recovers long %s runs without exhausting the stack', (marker, type) => {
-    const source = `Intro ${marker.repeat(8192)}!`
+  it.each([false, true])('keeps a long tilde run literal without creating empty spans (final: %s)', (final) => {
+    const source = `Intro ${'~'.repeat(8192)}!`
+    const nodes = parseMarkdownToStructure(source, getMarkdown('long-tildes'), { final })
+    expect(nodes[0]).toMatchObject({ type: 'paragraph', raw: source, children: [{ type: 'text', content: source, raw: source }] })
+  })
+
+  it('recovers long asterisk runs without exhausting the stack', () => {
+    const source = `Intro ${'*'.repeat(8192)}!`
     const nodes = parseMarkdownToStructure(source, getMarkdown('long-markers'), { final: true, streamParse: false })
     expect(nodes[0]).toMatchObject({ type: 'paragraph', raw: source })
     const children = (nodes[0] as { children: Array<{ type: string, raw?: string }> }).children
-    expect(children.filter(child => child.type === type)).toHaveLength(2048)
+    expect(children.filter(child => child.type === 'strong')).toHaveLength(2048)
     expect(children.map(child => child.raw).join('')).toBe(source)
   })
 

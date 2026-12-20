@@ -37,30 +37,25 @@ import {
   INLINE_TEXT_MARKER_OPEN_PAREN,
   stripTrailingMidStateMarker,
 } from './literal-text-helpers'
-import { parseStrikethroughToken } from './strikethrough-parser'
 import { parseStrongToken } from './strong-parser'
 import { parseTextToken } from './text-parser'
 
-// Precompiled regexes used frequently in inline parsing
-const STRIKETHROUGH_RE = /~~[^~]/
 function isCurrentStreamToken(state: InlineParseState, token: MarkdownToken) {
   return token === state.tokens[state.index]
 }
 
-function handleEmphasisAndStrikethrough(state: InlineParseState, content: string, token: MarkdownToken): boolean | string {
-  const hasAsterisk = content.includes('*')
-  const hasStrikethrough = content.includes('~~')
-  if (!hasAsterisk && !hasStrikethrough)
+function handleEmphasis(state: InlineParseState, content: string, token: MarkdownToken): boolean | string {
+  if (!content.includes('*'))
     return false
 
   const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1
     ? state.raw
     : String(token.content ?? '')
   const markerCandidates: Array<{
-    type: 'strong' | 'emphasis' | 'strikethrough'
+    type: 'strong' | 'emphasis'
     index: number
   }> = []
-  const literalIntrawordRunPairEnd = hasAsterisk ? findLiteralIntrawordAsteriskRunPairEnd(content) : -1
+  const literalIntrawordRunPairEnd = findLiteralIntrawordAsteriskRunPairEnd(content)
   if (literalIntrawordRunPairEnd !== -1) {
     state.pushText(content.slice(0, literalIntrawordRunPairEnd), content.slice(0, literalIntrawordRunPairEnd))
     const afterContent = content.slice(literalIntrawordRunPairEnd)
@@ -69,18 +64,10 @@ function handleEmphasisAndStrikethrough(state: InlineParseState, content: string
     state.index++
     return true
   }
-  if (hasStrikethrough && STRIKETHROUGH_RE.test(content)) {
-    const idx = content.indexOf('~~')
-    // Only preview an unmatched opener while the stream is still in progress.
-    if (idx !== -1 && (!state.options?.final || content.includes('~~', idx + 2)))
-      markerCandidates.push({ type: 'strikethrough', index: idx })
-  }
-  if (hasAsterisk) {
-    const idx = content.indexOf('**')
-    if (idx !== -1)
-      markerCandidates.push({ type: 'strong', index: idx })
-  }
-  if (hasAsterisk && /\*[^*]/.test(content)) {
+  const strongIndex = content.indexOf('**')
+  if (strongIndex !== -1)
+    markerCandidates.push({ type: 'strong', index: strongIndex })
+  if (/\*[^*]/.test(content)) {
     const idx = rawSource
       ? findNextUnescapedAsterisk(rawSource, 0)
       : content.indexOf('*')
@@ -105,31 +92,6 @@ function handleEmphasisAndStrikethrough(state: InlineParseState, content: string
   if (!nextMarker)
     return false
 
-  // strikethrough (~~)
-  if (nextMarker.type === 'strikethrough') {
-    const idx = nextMarker.index
-    const beforeText = idx > -1 ? content.slice(0, idx) : ''
-    if (beforeText)
-      state.pushText(beforeText, beforeText)
-    if (idx === -1) {
-      state.index++
-      return true
-    }
-    const closeIdx = content.indexOf('~~', idx + 2)
-    const inner = closeIdx === -1 ? content.slice(idx + 2) : content.slice(idx + 2, closeIdx)
-    const after = closeIdx === -1 ? '' : content.slice(closeIdx + 2)
-    const { node } = parseStrikethroughToken([
-      { type: 's_open', tag: 's', content: '', markup: '~~', info: '', meta: null },
-      { type: 'text', tag: '', content: inner, markup: '', info: '', meta: null },
-      { type: 's_close', tag: 's', content: '', markup: '~~', info: '', meta: null },
-    ], 0, state.parseInlineTokens, state.options)
-    state.resetCurrentTextNode()
-    state.pushParsed(node)
-    if (after)
-      return after
-    state.index++
-    return true
-  }
   // strong (**)
   // Note: markdown-it may sometimes leave `**...**` as a plain text token
   // (e.g. when wrapping inline HTML like `<font>...</font>`). In that case,
@@ -344,7 +306,7 @@ function handleEmphasisAndStrikethrough(state: InlineParseState, content: string
 }
 
 function handleEmphasisBeforeCode(state: InlineParseState, content: string, token: MarkdownToken) {
-  const handled = handleEmphasisAndStrikethrough(state, content, token)
+  const handled = handleEmphasis(state, content, token)
   if (typeof handled === 'string') {
     handleTextToken(state, { type: 'text', content: handled, raw: handled } as MarkdownToken)
     return true
@@ -580,7 +542,7 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
     && handleInlineLinkContent(state, content, token)) {
     return
   }
-  const handled = handleEmphasisAndStrikethrough(state, content, token)
+  const handled = handleEmphasis(state, content, token)
   if (handled)
     return typeof handled === 'string' ? handled : undefined
 

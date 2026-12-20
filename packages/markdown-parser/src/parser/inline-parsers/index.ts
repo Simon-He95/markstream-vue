@@ -7,12 +7,26 @@ import { ensureParseContext } from '../parse-context'
 import { cloneTokenWithMutableChildren } from '../token-copy'
 import { unwrapFinalLoadingNodes } from './inline-final-cleanup'
 import { dispatchInlineToken } from './inline-token-dispatcher'
+import { previewStrikethrough } from './strikethrough-parser'
 import { simpleTextNode } from './text-parser'
 
 export { isLikelyUrl } from './link-image-recovery'
 
 // Process inline tokens (for text inside paragraphs, headings, etc.)
 export function parseInlineTokens(
+  tokens: MarkdownToken[],
+  raw?: string,
+  pPreToken?: MarkdownToken,
+  options?: ParseOptions,
+): ParsedNode[] {
+  const nodes = parseInlineChildren(tokens, raw, pPreToken, options)
+  // Only the complete inline run knows which siblings belong to the open span.
+  if (!options?.final && (raw == null || raw.includes('~~')))
+    previewStrikethrough(nodes, raw)
+  return nodes
+}
+
+function parseInlineChildren(
   tokens: MarkdownToken[],
   raw?: string,
   pPreToken?: MarkdownToken,
@@ -50,7 +64,7 @@ export function parseInlineTokens(
     currentTextNode: null,
     index: 0,
     options: parseContext,
-    parseInlineTokens,
+    parseInlineTokens: parseInlineChildren,
     pPreToken,
     raw,
     requireClosingStrong,

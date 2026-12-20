@@ -19,6 +19,19 @@ export function parseInlineTokens(
   pPreToken?: MarkdownToken,
   options?: ParseOptions,
 ): ParsedNode[] {
+  const nodes = parseInlineChildren(tokens, raw, pPreToken, options)
+  // Only the complete inline run knows which siblings belong to the open span.
+  if (!options?.final && (raw == null || raw.includes('~~')))
+    previewStrikethrough(nodes, raw)
+  return nodes
+}
+
+function parseInlineChildren(
+  tokens: MarkdownToken[],
+  raw?: string,
+  pPreToken?: MarkdownToken,
+  options?: ParseOptions,
+): ParsedNode[] {
   if (!tokens || tokens.length === 0)
     return []
 
@@ -51,7 +64,7 @@ export function parseInlineTokens(
     currentTextNode: null,
     index: 0,
     options: parseContext,
-    parseInlineTokens,
+    parseInlineTokens: parseInlineChildren,
     pPreToken,
     raw,
     requireClosingStrong,
@@ -111,9 +124,6 @@ export function parseInlineTokens(
     const token = state.tokens[state.index] as MarkdownToken
     dispatchInlineToken(state, token)
   }
-
-  if (!parseContext.final && raw?.includes('~~'))
-    previewStrikethrough(state.result, raw)
 
   return unwrapFinalLoadingNodes(state.result, parseContext, raw)
 }

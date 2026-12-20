@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getMarkdown, parseMarkdownToStructure } from '../src'
+import { getMarkdown, parseInlineTokens, parseMarkdownToStructure } from '../src'
 
 describe('strikethrough during streaming and final parsing', () => {
   const options = { streamParse: true, reuseStableTopLevelNodes: true }
@@ -44,6 +44,12 @@ describe('strikethrough during streaming and final parsing', () => {
     })
   })
 
+  it('previews inline tokens even without the optional source', () => {
+    const tokens = [{ type: 'text', content: '~~draft' }]
+    expect(parseInlineTokens(tokens)).toMatchObject([{ type: 'strikethrough', raw: '~~draft' }])
+    expect(parseInlineTokens(tokens, undefined, undefined, { final: true })).toMatchObject(tokens)
+  })
+
   it('keeps the same nested children while the closer arrives', () => {
     const md = getMarkdown('strike-nested')
     for (const suffix of ['', '~', '~~']) {
@@ -61,7 +67,7 @@ describe('strikethrough during streaming and final parsing', () => {
     })
   })
 
-  it.each(['draft', '**bold**', 'a **bold** word', '删除线'])('keeps the preview type through every split of ~~%s~~', (inner) => {
+  it.each(['draft', '**bold**', 'a **bold** word', 'a [link](https://example.org)', 'a \\~\\~ b', '删除线'])('keeps the preview type through every split of ~~%s~~', (inner) => {
     const md = getMarkdown('strike-split')
     const prefix = 'Keep ~~'
     const source = `${prefix}${inner}~~`

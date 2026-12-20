@@ -71,7 +71,8 @@ function handleEmphasisAndStrikethrough(state: InlineParseState, content: string
   }
   if (hasStrikethrough && STRIKETHROUGH_RE.test(content)) {
     const idx = content.indexOf('~~')
-    if (idx !== -1)
+    // Only preview an unmatched opener while the stream is still in progress.
+    if (idx !== -1 && (!state.options?.final || content.includes('~~', idx + 2)))
       markerCandidates.push({ type: 'strikethrough', index: idx })
   }
   if (hasAsterisk) {

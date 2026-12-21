@@ -1,3 +1,10 @@
+## [2.0.41](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.40...markstream-vue@2.0.41) (2026-12-21)
+
+### Fixes
+
+- Keep unclosed strikethrough literal in final parses, stabilize streamed strikethrough previews and reparse literal markers on finalization, and keep previews stable across nested links and escaped tildes. This release includes `stream-markdown-parser@1.2.39`. ([#885](https://github.com/Simon-He95/markstream-vue/pull/885))
+- Preserve the Solid virtual timeline scroll anchor during streaming layout changes.
+
 ## [2.0.40](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.39...markstream-vue@2.0.40) (2026-12-18)
 
 ### Fixes

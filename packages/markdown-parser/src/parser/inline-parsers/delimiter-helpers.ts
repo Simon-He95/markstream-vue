@@ -38,15 +38,22 @@ function countSourceAsterisks(token: MarkdownToken) {
   return count
 }
 
+export interface AsteriskSourceMap {
+  /** For each asterisk in the source, whether it is written as `\*`. */
+  escaped: boolean[]
+  /** For each token, the number of source asterisks before it. */
+  starts: number[]
+}
+
 /**
- * Whether every asterisk of the text token at `index` is written as `\*` in
- * `raw`. The token content no longer has the backslashes, so its asterisks are
- * matched to the source by their position among all asterisks of the run.
- * Returns false when the tokens do not account for every source asterisk.
+ * Match the asterisks of `tokens` to the source by their position among all
+ * asterisks of the run, as the token content no longer has the backslashes.
+ * Returns null when nothing is escaped, or when the tokens do not account for
+ * every source asterisk.
  */
-export function hasOnlyEscapedAsterisks(raw: string | undefined, tokens: MarkdownToken[], index: number): boolean {
+export function createAsteriskSourceMap(raw: string | undefined, tokens: MarkdownToken[]): AsteriskSourceMap | null {
   if (!raw?.includes('\\*'))
-    return false
+    return null
 
   const escaped: boolean[] = []
   for (let i = 0; i < raw.length; i++) {
@@ -60,17 +67,22 @@ export function hasOnlyEscapedAsterisks(raw: string | undefined, tokens: Markdow
     }
   }
 
-  let start = 0
+  const starts: number[] = []
   let total = 0
-  for (let i = 0; i < tokens.length; i++) {
-    if (i === index)
-      start = total
-    total += countSourceAsterisks(tokens[i])
+  for (const token of tokens) {
+    starts.push(total)
+    total += countSourceAsterisks(token)
   }
-  if (total !== escaped.length)
+  return total === escaped.length ? { escaped, starts } : null
+}
+
+/** Whether every asterisk of the text token at `index` is written as `\*` in the source. */
+export function hasOnlyEscapedAsterisks(map: AsteriskSourceMap | null, tokens: MarkdownToken[], index: number): boolean {
+  if (!map)
     return false
 
-  const own = escaped.slice(start, start + countAsterisks(tokens[index]?.content))
+  const start = map.starts[index]
+  const own = map.escaped.slice(start, start + countAsterisks(tokens[index]?.content))
   return own.length > 0 && own.every(Boolean)
 }
 

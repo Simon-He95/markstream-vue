@@ -24,3 +24,21 @@ describe.each([true, false])('escaped asterisks next to other inline nodes (fina
     expect(parse('\\*a\\* *b*', final)).toEqual([['text', '*a* '], ['emphasis', 'b']])
   })
 })
+
+describe.each([true, false])('long paragraph with escaped asterisks (final: %s)', (final) => {
+  it('keeps 3200 bold and escaped pairs literal without quadratic rescanning', { timeout: 60_000 }, () => {
+    const count = 3200
+    const source = Array.from({ length: count }, (_, i) => `**Price${i}** \\*excl. tax\\*`).join(' ')
+
+    const start = performance.now()
+    const nodes = parse(source, final)
+    const elapsed = performance.now() - start
+
+    expect(nodes).toHaveLength(count * 2)
+    expect(nodes.filter(([type]: string[]) => type === 'strong')).toHaveLength(count)
+    expect(nodes.filter(([type, content]: string[]) => type === 'text' && content.includes('*excl. tax*'))).toHaveLength(count)
+    // Rescanning the paragraph for every text token took several seconds here.
+    // The linear cost is tens of milliseconds.
+    expect(elapsed, `parsing ${source.length} bytes took ${elapsed.toFixed(1)} ms`).toBeLessThan(1000)
+  })
+})

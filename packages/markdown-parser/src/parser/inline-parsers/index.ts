@@ -79,6 +79,8 @@ function parseInlineChildren(
   }
 
   function ensureWorkingTokens() {
+    // Callers replace tokens in the returned array.
+    state.asteriskSourceMap = undefined
     if (state.tokens === originalTokens)
       state.tokens = state.tokens.slice()
     return state.tokens

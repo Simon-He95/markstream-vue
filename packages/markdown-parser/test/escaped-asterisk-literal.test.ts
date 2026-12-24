@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest'
+import { getMarkdown, parseMarkdownToStructure } from '../src'
+
+const md = getMarkdown('escaped-asterisk-literal')
+
+function parse(source: string, final: boolean) {
+  const [paragraph] = parseMarkdownToStructure(source, md, { final }) as any[]
+  return paragraph.children.map((node: any) => [node.type, node.content ?? node.code ?? node.children?.[0]?.content])
+}
+
+describe.each([true, false])('escaped asterisks next to other inline nodes (final: %s)', (final) => {
+  it.each([
+    ['**Price** \\*excl. tax\\*', [['strong', 'Price'], ['text', ' *excl. tax*']]],
+    ['`a` \\*\\*b\\*\\*', [['inline_code', 'a'], ['text', ' **b**']]],
+    ['\\*a\\* **b**', [['text', '*a* '], ['strong', 'b']]],
+    ['[a](https://example.com/*) \\*b\\*', [['link', 'a'], ['text', ' *b*']]],
+    ['`a*b` \\*c\\*', [['inline_code', 'a*b'], ['text', ' *c*']]],
+    ['Price\n\\*excl. tax\\*', [['text', 'Price\n*excl. tax*']]],
+  ])('keeps %j literal', (source, expected) => {
+    expect(parse(source, final)).toEqual(expected)
+  })
+
+  it('still parses unescaped emphasis beside escaped asterisks', () => {
+    expect(parse('\\*a\\* *b*', final)).toEqual([['text', '*a* '], ['emphasis', 'b']])
+  })
+})

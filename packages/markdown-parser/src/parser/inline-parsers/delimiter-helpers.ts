@@ -1,3 +1,4 @@
+import type { MarkdownToken } from '../../types'
 import { ESCAPABLE_PUNCTUATION } from './literal-text-helpers'
 
 const WHITESPACE_RE = /\s/u
@@ -19,6 +20,58 @@ export function countUnescapedAsterisks(str: string): number {
     i++
   }
   return count
+}
+
+function countAsterisks(str: unknown) {
+  return typeof str === 'string' ? str.split('*').length - 1 : 0
+}
+
+function countSourceAsterisks(token: MarkdownToken) {
+  if (/^(?:em|strong)_(?:open|close)$/.test(token.type))
+    return countAsterisks(token.markup)
+  if (token.type === 'link')
+    return countAsterisks(token.raw)
+
+  let count = countAsterisks(token.content)
+  for (const [, value] of token.attrs ?? [])
+    count += countAsterisks(value)
+  return count
+}
+
+/**
+ * Whether every asterisk of the text token at `index` is written as `\*` in
+ * `raw`. The token content no longer has the backslashes, so its asterisks are
+ * matched to the source by their position among all asterisks of the run.
+ * Returns false when the tokens do not account for every source asterisk.
+ */
+export function hasOnlyEscapedAsterisks(raw: string | undefined, tokens: MarkdownToken[], index: number): boolean {
+  if (!raw?.includes('\\*'))
+    return false
+
+  const escaped: boolean[] = []
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\\') {
+      i++
+      if (raw[i] === '*')
+        escaped.push(true)
+    }
+    else if (raw[i] === '*') {
+      escaped.push(false)
+    }
+  }
+
+  let start = 0
+  let total = 0
+  for (let i = 0; i < tokens.length; i++) {
+    if (i === index)
+      start = total
+    total += countSourceAsterisks(tokens[i])
+  }
+  if (total !== escaped.length)
+    return false
+
+  const own = escaped.slice(start, start + countAsterisks(tokens[index]?.content))
+  return own.length > 0 && own.every(Boolean)
 }
 
 export function findNextUnescapedAsterisk(rawContent: string | undefined, startContentIndex = 0): number {

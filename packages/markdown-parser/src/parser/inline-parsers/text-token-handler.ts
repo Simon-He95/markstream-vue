@@ -8,6 +8,7 @@ import {
   findNextUnescapedEmphasisClose,
   findTripleAsteriskClose,
   getAsteriskRunInfo,
+  hasOnlyEscapedAsterisks,
   isEmphasisOpenDelimiter,
   isStrongOpenDelimiter,
   isTripleAsteriskInnerText,
@@ -46,6 +47,9 @@ function isCurrentStreamToken(state: InlineParseState, token: MarkdownToken) {
 
 function handleEmphasis(state: InlineParseState, content: string, token: MarkdownToken): boolean | string {
   if (!content.includes('*'))
+    return false
+  // `\*` is literal text, also when the run has other inline tokens.
+  if (isCurrentStreamToken(state, token) && hasOnlyEscapedAsterisks(state.raw, state.tokens, state.index))
     return false
 
   const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1

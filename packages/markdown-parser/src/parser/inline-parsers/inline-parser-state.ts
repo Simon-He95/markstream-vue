@@ -1,8 +1,11 @@
 import type { MarkdownToken, ParsedNode, TextNode } from '../../types'
 import type { ParseContext } from '../parse-context'
+import type { AsteriskSourceMap } from './delimiter-helpers'
 import type { ParseInlineTokensFn } from './inline-parser-types'
 
 export interface InlineParseState {
+  /** Built on first use, and again after `ensureWorkingTokens` changes the tokens. */
+  asteriskSourceMap?: AsteriskSourceMap | null
   currentTextNode: TextNode | null
   index: number
   readonly options: ParseContext

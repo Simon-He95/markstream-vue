@@ -2,12 +2,14 @@ import type { MarkdownToken, ParsedNode, TextNode } from '../../types'
 import type { InlineParseState } from './inline-parser-state'
 import {
   countUnescapedAsterisks,
+  createAsteriskSourceMap,
   findLiteralIntrawordAsteriskRunPairEnd,
   findNextStrongClose,
   findNextUnescapedAsterisk,
   findNextUnescapedEmphasisClose,
   findTripleAsteriskClose,
   getAsteriskRunInfo,
+  hasOnlyEscapedAsterisks,
   isEmphasisOpenDelimiter,
   isStrongOpenDelimiter,
   isTripleAsteriskInnerText,
@@ -44,8 +46,17 @@ function isCurrentStreamToken(state: InlineParseState, token: MarkdownToken) {
   return token === state.tokens[state.index]
 }
 
+function isEscapedAsteriskText(state: InlineParseState) {
+  if (state.asteriskSourceMap === undefined)
+    state.asteriskSourceMap = createAsteriskSourceMap(state.raw, state.tokens)
+  return hasOnlyEscapedAsterisks(state.asteriskSourceMap, state.tokens, state.index)
+}
+
 function handleEmphasis(state: InlineParseState, content: string, token: MarkdownToken): boolean | string {
   if (!content.includes('*'))
+    return false
+  // `\*` is literal text, also when the run has other inline tokens.
+  if (isCurrentStreamToken(state, token) && isEscapedAsteriskText(state))
     return false
 
   const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1

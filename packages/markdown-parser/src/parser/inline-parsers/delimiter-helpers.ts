@@ -1,3 +1,4 @@
+import type { MarkdownToken } from '../../types'
 import { ESCAPABLE_PUNCTUATION } from './literal-text-helpers'
 
 const WHITESPACE_RE = /\s/u
@@ -19,6 +20,70 @@ export function countUnescapedAsterisks(str: string): number {
     i++
   }
   return count
+}
+
+function countAsterisks(str: unknown) {
+  return typeof str === 'string' ? str.split('*').length - 1 : 0
+}
+
+function countSourceAsterisks(token: MarkdownToken) {
+  if (/^(?:em|strong)_(?:open|close)$/.test(token.type))
+    return countAsterisks(token.markup)
+  if (token.type === 'link')
+    return countAsterisks(token.raw)
+
+  let count = countAsterisks(token.content)
+  for (const [, value] of token.attrs ?? [])
+    count += countAsterisks(value)
+  return count
+}
+
+export interface AsteriskSourceMap {
+  /** For each asterisk in the source, whether it is written as `\*`. */
+  escaped: boolean[]
+  /** For each token, the number of source asterisks before it. */
+  starts: number[]
+}
+
+/**
+ * Match the asterisks of `tokens` to the source by their position among all
+ * asterisks of the run, as the token content no longer has the backslashes.
+ * Returns null when nothing is escaped, or when the tokens do not account for
+ * every source asterisk.
+ */
+export function createAsteriskSourceMap(raw: string | undefined, tokens: MarkdownToken[]): AsteriskSourceMap | null {
+  if (!raw?.includes('\\*'))
+    return null
+
+  const escaped: boolean[] = []
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\\') {
+      i++
+      if (raw[i] === '*')
+        escaped.push(true)
+    }
+    else if (raw[i] === '*') {
+      escaped.push(false)
+    }
+  }
+
+  const starts: number[] = []
+  let total = 0
+  for (const token of tokens) {
+    starts.push(total)
+    total += countSourceAsterisks(token)
+  }
+  return total === escaped.length ? { escaped, starts } : null
+}
+
+/** Whether every asterisk of the text token at `index` is written as `\*` in the source. */
+export function hasOnlyEscapedAsterisks(map: AsteriskSourceMap | null, tokens: MarkdownToken[], index: number): boolean {
+  if (!map)
+    return false
+
+  const start = map.starts[index]
+  const own = map.escaped.slice(start, start + countAsterisks(tokens[index]?.content))
+  return own.length > 0 && own.every(Boolean)
 }
 
 export function findNextUnescapedAsterisk(rawContent: string | undefined, startContentIndex = 0): number {

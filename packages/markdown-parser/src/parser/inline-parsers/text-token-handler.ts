@@ -459,7 +459,8 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
     content = content.slice(0, -1)
 
   // 处理 undefined 结尾的问题
-  if (content.endsWith('undefined') && !state.raw?.endsWith('undefined')) {
+  // It is only an artifact when the source does not contain the word.
+  if (content.endsWith('undefined') && state.raw?.includes('undefined') === false) {
     content = content.slice(0, -9)
   }
   let trailingTextStart = state.result.length

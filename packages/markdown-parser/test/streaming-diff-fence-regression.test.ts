@@ -53,6 +53,37 @@ describe('parseFenceToken - streaming unified diff stability', () => {
     ].join('\n'))
   })
 
+  it('drops the no-newline marker and ends only that side without a final newline', () => {
+    const node = parseFenceToken({
+      type: 'fence',
+      info: 'diff typescript',
+      content: [
+        'diff --git a/src/value.ts b/src/value.ts',
+        'index 0000000..1111111 100644',
+        '--- a/src/value.ts',
+        '+++ b/src/value.ts',
+        '@@ -1,2 +1,2 @@',
+        ' export const a = 1',
+        '-export const b = 2',
+        '\\ No newline at end of file',
+        '+export const b = 3',
+        '',
+      ].join('\n'),
+      map: [0, 1],
+      meta: { closed: true },
+    } as any)
+
+    expect(node.originalCode).toBe([
+      'export const a = 1',
+      'export const b = 2',
+    ].join('\n'))
+    expect(node.updatedCode).toBe([
+      'export const a = 1',
+      'export const b = 3',
+      '',
+    ].join('\n'))
+  })
+
   it('streams an unfinished removed line before the added side is available', () => {
     const node = parseStreamingDiff([
       '{',

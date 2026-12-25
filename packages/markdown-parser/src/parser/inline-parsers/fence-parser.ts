@@ -11,6 +11,8 @@ function TRAILING_OWN_FENCE_CANDIDATE_LINE_RE(marker: string) {
 
 // Unified diff metadata/header line prefixes to skip when splitting a diff
 const DIFF_HEADER_PREFIXES = ['diff ', 'index ', '--- ', '+++ ', '@@ ']
+// Prefix of the `\ No newline at end of file` marker (GNU diff translates the text)
+const NO_NEWLINE_MARKER_PREFIX = '\\ '
 // Newline splitter reused in this module
 const NEWLINE_RE = /\r?\n/
 
@@ -59,8 +61,20 @@ function splitUnifiedDiff(content: string, closed: boolean) {
     || line.startsWith('@@ '),
   )
 
+  // Set by a no-newline marker: the line before it ends its side's file
+  let origMissingFinalNewline = false
+  let updatedMissingFinalNewline = false
+  let lastLineSide: 'orig' | 'updated' | 'both' = 'both'
+
   const processLine = (rawLine: string) => {
     const line = rawLine
+    if (hasUnifiedDiffHeaders && line.startsWith(NO_NEWLINE_MARKER_PREFIX)) {
+      if (lastLineSide !== 'updated')
+        origMissingFinalNewline = true
+      if (lastLineSide !== 'orig')
+        updatedMissingFinalNewline = true
+      return
+    }
     // skip diff metadata lines
     if (DIFF_HEADER_PREFIXES.some(p => line.startsWith(p)))
       return
@@ -68,16 +82,23 @@ function splitUnifiedDiff(content: string, closed: boolean) {
     if (line.startsWith('-')) {
       const body = line.slice(1)
       pendingOrig.push(normalizeLooseDiffBody(body, hasUnifiedDiffHeaders))
+      origMissingFinalNewline = false
+      lastLineSide = 'orig'
     }
     else if (line.startsWith('+')) {
       const body = line.slice(1)
       pendingUpdated.push(normalizeLooseDiffBody(body, hasUnifiedDiffHeaders))
+      updatedMissingFinalNewline = false
+      lastLineSide = 'updated'
     }
     else {
       flushPendingDiffHunk(orig, updated, pendingOrig, pendingUpdated)
       const contextLine = hasUnifiedDiffHeaders && line.startsWith(' ') ? line.slice(1) : line
       orig.push(contextLine)
       updated.push(contextLine)
+      origMissingFinalNewline = false
+      updatedMissingFinalNewline = false
+      lastLineSide = 'both'
     }
   }
 
@@ -102,8 +123,8 @@ function splitUnifiedDiff(content: string, closed: boolean) {
   const updatedCode = updated.join('\n')
 
   return {
-    original: closed && endsWithNewline && originalCode ? `${originalCode}\n` : originalCode,
-    updated: closed && endsWithNewline && updatedCode ? `${updatedCode}\n` : updatedCode,
+    original: closed && endsWithNewline && originalCode && !origMissingFinalNewline ? `${originalCode}\n` : originalCode,
+    updated: closed && endsWithNewline && updatedCode && !updatedMissingFinalNewline ? `${updatedCode}\n` : updatedCode,
   }
 }
 

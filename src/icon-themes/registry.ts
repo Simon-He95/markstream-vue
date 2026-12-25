@@ -42,14 +42,18 @@ export function resolveFromTheme(normalized: string): string | undefined {
     return undefined
 
   // Core map (sync)
-  const coreHit = theme.core[normalized]
+  const coreHit = Object.hasOwn(theme.core, normalized)
+    ? theme.core[normalized]
+    : undefined
   if (coreHit)
     return coreHit
 
   // Extended map (cached async)
   const ext = extendedCache.get(theme.id)
   if (ext) {
-    const extHit = ext[normalized]
+    const extHit = Object.hasOwn(ext, normalized)
+      ? ext[normalized]
+      : undefined
     if (extHit)
       return extHit
   }

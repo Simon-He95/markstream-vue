@@ -61,7 +61,9 @@ function hasBlockCustomHtmlComponent(
     const tagName = token.tagName ?? ''
     if (!isCustomHtmlComponent(tagName, customComponents))
       continue
-    const component = customComponents[tagName] || customComponents[tagName.toLowerCase()]
+    const lowerTag = tagName.toLowerCase()
+    const component = (Object.prototype.hasOwnProperty.call(customComponents, tagName) ? customComponents[tagName] : undefined)
+      || (Object.prototype.hasOwnProperty.call(customComponents, lowerTag) ? customComponents[lowerTag] : undefined)
     if (getCustomComponentDisplay(component as any) === 'block')
       return true
   }
@@ -77,7 +79,13 @@ interface HtmlInlineRenderOptions {
 }
 
 function getNodeComponent(tagName: string, options: HtmlInlineRenderOptions) {
-  return options.nodeComponents?.[tagName] || options.nodeComponents?.[tagName.toLowerCase()]
+  const map = options.nodeComponents
+  if (!map)
+    return undefined
+  if (Object.prototype.hasOwnProperty.call(map, tagName))
+    return map[tagName]
+  const lower = tagName.toLowerCase()
+  return Object.prototype.hasOwnProperty.call(map, lower) ? map[lower] : undefined
 }
 
 function getTextContent(children: Octane.OctaneNode[]) {
@@ -349,13 +357,15 @@ function createOctaneElement(
   }
   else if (customComponent) {
     // It's a custom Octane component
-    const component = customComponents[tagName] || customComponents[tagName.toLowerCase()]
+    const lowerTag = tagName.toLowerCase()
+    const component = (Object.prototype.hasOwnProperty.call(customComponents, tagName) ? customComponents[tagName] : undefined)
+      || (Object.prototype.hasOwnProperty.call(customComponents, lowerTag) ? customComponents[lowerTag] : undefined)
     const componentProps = convertHtmlAttrsToProps(sanitizedAttrs)
     return Octane.createElement(component as ComponentBody<Record<string, unknown>>, { ...componentProps, key: elementKey }, ...children)
   }
   else {
     // It's a standard HTML element
-    return Octane.createElement(tagName, { ...normalizeDomAttrs(sanitizedAttrs), key: elementKey }, ...children)
+    return Octane.createElement(tagName.toLowerCase(), { ...normalizeDomAttrs(sanitizedAttrs), key: elementKey }, ...children)
   }
 }
 
@@ -412,14 +422,14 @@ export function HtmlInlineNode(props: NodeComponentProps<{
     ...(props.ctx?.streamingComponents ?? {}),
   }), [customComponents, props.ctx?.streamingComponents])
   const safeHtmlContent = Octane.useMemo(() => sanitizeHtmlContent(node.content ?? '', htmlPolicy), [htmlPolicy, node.content])
-  const structuredTag = Octane.useMemo(() => String(node.tag ?? '').trim(), [node.tag])
+  const structuredTag = Octane.useMemo(() => String(node.tag ?? '').trim().toLowerCase(), [node.tag])
   const normalizedStructuredTag = Octane.useMemo(() => normalizeCustomHtmlTagName(structuredTag), [structuredTag])
   const structuredChildren = Octane.useMemo(() => Array.isArray(node.children) ? node.children : [], [node.children])
   const structuredHtmlComponentProps = Octane.useMemo(() => {
     return convertHtmlAttrsToProps(tokenAttrsToRecord(sanitizeHtmlTokenAttrs(node.attrs ?? undefined, htmlPolicy, normalizedStructuredTag)))
   }, [htmlPolicy, node.attrs, normalizedStructuredTag])
-  const StructuredHtmlComponent = normalizedStructuredTag
-    ? props.ctx?.htmlComponents?.[normalizedStructuredTag]
+  const StructuredHtmlComponent = normalizedStructuredTag && props.ctx?.htmlComponents && Object.prototype.hasOwnProperty.call(props.ctx.htmlComponents, normalizedStructuredTag)
+    ? props.ctx.htmlComponents[normalizedStructuredTag]
     : undefined
   const isStructured = structuredChildren.length > 0
     && !!structuredTag

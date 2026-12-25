@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { getPlainTextContent, resolveSimpleInlineChildren } from 'markstream-core'
+import { isUnsafeHtmlUrl } from 'stream-markdown-parser'
 import { computed, inject, provide } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
 import NodeRenderer from '../NodeRenderer'
@@ -57,12 +58,14 @@ const simpleBlockPlainText = computed(() => {
   return getPlainTextContent(simpleBlockChildren.value)
 })
 
+const safeCite = computed(() => props.node.cite && !isUnsafeHtmlUrl(props.node.cite, { tagName: 'blockquote', attrName: 'cite' }) ? props.node.cite : undefined)
+
 provide('markstreamShowTooltips', computed(() => props.showTooltips))
 provide('markstreamFade', computed(() => props.fade))
 </script>
 
 <template>
-  <blockquote class="blockquote blockquote-node" dir="auto" :cite="node.cite">
+  <blockquote class="blockquote blockquote-node" dir="auto" :cite="safeCite">
     <p
       v-if="simpleBlockChildren"
       dir="auto"

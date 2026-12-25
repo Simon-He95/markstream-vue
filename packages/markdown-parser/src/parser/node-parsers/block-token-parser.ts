@@ -83,6 +83,8 @@ function parseVmrContainer(
       else if (key.startsWith('data-')) {
         // Extract data attributes (e.g., "data-devId" -> "devId")
         const attrName = key.slice(5)
+        if (!attrName || attrName === '__proto__' || attrName === 'constructor' || attrName === 'prototype')
+          continue
         // Try to parse JSON values; fallback to raw string if parsing fails
         try {
           containerAttrs[attrName] = JSON.parse(value)
@@ -211,10 +213,10 @@ const TAG_REGEX_ENTRY_CACHE_LIMIT = 64
 const tagRegexEntryCache = new Map<string, TagRegexEntry>()
 
 interface TagRegexEntry {
-  strip: RegExp
+  closePrefix: RegExp
   search: RegExp
-  openAny: RegExp
-  closeAny: RegExp
+  openAt: RegExp
+  closeAt: RegExp
 }
 
 function getTagRegexEntry(tag: string): TagRegexEntry {
@@ -227,10 +229,10 @@ function getTagRegexEntry(tag: string): TagRegexEntry {
 
   const escaped = escapeTagForRegExp(tag)
   entry = {
-    strip: new RegExp(`[\\t ]*<\\s*\\/\\s*${escaped}[^>]*$`, 'i'),
+    closePrefix: new RegExp(`^<\\s*\\/\\s*${escaped}`, 'i'),
     search: new RegExp(`<\\s*${escaped}(?=\\s|>|/)`, 'gi'),
-    openAny: new RegExp(`<\\s*${escaped}(?=\\s|>|/)`, 'gi'),
-    closeAny: new RegExp(`<\\s*\\/\\s*${escaped}(?=\\s|>)`, 'gi'),
+    openAt: new RegExp(`<\\s*${escaped}(?=\\s|>|/)`, 'iy'),
+    closeAt: new RegExp(`<\\s*\\/\\s*${escaped}(?=\\s|>)`, 'iy'),
   }
   if (tagRegexEntryCache.size >= TAG_REGEX_ENTRY_CACHE_LIMIT) {
     const oldestKey = tagRegexEntryCache.keys().next().value
@@ -244,8 +246,23 @@ function getTagRegexEntry(tag: string): TagRegexEntry {
 function stripTrailingPartialClosingTag(inner: string, tag: string) {
   if (!inner || !tag)
     return inner
-  const re = getTagRegexEntry(tag).strip
-  return inner.replace(re, '')
+  const lastGt = inner.lastIndexOf('>')
+  const searchStart = lastGt + 1
+  let lt = inner.indexOf('<', searchStart)
+  if (lt === -1)
+    return inner
+
+  const { closePrefix } = getTagRegexEntry(tag)
+  while (lt !== -1) {
+    if (closePrefix.test(inner.slice(lt))) {
+      let wsStart = lt
+      while (wsStart > searchStart && (inner[wsStart - 1] === ' ' || inner[wsStart - 1] === '\t'))
+        wsStart--
+      return inner.slice(0, wsStart)
+    }
+    lt = inner.indexOf('<', lt + 1)
+  }
+  return inner
 }
 
 function findMatchingCloseTagRange(
@@ -257,7 +274,7 @@ function findMatchingCloseTagRange(
     return null
 
   const lowerTag = tag.toLowerCase()
-  const { openAny, closeAny } = getTagRegexEntry(lowerTag)
+  const { openAt, closeAt } = getTagRegexEntry(lowerTag)
 
   let depth = 0
   let index = Math.max(0, startIndex)
@@ -267,33 +284,31 @@ function findMatchingCloseTagRange(
     if (lt === -1)
       break
 
-    closeAny.lastIndex = lt
-    const closeMatch = closeAny.exec(rawHtml)
-    if (closeMatch?.index === lt) {
-      const endRel = findTagCloseIndexOutsideQuotes(rawHtml.slice(lt))
-      if (endRel === -1)
+    closeAt.lastIndex = lt
+    if (closeAt.test(rawHtml)) {
+      const endIdx = findTagCloseIndexOutsideQuotes(rawHtml, lt)
+      if (endIdx === -1)
         return null
       if (depth === 0) {
         return {
           start: lt,
-          end: lt + endRel + 1,
+          end: endIdx + 1,
         }
       }
       depth--
-      index = lt + endRel + 1
+      index = endIdx + 1
       continue
     }
 
-    openAny.lastIndex = lt
-    const openMatch = openAny.exec(rawHtml)
-    if (openMatch?.index === lt) {
-      const endRel = findTagCloseIndexOutsideQuotes(rawHtml.slice(lt))
-      if (endRel === -1)
+    openAt.lastIndex = lt
+    if (openAt.test(rawHtml)) {
+      const endIdx = findTagCloseIndexOutsideQuotes(rawHtml, lt)
+      if (endIdx === -1)
         return null
-      const raw = rawHtml.slice(lt, lt + endRel + 1)
+      const raw = rawHtml.slice(lt, endIdx + 1)
       if (!/\/\s*>$/.test(raw))
         depth++
-      index = lt + endRel + 1
+      index = endIdx + 1
       continue
     }
 
@@ -320,21 +335,19 @@ function findNextCustomHtmlBlockFromSource(
     return null
 
   const lowerTag = tag.toLowerCase()
-  const { search, openAny, closeAny } = getTagRegexEntry(lowerTag)
+  const { search, openAt, closeAt } = getTagRegexEntry(lowerTag)
   search.lastIndex = Math.max(0, startIndex || 0)
   const openMatch = search.exec(source)
   if (!openMatch || openMatch.index == null)
     return null
 
   const openStart = openMatch.index
-  const openSlice = source.slice(openStart)
-  const openEndRel = findTagCloseIndexOutsideQuotes(openSlice)
-  if (openEndRel === -1)
+  const openEnd = findTagCloseIndexOutsideQuotes(source, openStart)
+  if (openEnd === -1)
     return null
-  const openEnd = openStart + openEndRel
 
   // Self-closing custom tags: treat as a complete block
-  if (/\/\s*>\s*$/.test(openSlice.slice(0, openEndRel + 1))) {
+  if (/\/\s*>\s*$/.test(source.slice(openStart, openEnd + 1))) {
     const end = openEnd + 1
     return { raw: detachSubString(source.slice(openStart, end), source.length), start: openStart, end }
   }
@@ -343,12 +356,12 @@ function findNextCustomHtmlBlockFromSource(
   let i = openEnd + 1
 
   const isOpenAt = (pos: number) => {
-    openAny.lastIndex = pos
-    return openAny.exec(source)?.index === pos
+    openAt.lastIndex = pos
+    return openAt.test(source)
   }
   const isCloseAt = (pos: number) => {
-    closeAny.lastIndex = pos
-    return closeAny.exec(source)?.index === pos
+    closeAt.lastIndex = pos
+    return closeAt.test(source)
   }
 
   while (i < source.length) {
@@ -372,11 +385,12 @@ function findNextCustomHtmlBlockFromSource(
     }
 
     if (isOpenAt(lt)) {
-      const rel = findTagCloseIndexOutsideQuotes(source.slice(lt))
-      if (rel === -1)
+      const endIdx = findTagCloseIndexOutsideQuotes(source, lt)
+      if (endIdx === -1)
         return null
-      depth++
-      i = lt + rel + 1
+      if (!/\/\s*>$/.test(source.slice(lt, endIdx + 1)))
+        depth++
+      i = endIdx + 1
       continue
     }
 

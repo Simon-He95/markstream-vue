@@ -93,8 +93,8 @@ function parseLooseInlineAttrs(input: string): Record<string, unknown> | null {
         return null
       }
     }
-    // Restrict unquoted keys to simple identifiers.
-    if (!/^[_$A-Z][\w$-]*$/i.test(key))
+    // Restrict unquoted keys to simple identifiers and block prototype-pollution keys.
+    if (!/^[_$A-Z][\w$-]*$/i.test(key) || key === '__proto__' || key === 'constructor' || key === 'prototype')
       return null
 
     let value: unknown
@@ -295,12 +295,16 @@ export function applyContainers(md: MarkdownIt) {
       if (jsonStr) {
         try {
           const attrs = JSON.parse(jsonStr)
-          for (const [key, value] of Object.entries(attrs)) {
-            const isComplexValue = value != null && typeof value === 'object'
-            tokenOpen.attrSet(
-              `data-${key}`,
-              isComplexValue ? JSON.stringify(value) : String(value),
-            )
+          if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
+            for (const [key, value] of Object.entries(attrs)) {
+              if (key === '__proto__' || key === 'constructor' || key === 'prototype')
+                continue
+              const isComplexValue = value != null && typeof value === 'object'
+              tokenOpen.attrSet(
+                `data-${key}`,
+                isComplexValue ? JSON.stringify(value) : String(value),
+              )
+            }
           }
         }
         catch {
@@ -308,6 +312,8 @@ export function applyContainers(md: MarkdownIt) {
           const loose = parseLooseInlineAttrs(jsonStr)
           if (loose) {
             for (const [key, value] of Object.entries(loose)) {
+              if (key === '__proto__' || key === 'constructor' || key === 'prototype')
+                continue
               const isComplexValue = value != null && typeof value === 'object'
               tokenOpen.attrSet(
                 `data-${key}`,
@@ -347,11 +353,31 @@ export function applyContainers(md: MarkdownIt) {
           prevToken.raw = innerSrc
         }
 
-        const innerTokens: Token[] = []
-        // Use the same env as the parent block parser to ensure all block rules are available
-        s.md.block.parse(innerSrc, s.md, s.env, innerTokens)
-        offsetTokenMaps(innerTokens, startLine + 1, startLine + 1 + contentLines.length)
-        s.tokens.push(...(innerTokens as unknown as MarkdownToken[]))
+        const maxNesting = (s.md as unknown as { options?: { maxNesting?: number } }).options?.maxNesting ?? 100
+        const currentDepth = typeof s.env.__markstreamContainerDepth === 'number'
+          ? s.env.__markstreamContainerDepth
+          : 0
+        if (currentDepth < maxNesting) {
+          const innerTokens: Token[] = []
+          s.env.__markstreamContainerDepth = currentDepth + 1
+          try {
+            // Use the same env as the parent block parser to ensure all block rules are available
+            s.md.block.parse(innerSrc, s.md, s.env, innerTokens)
+          }
+          finally {
+            s.env.__markstreamContainerDepth = currentDepth
+          }
+          offsetTokenMaps(innerTokens, startLine + 1, startLine + 1 + contentLines.length)
+          s.tokens.push(...(innerTokens as unknown as MarkdownToken[]))
+        }
+        else {
+          const textContent = contentLines.join('\n')
+          s.push('paragraph_open', 'p', 1)
+          const inlineToken = s.push('inline', '', 0) as MutableMarkdownToken & { content?: string, children?: unknown[] }
+          inlineToken.content = textContent
+          inlineToken.children = [{ type: 'text', content: textContent, level: 0, raw: textContent }]
+          s.push('paragraph_close', 'p', -1)
+        }
       }
 
       const tokenClose = s.push('vmr_container_close', 'div', -1)

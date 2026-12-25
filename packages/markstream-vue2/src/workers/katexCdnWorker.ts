@@ -251,7 +251,13 @@ export function createKaTeXWorkerFromCDN(options: KaTeXCDNWorkerOptions): KaTeXC
     ? ({ ...(options.workerOptions ?? {}), type: 'module' as const } satisfies WorkerOptions)
     : options.workerOptions
 
-  const worker = new Worker(url, workerOptions)
+  let worker: Worker | null = null
+  try {
+    worker = new Worker(url, workerOptions)
+  }
+  finally {
+    dispose()
+  }
   if (options.debug) {
     try {
       ;(worker as any).postMessage({ type: 'init', debug: true })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sanitizeHtmlAttrs } from 'stream-markdown-parser'
 import { computed } from 'vue-demi'
 import { getCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
@@ -33,6 +34,12 @@ const props = defineProps<{ node: VmrContainerNode, indexKey: number | string, i
 
 // Build CSS class from container name
 const containerClass = computed(() => `vmr-container vmr-container-${props.node.name}`)
+const safeAttrs = computed(() => {
+  if (!props.node.attrs)
+    return undefined
+  const cleaned = sanitizeHtmlAttrs(props.node.attrs, 'safe', 'div')
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined
+})
 const overrides = getCustomNodeComponents(props.customId)
 
 const nodeComponents = {
@@ -62,12 +69,14 @@ const nodeComponents = {
 }
 
 function getNodeComponent(type: string) {
-  return nodeComponents[type] || FallbackComponent
+  return Object.prototype.hasOwnProperty.call(nodeComponents, type)
+    ? (nodeComponents as Record<string, any>)[type]
+    : FallbackComponent
 }
 </script>
 
 <template>
-  <div :class="containerClass" v-bind="node.attrs">
+  <div :class="containerClass" v-bind="safeAttrs">
     <component
       :is="getNodeComponent(child.type)"
       v-for="(child, index) in node.children"

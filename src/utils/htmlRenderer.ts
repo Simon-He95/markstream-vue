@@ -12,11 +12,9 @@ import {
   isHtmlTagBlocked,
   isHtmlTagHardBlocked,
   sanitizeHtmlAttrs,
-  sanitizeHtmlTokenAttrs,
   sanitizeImageSrc,
   shouldRenderUnknownHtmlTagAsText,
   stripCustomHtmlWrapper,
-  tokenAttrsToRecord,
   tokenizeHtml,
 } from 'stream-markdown-parser'
 import { h } from 'vue'
@@ -72,49 +70,37 @@ export function convertAttrsToProps(attrs: Record<string, string>): Record<strin
 
 type CustomNodeAttrs = CustomComponentAttrs | Array<[string, string | null]> | null | undefined
 
-function normalizeCustomAttrValue(value: string | boolean | null | undefined) {
-  if (value === true)
-    return ''
-  if (value === false)
-    return 'false'
-  return value == null ? null : String(value)
-}
-
-function normalizeCustomAttrs(attrs: CustomNodeAttrs): Array<[string, string | null]> | null {
+function toCustomAttrRecord(attrs: CustomNodeAttrs): Record<string, string> | null {
   if (!attrs)
     return null
-
-  if (Array.isArray(attrs)) {
-    if (attrs.every(Array.isArray)) {
-      return (attrs as Array<[string, string | null]>).map(([name, value]) => [
-        String(name),
-        normalizeCustomAttrValue(value),
-      ] as [string, string | null])
-    }
-
-    return attrs
-      .filter(item => item && typeof item === 'object' && !Array.isArray(item) && 'name' in item)
-      .map(item => [
-        String((item as { name: unknown }).name),
-        normalizeCustomAttrValue((item as { value?: string | boolean | null }).value),
-      ] as [string, string | null])
+  const out: Record<string, string> = {}
+  const set = (k: unknown, v: unknown) => {
+    if (k && v != null)
+      out[String(k)] = v === true ? '' : v === false ? 'false' : String(v)
   }
-
-  return Object.entries(attrs).map(([key, value]) => [
-    key,
-    normalizeCustomAttrValue(value),
-  ] as [string, string | null])
+  if (Array.isArray(attrs)) {
+    for (const item of attrs) {
+      if (Array.isArray(item))
+        set(item[0], item[1])
+      else if (item && typeof item === 'object' && 'name' in item)
+        set((item as { name: unknown }).name, (item as { value?: unknown }).value)
+    }
+  }
+  else {
+    for (const [k, v] of Object.entries(attrs))
+      set(k, v)
+  }
+  return out
 }
 
 export function getCustomNodeAttrs(
   node: { type?: string, tag?: string, attrs?: CustomNodeAttrs },
   htmlPolicy: HtmlPolicy = 'safe',
 ): Record<string, any> | undefined {
-  const tagName = String(node.tag || node.type || '').trim()
-  const sanitizedAttrs = sanitizeHtmlTokenAttrs(normalizeCustomAttrs(node.attrs), htmlPolicy, tagName)
-  if (!sanitizedAttrs)
+  const record = toCustomAttrRecord(node.attrs)
+  if (!record)
     return undefined
-  const props = convertAttrsToProps(tokenAttrsToRecord(sanitizedAttrs))
+  const props = convertAttrsToProps(sanitizeHtmlAttrs(record, htmlPolicy, String(node.tag || node.type || '').trim()))
   return Object.keys(props).length > 0 ? props : undefined
 }
 
@@ -249,13 +235,15 @@ function createVNode(
 
   if (customComponent) {
     // It's a custom Vue component
-    const component = customComponents[tagName] || customComponents[tagName.toLowerCase()]
+    const lowerTag = tagName.toLowerCase()
+    const component = (Object.hasOwn(customComponents, tagName) ? customComponents[tagName] : undefined)
+      || (Object.hasOwn(customComponents, lowerTag) ? customComponents[lowerTag] : undefined)
     const convertedAttrs = convertAttrsToProps(sanitizedAttrs)
     return h(component as Component, { ...convertedAttrs, key: vnodeKey }, children.length > 0 ? children : undefined)
   }
   else {
     // It's a standard HTML element
-    return h(tagName, { ...sanitizedAttrs, innerHTML: undefined, key: vnodeKey }, children.length > 0 ? children : undefined)
+    return h(tagName.toLowerCase(), { ...sanitizedAttrs, innerHTML: undefined, key: vnodeKey }, children.length > 0 ? children : undefined)
   }
 }
 

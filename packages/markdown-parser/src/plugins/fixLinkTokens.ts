@@ -358,12 +358,23 @@ function fixLinkToken(tokens: MarkdownToken[], raw?: string): MarkdownToken[] {
           }
           else if (tail) {
             // linkify-it may percent-encode non-ASCII, so use encoded tail / stop-char to locate split point.
-            const encodedTail = encodeURI(tail)
+            const safeEncodeUri = (val: string) => {
+              const wellFormed = typeof (val as any).toWellFormed === 'function'
+                ? (val as any).toWellFormed()
+                : val.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+              try {
+                return encodeURI(wellFormed)
+              }
+              catch {
+                return ''
+              }
+            }
+            const encodedTail = safeEncodeUri(tail)
             if (encodedTail && href.endsWith(encodedTail)) {
               newHref = href.slice(0, href.length - encodedTail.length)
             }
             else {
-              const encodedStop = stopChar ? encodeURI(stopChar) : ''
+              const encodedStop = stopChar ? safeEncodeUri(stopChar) : ''
               const idx = encodedStop ? href.indexOf(encodedStop) : -1
               if (idx !== -1)
                 newHref = href.slice(0, idx)
@@ -741,13 +752,13 @@ function fixLinkToken(tokens: MarkdownToken[], raw?: string): MarkdownToken[] {
     // 期望合并为：strong_open + 复合 link(label 尾部补回星号) + strong_close。
     if (
       curToken.type === 'text'
-      && /\*+\[[^\]]*$/.test(curToken.content || '')
       && tokens[i + 1]?.type === 'strong_open'
       && tokens[i + 2]?.type === 'text' && tokens[i + 2].content === ']('
       && tokens[i + 3]?.type === 'link_open'
       && tokens[i + 5]?.type === 'link_close'
       && tokens[i + 6]?.type === 'text' && tokens[i + 6].content === ')'
       && tokens[i + 7]?.type === 'strong_close'
+      && /^\*+\[[^\]]*$/.test(curToken.content || '')
     ) {
       const contentVal = curToken.content || ''
       const startMatch = contentVal.match(/^(\*+)\[(.*)$/)

@@ -15,7 +15,9 @@ export function getCustomCodeLanguageComponent<T>(
     normalizeShikiLanguage(raw),
     raw === 'd2lang' ? 'd2' : '',
   ]) {
-    const component = key && customComponents[key]
+    const component = key && Object.hasOwn(customComponents, key)
+      ? customComponents[key]
+      : undefined
     if (component)
       return component
   }

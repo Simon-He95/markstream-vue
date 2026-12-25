@@ -110,8 +110,8 @@ export function isCustomComponent(
   return isCustomHtmlComponentTag(tagName, customComponents as Record<string, unknown>)
 }
 
-export function sanitizeAttrs(attrs: Record<string, string>): Record<string, string> {
-  return sanitizeHtmlAttrs(attrs)
+export function sanitizeAttrs(attrs: Record<string, string>, policy: HtmlPolicy = 'safe', tagName?: string): Record<string, string> {
+  return sanitizeHtmlAttrs(attrs, policy, tagName)
 }
 
 export function convertPropValue(value: string, key: string): any {
@@ -241,14 +241,16 @@ function createVNode(
 
   if (customComponent) {
     // It's a custom Vue component
-    const component = customComponents[tagName] || customComponents[tagName.toLowerCase()]
+    const lowerTag = tagName.toLowerCase()
+    const component = (Object.prototype.hasOwnProperty.call(customComponents, tagName) ? customComponents[tagName] : undefined)
+      || (Object.prototype.hasOwnProperty.call(customComponents, lowerTag) ? customComponents[lowerTag] : undefined)
     const convertedAttrs = convertAttrsToProps(sanitizedAttrs)
     return safeRender(createElement, component as Component, convertedAttrs, children.length > 0 ? children : undefined)
   }
   else {
     // It's a standard HTML element
     const { innerHTML, ...validAttrs } = sanitizedAttrs as any
-    return safeRender(createElement, tagName, validAttrs, children.length > 0 ? children : undefined)
+    return safeRender(createElement, tagName.toLowerCase(), validAttrs, children.length > 0 ? children : undefined)
   }
 }
 

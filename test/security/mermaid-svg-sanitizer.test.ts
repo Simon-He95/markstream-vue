@@ -42,6 +42,68 @@ describe('mermaid SVG sanitizer', () => {
     expect(svg).not.toMatch(/@import/i)
   })
 
+  it.each([
+    ['comment', '<!--><img src="x" onerror="alert(1)">-->'],
+    ['nested comment', '<g><!--><img src="x" onerror="alert(1)">--></g>'],
+    ['processing instruction', '<?x ><img src="x" onerror="alert(1)">?>'],
+    ['nested processing instruction', '<defs><?x ><img src="x" onerror="alert(1)">?></defs>'],
+    ['CDATA section', '<desc><a xmlns="http://www.w3.org/1999/xhtml"><![CDATA[x><img src="x" onerror="alert(1)">]]></a></desc>'],
+    ['desc style child-element CSS injection', '<desc><style>/*<a id="*/ @import url(https://attacker.example/x.css); .x { background: url(java\\73cript:alert(1)); } /*"/>*/</style></desc>'],
+    ['desc image-to-img srcset rewrite', '<desc><image srcset="//evil.example/leak.png 1x, data:image/svg+xml,&lt;svg onload=alert(1)&gt; 2x"/></desc>'],
+    ['Unicode case-fold offset style url bypass', `<style>/*${'\u0130'.repeat(38)}*/.x{fill:url(data:image/svg+xml,&lt;svg/&gt;)/*#)*/}</style>`],
+    ['style CDATA closing-tag breakout', '<style><![CDATA[</style><img src="x" onerror="alert(1)">]]></style>'],
+  ])('does not turn a %s into HTML elements when inserted as HTML', (_name, markup) => {
+    const host = document.createElement('div')
+    host.innerHTML = toSafeMermaidSvgMarkup(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" />${markup}</svg>`)
+
+    expect(host.querySelector('rect')).toBeTruthy()
+    expect(host.querySelector('img, style')).toBeNull()
+    expect(host.querySelector('[onerror], [onload], [srcset], script')).toBeNull()
+  })
+
+  it('preserves safe CSS selectors inside CDATA style blocks and works without global Node', () => {
+    const OriginalNode = (globalThis as any).Node
+    delete (globalThis as any).Node
+    try {
+      const safeMarkup = toSafeMermaidSvgMarkup(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">
+          <style><![CDATA[.node > rect { fill: #fff; stroke: #333; }]]></style>
+          <g class="label">
+            <foreignObject width="80" height="24">
+              <div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel"><![CDATA[A > B]]></span></div>
+            </foreignObject>
+          </g>
+          <rect width="10" height="10" />
+        </svg>
+      `)
+      const host = document.createElement('div')
+      host.innerHTML = safeMarkup
+
+      expect(host.querySelector('style')?.textContent).toContain('.node > rect')
+      expect(host.querySelector('text')?.textContent).toBe('A > B')
+    }
+    finally {
+      ;(globalThis as any).Node = OriginalNode
+    }
+  })
+
+  it('blocks custom XLink namespace aliases and whitespace-encoded script URLs on toSafeSvgElement', () => {
+    const el = toSafeSvgElement<SVGElement>(`
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:foo="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">
+        <rect width="10" height="10" />
+        <a foo:href="java&#x09;script:alert(1)"><text y="10">click</text></a>
+        <use foo:href="https://evil.example/a.svg#x" />
+      </svg>
+    `)
+
+    expect(el).toBeTruthy()
+    expect(el?.hasAttribute('xmlns:foo')).toBe(false)
+    const anchor = el?.querySelector('a')
+    expect(anchor?.attributes.length).toBe(0)
+    const useEl = el?.querySelector('use')
+    expect(useEl?.attributes.length).toBe(0)
+  })
+
   it('removes foreignObject active HTML content in strict sanitizer', () => {
     const svg = sanitizeMermaidSvg(`
       <svg viewBox="0 0 10 10">
@@ -405,5 +467,49 @@ describe('mermaid SVG sanitizer', () => {
 
     expect(sanitized).not.toContain('javascript:')
     expect(isBrokenMermaidSvg(sanitized)).toBe(true)
+  })
+
+  it('blocks CSS comment/string quote-desync URLs, XML CRLF CSS escapes, image-set(), and uppercase TARGET/REL', () => {
+    const commentDesync = sanitizeMermaidSvg(`
+      <svg viewBox="0 0 10 10">
+        <style>/* url("# */ .x { fill: url(https://evil.example/a); } /* ") */</style>
+        <rect class="x" width="10" height="10" />
+      </svg>
+    `)
+    expect(commentDesync).toBeTruthy()
+    expect(commentDesync).not.toContain('<style')
+    expect(commentDesync).not.toContain('evil.example')
+
+    const stringDesync = sanitizeMermaidSvg(`
+      <svg viewBox="0 0 10 10">
+        <style>.x { --a: "url('#"; fill: url(data:image/svg+xml,&lt;svg/&gt;); --b: "')"; }</style>
+        <rect class="x" width="10" height="10" />
+      </svg>
+    `)
+    expect(stringDesync).toBeTruthy()
+    expect(stringDesync).not.toContain('<style')
+    expect(stringDesync).not.toContain('data:image/svg+xml')
+
+    const crlfEscapes = sanitizeMermaidSvg(`
+      <svg viewBox="0 0 10 10">
+        <style>@\\69&#13;&#10;mport "https://evil.example/x.css";</style>
+        <rect width="10" height="10" style="background-image: image-set(&quot;https://evil.example/bg.png&quot; 1x)" />
+        <a href="https://example.com" TARGET="_blank" REL="opener"><text y="8">go</text></a>
+      </svg>
+    `)
+    expect(crlfEscapes).toBeTruthy()
+    expect(crlfEscapes).not.toContain('<style')
+    expect(crlfEscapes).not.toContain('image-set')
+    expect(crlfEscapes).not.toContain('REL=')
+    expect(crlfEscapes).not.toContain('TARGET=')
+
+    const host = document.createElement('div')
+    host.innerHTML = crlfEscapes!
+    const anchor = host.querySelector('a')!
+    expect(anchor.getAttribute('target')).toBe('_blank')
+    const rel = (anchor.getAttribute('rel') ?? '').split(/\s+/)
+    expect(rel).toContain('noopener')
+    expect(rel).toContain('noreferrer')
+    expect(rel).not.toContain('opener')
   })
 })

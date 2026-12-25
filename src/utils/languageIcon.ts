@@ -1,3 +1,4 @@
+import { normalizeLanguageIdentifier, resolveLanguageId } from 'markstream-core'
 import { shallowRef } from 'vue'
 import { materialIconTheme } from '../icon-themes/material'
 import {
@@ -24,80 +25,12 @@ _setRevisionBumper(() => {
 
 registerIconTheme(materialIconTheme)
 
-// ── Language alias normalization ────────────────────────────────────────
-
-const LANGUAGE_ALIAS_MAP: Record<string, string> = {
-  '': '',
-  'javascript': 'javascript',
-  'js': 'javascript',
-  'mjs': 'javascript',
-  'cjs': 'javascript',
-  'typescript': 'typescript',
-  'ts': 'typescript',
-  'jsx': 'jsx',
-  'tsx': 'tsx',
-  'golang': 'go',
-  'py': 'python',
-  'rb': 'ruby',
-  'sh': 'shell',
-  'bash': 'shell',
-  'zsh': 'shell',
-  'shellscript': 'shell',
-  'bat': 'shell',
-  'batch': 'shell',
-  'ps1': 'powershell',
-  'plaintext': 'plain',
-  'text': 'plain',
-  'txt': 'plain',
-  'c++': 'cpp',
-  'c#': 'csharp',
-  'cs': 'csharp',
-  'objective-c': 'objectivec',
-  'objective-c++': 'objectivecpp',
-  'yml': 'yaml',
-  'md': 'markdown',
-  'rs': 'rust',
-  'kt': 'kotlin',
-}
-
-function extractLanguageToken(lang?: string | null): string {
-  if (!lang)
-    return ''
-  const trimmed = lang.trim()
-  if (!trimmed)
-    return ''
-  const [firstToken] = trimmed.split(/\s+/)
-  const [base] = firstToken.split(':')
-  return base.toLowerCase()
-}
-
 // ── Public API ──────────────────────────────────────────────────────────
+
+export { normalizeLanguageIdentifier, resolveLanguageId }
 
 export function setLanguageIconResolver(resolver?: LanguageIconResolver | null) {
   userLanguageIconResolver = resolver ?? null
-}
-
-export function normalizeLanguageIdentifier(lang?: string | null): string {
-  const token = extractLanguageToken(lang)
-  return LANGUAGE_ALIAS_MAP[token] ?? token
-}
-
-export function resolveLanguageId(lang?: string | null): string {
-  const canonical = normalizeLanguageIdentifier(lang)
-  if (!canonical)
-    return 'plaintext'
-  switch (canonical) {
-    case 'plain':
-      return 'plaintext'
-    case 'shell':
-      return 'zsh'
-    case 'objectivec':
-      return 'objective-c'
-    case 'objectivecpp':
-      return 'objective-cpp'
-    default:
-      return canonical
-  }
 }
 
 export async function preloadExtendedLanguageIcons() {

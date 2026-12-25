@@ -238,6 +238,13 @@ export function getMarkdown(msgId: string = `editor-${Date.now()}`, options: Get
     }
   })
 
+  function toWellFormedUnicode(input: string): string {
+    const candidate = input as string & { toWellFormed?: () => string }
+    if (typeof candidate.toWellFormed === 'function')
+      return candidate.toWellFormed()
+    return input.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+  }
+
   // custom fence that uses msgId for unique ids
   md.renderer.rules.fence = (tokens: unknown, idx: number) => {
     const tokensAny = tokens as unknown as import('./types').MarkdownToken[]
@@ -245,7 +252,7 @@ export function getMarkdown(msgId: string = `editor-${Date.now()}`, options: Get
     const tokenShape = token as unknown as { info?: string, content?: string }
     const info = String(tokenShape.info ?? '').trim()
     const str = String(tokenShape.content ?? '')
-    const encodedCode = btoa(unescape(encodeURIComponent(str)))
+    const encodedCode = btoa(unescape(encodeURIComponent(toWellFormedUnicode(str))))
     const language = sanitizeFenceLanguage(info)
     const escapedLanguage = escapeHtml(language)
     const uniqueId = makeSafeDomId(`editor-${msgId}-${idx}-${language}`)

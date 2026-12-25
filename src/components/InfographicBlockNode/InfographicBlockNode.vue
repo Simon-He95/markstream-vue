@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { InfographicBlockNodeProps } from '../../types/component-props'
-import { createPanGesture } from 'markstream-core'
+import { createPanGesture, sanitizeSvgElement } from 'markstream-core'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, watch } from 'vue'
 import { useSafeI18n } from '../../composables/useSafeI18n'
 import { hideTooltip, showTooltipForAnchor } from '../../composables/useSingletonTooltip'
@@ -466,8 +466,9 @@ async function renderInfographic(force = false) {
       return
 
     previousChildren = Array.from(container.childNodes)
+    const staging = document.createElement('div')
     nextInfographicInstance = new InfographicClass({
-      container,
+      container: staging,
       width: '100%',
       height: '100%',
     })
@@ -493,17 +494,17 @@ async function renderInfographic(force = false) {
       renderCompleted = true
     })
 
-    // Render the syntax
+    // Render the syntax into detached staging container before sanitizing
     nextInfographicInstance.render(source)
+    await Promise.resolve()
+    if (!isCurrentRender(generation))
+      return
     if (renderErrorMessage)
       throw new Error(renderErrorMessage)
-    const nextChildren = Array.from(container.childNodes)
-    const replacedChildren = nextChildren.length > 0 && (
-      nextChildren.length !== previousChildren.length
-      || nextChildren.some((child, index) => child !== previousChildren?.[index])
-    )
-    if (!renderCompleted && !replacedChildren)
+    const nextChildren = Array.from(staging.children).filter(c => c.tagName.toLowerCase() === 'svg' && sanitizeSvgElement(c))
+    if (!renderCompleted && nextChildren.length === 0)
       throw new Error('Infographic render returned empty output.')
+    container.replaceChildren(...nextChildren)
 
     infographicInstance?.destroy?.()
     infographicInstance = nextInfographicInstance
@@ -531,7 +532,10 @@ async function renderInfographic(force = false) {
       hasRenderError.value = true
       lastCompletedRenderSignature = ''
       if (infographicContainer.value) {
-        infographicContainer.value.innerHTML = `<div style="padding: var(--ms-inset-panel-body); color: hsl(var(--ms-destructive))">Failed to render infographic: ${error instanceof Error ? error.message : 'Unknown error'}</div>`
+        const errorEl = document.createElement('div')
+        errorEl.setAttribute('style', 'padding: var(--ms-inset-panel-body); color: hsl(var(--ms-destructive))')
+        errorEl.textContent = `Failed to render infographic: ${error instanceof Error ? error.message : 'Unknown error'}`
+        infographicContainer.value.replaceChildren(errorEl)
       }
     }
     else if (previousChildren && infographicContainer.value) {

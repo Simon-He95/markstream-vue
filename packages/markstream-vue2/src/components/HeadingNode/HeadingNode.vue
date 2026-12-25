@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { sanitizeHtmlAttrs, tokenAttrsToRecord } from 'stream-markdown-parser'
+import { computed } from 'vue-demi'
 import { getCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmojiNode from '../EmojiNode'
@@ -39,6 +41,21 @@ const props = defineProps<{
 }>()
 
 const overrides = getCustomNodeComponents(props.customId)
+const safeLevel = computed(() => Math.min(6, Math.max(1, Math.trunc(Number(props.node.level) || 1))))
+const safeAttrs = computed(() => {
+  const raw = props.node.attrs
+  if (!raw)
+    return undefined
+  const record = Array.isArray(raw)
+    ? tokenAttrsToRecord(raw)
+    : Object.fromEntries(
+        Object.entries(raw)
+          .filter(([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+          .map(([k, v]) => [k, v === true ? '' : String(v)]),
+      )
+  const cleaned = sanitizeHtmlAttrs(record, 'safe', `h${safeLevel.value}`)
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined
+})
 
 const nodeComponents = {
   text: TextNode,
@@ -65,11 +82,11 @@ const nodeComponents = {
 
 <template>
   <component
-    :is="`h${node.level}`"
+    :is="`h${safeLevel}`"
     class="heading-node"
-    :class="[`heading-${node.level}`]"
+    :class="[`heading-${safeLevel}`]"
     dir="auto"
-    v-bind="node.attrs"
+    v-bind="safeAttrs"
   >
     <component
       :is="nodeComponents[child.type]"

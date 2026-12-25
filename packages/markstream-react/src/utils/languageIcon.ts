@@ -124,7 +124,9 @@ function extractLanguageToken(lang?: string | null): string {
 
 export function normalizeLanguageIdentifier(lang?: string | null): string {
   const token = extractLanguageToken(lang)
-  return LANGUAGE_ALIAS_MAP[token] ?? token
+  return Object.prototype.hasOwnProperty.call(LANGUAGE_ALIAS_MAP, token)
+    ? LANGUAGE_ALIAS_MAP[token]!
+    : token
 }
 
 export function resolveLanguageId(lang?: string | null): string {

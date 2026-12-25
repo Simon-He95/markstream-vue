@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { createPanGesture } from 'markstream-core'
+import { createPanGesture, sanitizeSvgElement } from 'markstream-core'
 // import type { InfographicBlockNodeProps } from '../../types/component-props'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue-demi'
 import { useSafeI18n } from '../../composables/useSafeI18n'
@@ -92,11 +92,11 @@ function resolveContainerHeight(actualHeight: number) {
   return `${Math.max(Math.min(actualHeight, maxHeight), estimatedHeight)}px`
 }
 
-function updateContainerHeight() {
+function updateContainerHeight(fallbackHeight = 0) {
   if (!infographicContainer.value)
     return
 
-  const actualHeight = infographicContainer.value.scrollHeight
+  const actualHeight = infographicContainer.value.scrollHeight || fallbackHeight
   if (actualHeight > 0)
     containerHeight.value = resolveContainerHeight(actualHeight)
 }
@@ -378,8 +378,9 @@ async function renderInfographic(force = false) {
       return
 
     previousChildren = Array.from(container.childNodes)
+    const staging = document.createElement('div')
     nextInfographicInstance = new InfographicClass({
-      container,
+      container: staging,
       width: '100%',
       height: '100%',
     })
@@ -405,15 +406,18 @@ async function renderInfographic(force = false) {
       renderCompleted = true
     })
     nextInfographicInstance.render(source)
+    await Promise.resolve()
+    if (unmounted || generation !== renderGeneration)
+      return
     if (renderErrorMessage)
       throw new Error(renderErrorMessage)
-    const nextChildren = Array.from(container.childNodes)
-    const replacedChildren = nextChildren.length > 0 && (
-      nextChildren.length !== previousChildren.length
-      || nextChildren.some((child, index) => child !== previousChildren?.[index])
+    const stagingHeight = staging.scrollHeight
+    const nextChildren = Array.from(staging.children).filter(
+      child => child.tagName.toLowerCase() === 'svg' && sanitizeSvgElement(child) !== null,
     )
-    if (!renderCompleted && !replacedChildren)
+    if (!renderCompleted && nextChildren.length === 0)
       throw new Error('Infographic render returned empty output.')
+    container.replaceChildren(...nextChildren)
 
     infographicInstance?.destroy?.()
     infographicInstance = nextInfographicInstance
@@ -424,7 +428,7 @@ async function renderInfographic(force = false) {
 
     nextTick(() => {
       if (!unmounted && generation === renderGeneration)
-        updateContainerHeight()
+        updateContainerHeight(stagingHeight)
     })
   }
   catch (error) {
@@ -440,7 +444,10 @@ async function renderInfographic(force = false) {
       hasRenderError.value = true
       lastCompletedRenderSignature = ''
       if (infographicContainer.value) {
-        infographicContainer.value.innerHTML = `<div class="text-red-500 p-4">Failed to render infographic: ${error instanceof Error ? error.message : 'Unknown error'}</div>`
+        const errorEl = document.createElement('div')
+        errorEl.className = 'text-red-500 p-4'
+        errorEl.textContent = `Failed to render infographic: ${error instanceof Error ? error.message : 'Unknown error'}`
+        infographicContainer.value.replaceChildren(errorEl)
       }
     }
     else if (previousChildren && infographicContainer.value) {

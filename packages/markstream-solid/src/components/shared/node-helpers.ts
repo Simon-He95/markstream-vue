@@ -70,6 +70,7 @@ export interface SolidRenderContext {
   events: NodeRendererEvents
 }
 
+const MAX_MARKDOWN_CACHE = 32
 const markdownCache = new Map<string, MarkdownIt>()
 const parserKeys = new WeakMap<NonNullable<NodeRendererProps['customMarkdownIt']>, number>()
 let nextParserKey = 0
@@ -158,6 +159,11 @@ export function resolveParsedNodes(props: NodeRendererProps): SolidRenderableNod
     markdown = getMarkdown(cacheKey, { customHtmlTags: normalizedTags })
     if (props.customMarkdownIt)
       markdown = props.customMarkdownIt(markdown)
+    if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
+      const oldestKey = markdownCache.keys().next().value
+      if (oldestKey !== undefined)
+        markdownCache.delete(oldestKey)
+    }
     markdownCache.set(cacheKey, markdown)
   }
 
@@ -244,8 +250,16 @@ export function getString(value: unknown): string {
       : String(value)
 }
 
+const SAFE_HTML_ATTR_NAME_RE = /^[a-z_][\w.-]*$/i
+const SAFE_XML_NAMESPACE_ATTR_RE = /^(?:xml:(?:lang|space)|xmlns(?::xlink)?|xlink:(?:href|title|type|role|arcrole|show|actuate))$/i
+const OBJECT_PROTO = Object.prototype as unknown as Record<string, unknown>
+
 export function isSafeAttrName(value: string): boolean {
-  return /^[^\s"'<>`=]+$/.test(value) && !/^on/i.test(value)
+  if (!value || (value.length >= 2 && (value.charCodeAt(0) | 32) === 111 && (value.charCodeAt(1) | 32) === 110))
+    return false
+  if (Object.prototype.hasOwnProperty.call(OBJECT_PROTO, value))
+    return false
+  return SAFE_HTML_ATTR_NAME_RE.test(value) || SAFE_XML_NAMESPACE_ATTR_RE.test(value)
 }
 
 export function escapeHtml(value: unknown): string {

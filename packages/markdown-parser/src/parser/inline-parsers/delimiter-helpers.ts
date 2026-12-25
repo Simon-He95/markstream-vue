@@ -254,24 +254,23 @@ export function getAsteriskRunInfo(content: string, start: number) {
 }
 
 export function findLiteralIntrawordAsteriskRunPairEnd(content: string) {
+  let index = content.indexOf('**')
+  if (index === -1)
+    return -1
+
   const runs: Array<{ start: number, end: number }> = []
 
-  for (let index = 0; index < content.length;) {
-    if (content[index] !== '*') {
-      index++
-      continue
-    }
-
+  while (index !== -1 && index < content.length) {
     const info = getAsteriskRunInfo(content, index)
     const end = index + info.len
     if (info.len >= 2 && info.intraword)
       runs.push({ start: index, end })
-    index = end
+    index = content.indexOf('**', end)
   }
 
-  for (let index = 0; index < runs.length - 1; index++) {
-    const current = runs[index]
-    const next = runs[index + 1]
+  for (let i = 0; i < runs.length - 1; i++) {
+    const current = runs[i]
+    const next = runs[i + 1]
     const inner = content.slice(current.end, next.start)
     if (!isWordOnly(inner))
       return next.end

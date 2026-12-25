@@ -1,6 +1,7 @@
 import type { AngularRenderableNode, AngularRenderContext } from '../shared/node-helpers'
 import { CommonModule } from '@angular/common'
 import { ChangeDetectionStrategy, Component, forwardRef, Input } from '@angular/core'
+import { sanitizeHtmlAttrs, tokenAttrsToRecord } from 'stream-markdown-parser'
 import { NestedRendererComponent } from '../NestedRenderer/NestedRenderer.component'
 import { clampHeadingLevel, getNodeList } from '../shared/node-helpers'
 import { SafeAttrsDirective } from '../shared/safe-attrs.directive'
@@ -42,7 +43,17 @@ export class HeadingNodeComponent {
 
   get attrs() {
     const raw = (this.node as any)?.attrs
-    return raw && typeof raw === 'object' ? raw : null
+    if (!raw || typeof raw !== 'object')
+      return null
+    const record = Array.isArray(raw)
+      ? tokenAttrsToRecord(raw)
+      : Object.fromEntries(
+          Object.entries(raw as Record<string, unknown>)
+            .filter(([, value]) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
+            .map(([key, value]) => [key, value === true ? '' : String(value)]),
+        )
+    const cleaned = sanitizeHtmlAttrs(record, this.context?.htmlPolicy ?? 'safe', `h${this.level}`)
+    return Object.keys(cleaned).length > 0 ? cleaned : null
   }
 
   get children() {

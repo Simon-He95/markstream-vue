@@ -134,7 +134,7 @@ export const ESCAPED_MKATWX_COMMANDS = new RegExp(`([^\\\\])(${ANY_COMMANDS.map(
 
 // Precompiled helpers reused by normalization
 const SPAN_CURLY_RE = /span\{([^}]+)\}/
-const OPERATORNAME_SPAN_RE = /\\operatorname\{span\}\{((?:[^{}]|\{[^}]*\})+)\}/
+const OPERATORNAME_SPAN_RE = /\\operatorname\{span\}\{((?:[^{}]|\{[^{}]*\})+)\}/
 const SINGLE_BACKSLASH_NEWLINE_RE = /(^|[^\\])\\\r?\n/g
 const ENDING_SINGLE_BACKSLASH_RE = /(^|[^\\])\\$/g
 const FACTORIAL_PRECEDING_RE = /[\p{L}\p{M}\p{N}\p{Pe}\p{Pf}'′″‴|‖]/u
@@ -146,6 +146,7 @@ const FACTORIAL_PRECEDING_RE = /[\p{L}\p{M}\p{N}\p{Pe}\p{Pf}'′″‴|‖]/u
 // 2 - optional prefix char (start or a non-word/non-backslash)
 // 3 - command name
 const DEFAULT_MATH_RE = new RegExp(`(${CONTROL_CHARS_CLASS})|(${ESCAPED_KATEX_COMMANDS})\\b`, 'g')
+const MAX_MATH_REGEX_CACHE = 64
 const MATH_RE_CACHE = new Map<string, RegExp>()
 const BRACE_CMD_RE_CACHE = new Map<string, RegExp>()
 
@@ -162,6 +163,11 @@ function getMathRegex(commands: ReadonlyArray<string> | undefined) {
   // Use non-lookbehind prefix but capture the prefix so replacement can
   // re-insert it. Groups: (control) | (prefix)(command)
   const re = new RegExp(`(${CONTROL_CHARS_CLASS})|(${commandPattern})\\b`, 'g')
+  if (MATH_RE_CACHE.size >= MAX_MATH_REGEX_CACHE) {
+    const oldest = MATH_RE_CACHE.keys().next().value
+    if (oldest !== undefined)
+      MATH_RE_CACHE.delete(oldest)
+  }
   MATH_RE_CACHE.set(key, re)
   return re
 }
@@ -181,6 +187,11 @@ function getBraceCmdRegex(useDefault: boolean, commands: ReadonlyArray<string> |
         ESCAPED_TEX_BRACE_COMMANDS,
       ].filter(Boolean).join('|')
   const re = new RegExp(`(^|[^\\\\\\w])(${braceEscaped})\\s*\\{`, 'g')
+  if (BRACE_CMD_RE_CACHE.size >= MAX_MATH_REGEX_CACHE) {
+    const oldest = BRACE_CMD_RE_CACHE.keys().next().value
+    if (oldest !== undefined)
+      BRACE_CMD_RE_CACHE.delete(oldest)
+  }
   BRACE_CMD_RE_CACHE.set(key, re)
   return re
 }

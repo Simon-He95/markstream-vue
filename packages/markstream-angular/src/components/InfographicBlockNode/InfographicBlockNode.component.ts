@@ -10,8 +10,9 @@ import {
   Input,
   ViewChild,
 } from '@angular/core'
-import { createPanGesture } from 'markstream-core'
+import { createPanGesture, sanitizeSvgElement } from 'markstream-core'
 import { getInfographic } from '../../optional/infographic'
+import { toSafeSvgMarkup } from '../../sanitizeSvg'
 import { clampPreviewHeight, estimateInfographicPreviewHeight, INFOGRAPHIC_PREVIEW_MIN_HEIGHT, parsePositiveNumber } from '../shared/diagram-height'
 import { getString } from '../shared/node-helpers'
 import {
@@ -518,8 +519,9 @@ export class InfographicBlockNodeComponent implements AfterViewInit, OnChanges, 
         return
 
       previousChildren = Array.from(host.childNodes)
+      const staging = document.createElement('div')
       nextInstance = new InfographicClass({
-        container: host,
+        container: staging,
         width: '100%',
         height: '100%',
       })
@@ -544,25 +546,25 @@ export class InfographicBlockNodeComponent implements AfterViewInit, OnChanges, 
         renderCompleted = true
       })
       nextInstance.render(source)
-      if (renderErrorMessage)
-        throw new Error(renderErrorMessage)
-      const nextChildren = Array.from(host.childNodes)
-      const replacedChildren = nextChildren.length > 0 && (
-        nextChildren.length !== previousChildren.length
-        || nextChildren.some((child, index) => child !== previousChildren?.[index])
-      )
-      if (!renderCompleted && !replacedChildren)
-        throw new Error('Infographic render returned empty output.')
-
+      await Promise.resolve()
       if (this.destroyed || token !== this.renderToken)
         return
+      if (renderErrorMessage)
+        throw new Error(renderErrorMessage)
+      const stagingHeight = staging.scrollHeight
+      const nextChildren = Array.from(staging.children).filter(
+        child => child.tagName.toLowerCase() === 'svg' && sanitizeSvgElement(child) !== null,
+      )
+      if (!renderCompleted && nextChildren.length === 0)
+        throw new Error('Infographic render returned empty output.')
+      host.replaceChildren(...nextChildren)
 
       this.infographicInstance?.destroy?.()
       this.infographicInstance = nextInstance
       nextInstance = null
       const svg = host.querySelector('svg')
-      this.svgMarkup = svg ? svg.outerHTML : ''
-      const measuredHeight = host.scrollHeight
+      this.svgMarkup = svg ? toSafeSvgMarkup(svg.outerHTML) : ''
+      const measuredHeight = host.scrollHeight || stagingHeight
       if (measuredHeight > 0)
         this.containerMinHeight = this.resolveContainerMinHeight(measuredHeight)
       this.syncModalPreview()

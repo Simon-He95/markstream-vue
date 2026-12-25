@@ -34,7 +34,7 @@ function getSimpleCloseTagRe(tag: string): RegExp {
 }
 
 const closeTagBeforeBlockMarkerReCache = new Map<string, RegExp>()
-const BLOCK_MARKER_LOOKAHEAD = '(?=[\\t ]*(?:#{1,6}[\\t ]+|>|(?:[*+-]|\\d+[.)])[\\t ]+|(?:`{3,}|~{3,})|\\||\\$\\$|:{3,}|\\[\\^[^\\]]+\\]:|(?:-{3,}|\\*{3,}|_{3,})))'
+const BLOCK_MARKER_LOOKAHEAD = '(?=[\\t ]*(?:#{1,6}[\\t ]+|>|(?:[*+-]|\\d+[.)])[\\t ]+|(?:`{3,}|~{3,})|\\||\\$\\$|:{3,}|\\[\\^[^\\[\\]\\r\\n]{1,256}\\]:|(?:-{3,}|\\*{3,}|_{3,})))'
 function getCloseTagBeforeBlockMarkerRe(tag: string): RegExp {
   let re = closeTagBeforeBlockMarkerReCache.get(tag)
   if (!re) {
@@ -256,10 +256,10 @@ function ensureBlankLineBeforeInlineMultilineCustomHtmlBlocks(markdown: string, 
     return false
   }
 
-  const findTagCloseIndexOutsideQuotes = (input: string) => {
+  const findTagCloseIndexOutsideQuotes = (input: string, start = 0) => {
     let inSingle = false
     let inDouble = false
-    for (let i = 0; i < input.length; i++) {
+    for (let i = start; i < input.length; i++) {
       const ch = input[i]
       if (ch === '\\') {
         i++
@@ -312,65 +312,59 @@ function ensureBlankLineBeforeInlineMultilineCustomHtmlBlocks(markdown: string, 
         continue
       }
 
-      const closeIdxRel = findTagCloseIndexOutsideQuotes(line.slice(i))
-      if (closeIdxRel === -1) {
+      let cursor = i + 1
+      while (cursor < line.length && isIndentWs(line[cursor])) cursor++
+      if (cursor >= line.length) {
         hasRenderablePrefix = true
         i++
         continue
       }
 
-      const tagSlice = line.slice(i, i + closeIdxRel + 1)
-      let cursor = 1
-      while (cursor < tagSlice.length && isIndentWs(tagSlice[cursor])) cursor++
-      if (cursor >= tagSlice.length) {
+      const marker = line[cursor]
+      if (marker === '!' || marker === '?' || marker === '/') {
+        const closeIdx = findTagCloseIndexOutsideQuotes(line, cursor)
         hasRenderablePrefix = true
-        i++
-        continue
-      }
-
-      const marker = tagSlice[cursor]
-      if (marker === '!' || marker === '?') {
-        hasRenderablePrefix = true
-        i += closeIdxRel + 1
-        continue
-      }
-
-      const isClosing = marker === '/'
-      if (isClosing) {
-        hasRenderablePrefix = true
-        i += closeIdxRel + 1
+        if (closeIdx === -1)
+          break
+        i = closeIdx + 1
         continue
       }
 
       const nameStart = cursor
-      while (cursor < tagSlice.length && isNameChar(tagSlice[cursor])) cursor++
+      while (cursor < line.length && isNameChar(line[cursor])) cursor++
       if (cursor === nameStart) {
         hasRenderablePrefix = true
         i++
         continue
       }
 
-      const tagName = tagSlice.slice(nameStart, cursor).toLowerCase()
-      const boundary = tagSlice[cursor]
+      const boundary = line[cursor]
       if (boundary && boundary !== ' ' && boundary !== '\t' && boundary !== '>' && boundary !== '/') {
         hasRenderablePrefix = true
-        i++
+        i = cursor
         continue
       }
 
+      const closeIdx = findTagCloseIndexOutsideQuotes(line, cursor)
+      if (closeIdx === -1)
+        break
+
+      const tagName = line.slice(nameStart, cursor).toLowerCase()
+      const tagSlice = line.slice(i, closeIdx + 1)
+
       if (hasRenderablePrefix && tagSet.has(tagName) && !/\/\s*>$/.test(tagSlice)) {
         const sameLineCloseRe = getSimpleCloseTagRe(tagName)
-        const closesOnSameLine = sameLineCloseRe.test(line.slice(i + closeIdxRel + 1))
+        const closesOnSameLine = sameLineCloseRe.test(line.slice(closeIdx + 1))
         if (!closesOnSameLine) {
-          const restStart = lineStart + i + closeIdxRel + 1
+          const restStart = lineStart + closeIdx + 1
           const continuesOnLaterLine = markdown.includes('\n', restStart) || markdown.includes('\r', restStart)
-          if (continuesOnLaterLine || sameLineCloseRe.test(markdown.slice(restStart)))
+          if (continuesOnLaterLine)
             return i
         }
       }
 
       hasRenderablePrefix = true
-      i += closeIdxRel + 1
+      i = closeIdx + 1
     }
 
     return -1
@@ -454,10 +448,10 @@ function normalizeCustomHtmlOpeningTagSameLine(markdown: string, tags: string[])
     return s.slice(i)
   }
 
-  const findTagCloseIndexOutsideQuotes = (input: string) => {
+  const findTagCloseIndexOutsideQuotes = (input: string, start = 0) => {
     let inSingle = false
     let inDouble = false
-    for (let i = 0; i < input.length; i++) {
+    for (let i = start; i < input.length; i++) {
       const ch = input[i]
       if (ch === '\\') {
         i++

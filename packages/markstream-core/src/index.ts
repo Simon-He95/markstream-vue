@@ -24,7 +24,7 @@ export type { StreamingTextScope } from './streaming-text-dom'
 export { createStreamingTextFade } from './streaming-text-fade'
 
 export type { FadeSegment } from './streaming-text-fade'
-export { extractRenderedSvg, toSafeSvgMarkup } from './svg-markup'
+export { extractRenderedSvg, sanitizeSvgElement, toSafeSvgMarkup } from './svg-markup'
 export type {
   ResolveStreamingTextStateOptions,
   ResolveStreamingTextUpdateOptions,

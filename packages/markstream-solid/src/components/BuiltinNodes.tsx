@@ -4,7 +4,7 @@ import type { ImageNodeProps, LinkNodeProps, MathBlockNodeProps, MathInlineNodeP
 import { resolveSimpleInlineChildren } from 'markstream-core'
 import { createEffect, createMemo, createSignal, Index, onCleanup, Show, untrack } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
-import { isUnsafeHtmlUrl, sanitizeHtmlAttrs, sanitizeImageSrc, shouldOpenLinkInNewTab } from 'stream-markdown-parser'
+import { isUnsafeHtmlUrl, sanitizeHtmlAttrs, sanitizeImageSrc, shouldOpenLinkInNewTab, tokenAttrsToRecord } from 'stream-markdown-parser'
 import { getCustomComponentDisplay, getCustomNodeComponents } from '../customComponents'
 import { useSafeI18n } from '../i18n/useSafeI18n'
 import { hideTooltip, showTooltipForAnchor } from '../tooltip/singletonTooltip'
@@ -21,8 +21,18 @@ export function ParagraphNode(props: NodeComponentProps): JSX.Element {
   return <Index each={parts()}>{part => <Show when={part().kind === 'inline'} fallback={<RenderChildren {...props} nodes={[(part() as any).node]} />}><p class="paragraph-node"><RenderChildren {...props} nodes={(part() as any).nodes} /></p></Show>}</Index>
 }
 export function HeadingNode(props: NodeComponentProps): JSX.Element {
-  const attrs = createMemo(() => sanitizeHtmlAttrs(Array.isArray(props.node.attrs) ? Object.fromEntries(props.node.attrs) : props.node.attrs ?? {}, props.context?.htmlPolicy ?? 'safe'))
-  return <Dynamic component={`h${Math.min(6, Math.max(1, Number(props.node.level) || 1))}`} {...attrs()} class={`heading-node heading-${Math.min(6, Math.max(1, Number(props.node.level) || 1))}`}><RenderChildren {...props} /></Dynamic>
+  const level = createMemo(() => Math.min(6, Math.max(1, Math.trunc(Number(props.node.level) || 1))))
+  const safeAttrs = createMemo(() => {
+    const raw = Array.isArray(props.node.attrs)
+      ? tokenAttrsToRecord(props.node.attrs)
+      : (props.node.attrs ?? {})
+    const cleaned = sanitizeHtmlAttrs(raw, props.context?.htmlPolicy ?? 'safe', `h${level()}`)
+    const extraClass = cleaned.class || cleaned.CLASS || ''
+    delete cleaned.class
+    delete cleaned.CLASS
+    return { cleaned, extraClass: extraClass.trim() }
+  })
+  return <Dynamic component={`h${level()}`} {...safeAttrs().cleaned} class={['heading-node', `heading-${level()}`, safeAttrs().extraClass].filter(Boolean).join(' ')}><RenderChildren {...props} /></Dynamic>
 }
 export function StrongNode(props: NodeComponentProps): JSX.Element {
   return <strong><RenderChildren {...props} /></strong>
@@ -47,7 +57,11 @@ export function SuperscriptNode(props: NodeComponentProps): JSX.Element {
 }
 export function BlockquoteNode(props: NodeComponentProps): JSX.Element {
   const simple = createMemo(() => resolveSimpleInlineChildren(getNodeList(props.node.children) as any, !(props.context?.customComponents ?? getCustomNodeComponents(props.customId)).paragraph))
-  return <blockquote class="blockquote blockquote-node" dir="auto" cite={props.node.cite}><Show when={simple()} fallback={<div class="blockquote-content"><RenderChildren {...props} /></div>}><p class="paragraph-node" dir="auto"><RenderChildren {...props} nodes={simple() as any} /></p></Show></blockquote>
+  const safeCite = createMemo(() => {
+    const raw = props.node.cite
+    return typeof raw === 'string' && raw.trim() && !isUnsafeHtmlUrl(raw, { tagName: 'blockquote', attrName: 'cite' }) ? raw : undefined
+  })
+  return <blockquote class="blockquote blockquote-node" dir="auto" cite={safeCite()}><Show when={simple()} fallback={<div class="blockquote-content"><RenderChildren {...props} /></div>}><p class="paragraph-node" dir="auto"><RenderChildren {...props} nodes={simple() as any} /></p></Show></blockquote>
 }
 export function ListNode(props: NodeComponentProps): JSX.Element {
   return <Dynamic component={props.node.ordered ? 'ol' : 'ul'} class={`list-node ${props.node.ordered ? 'list-decimal' : 'list-disc'}`} start={props.node.ordered ? props.node.start : undefined}><RenderChildren {...props} nodes={getNodeList(props.node.items)} /></Dynamic>
@@ -98,7 +112,17 @@ export function FallbackComponent(props: NodeComponentProps): JSX.Element {
   return <RichNode {...props} />
 }
 export function VmrContainerNode(props: NodeComponentProps): JSX.Element {
-  return <div class={`vmr-container vmr-container-${getString(props.node.name)}`} {...sanitizeHtmlAttrs(props.node.attrs ?? {}, props.context?.htmlPolicy ?? 'safe')}><RenderChildren {...props} /></div>
+  const safeAttrs = createMemo(() => {
+    const raw = Array.isArray(props.node.attrs)
+      ? tokenAttrsToRecord(props.node.attrs)
+      : (props.node.attrs ?? {})
+    const cleaned = sanitizeHtmlAttrs(raw, props.context?.htmlPolicy ?? 'safe', 'div')
+    const extraClass = cleaned.class || cleaned.CLASS || ''
+    delete cleaned.class
+    delete cleaned.CLASS
+    return { cleaned, extraClass: extraClass.trim() }
+  })
+  return <div {...safeAttrs().cleaned} class={['vmr-container', `vmr-container-${getString(props.node.name)}`, safeAttrs().extraClass].filter(Boolean).join(' ')}><RenderChildren {...props} /></div>
 }
 export function DefinitionListNode(props: NodeComponentProps): JSX.Element {
   return (
@@ -166,16 +190,33 @@ export function FootnoteAnchorNode(props: NodeComponentProps): JSX.Element {
 }
 export function LinkNode(props: LinkNodeProps & Omit<NodeComponentProps, 'node' | 'indexKey'>): JSX.Element {
   const href = createMemo(() => !props.node.loading && !isUnsafeHtmlUrl(props.node.href) ? props.node.href : undefined)
-  const attrs = createMemo(() => sanitizeHtmlAttrs(Array.isArray(props.node.attrs) ? Object.fromEntries(props.node.attrs) : props.node.attrs ?? {}, props.context?.htmlPolicy ?? 'safe', 'a'))
+  const attrs = createMemo(() => sanitizeHtmlAttrs(Array.isArray(props.node.attrs) ? tokenAttrsToRecord(props.node.attrs) : props.node.attrs ?? {}, props.context?.htmlPolicy ?? 'safe', 'a'))
+  const extraAttrs = createMemo(() => {
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(attrs())) {
+      const lower = k.toLowerCase()
+      if (lower !== 'href' && lower !== 'target' && lower !== 'rel' && lower !== 'title' && lower !== 'class' && lower !== 'style')
+        out[k] = v
+    }
+    return out
+  })
   const target = createMemo(() => href() ? attrs().target || (shouldOpenLinkInNewTab(href()!) ? '_blank' : undefined) : undefined)
-  const rel = createMemo(() => target() === '_blank' ? [...new Set(`${attrs().rel ?? ''} noopener noreferrer`.split(/\s+/).filter(Boolean))].join(' ') : attrs().rel)
+  const rel = createMemo(() => {
+    if (!href())
+      return undefined
+    const rawRel = String(attrs().rel ?? '')
+    const tokens = rawRel.split(/\s+/).filter(t => Boolean(t) && t.toLowerCase() !== 'opener')
+    if (target()?.toLowerCase() === '_blank')
+      tokens.push('noopener', 'noreferrer')
+    return tokens.length ? [...new Set(tokens)].join(' ') : undefined
+  })
   const enabled = createMemo(() => props.context?.showTooltips ?? props.showTooltip ?? true)
   const hover: JSX.EventHandler<HTMLAnchorElement, MouseEvent | FocusEvent> = (event) => {
     if (enabled() && href())
       showTooltipForAnchor(event.currentTarget, props.node.title || props.node.href, 'top', false, undefined, props.context?.isDark ?? props.isDark)
   }
   onCleanup(() => hideTooltip(true))
-  return <a {...attrs()} class="link-node" href={href()} target={target()} rel={rel()} style={{ '--link-color': props.color, '--underline-height': `${props.underlineHeight ?? 2}px`, '--underline-bottom': typeof props.underlineBottom === 'number' ? `${props.underlineBottom}px` : props.underlineBottom ?? '-3px', '--underline-duration': `${props.animationDuration ?? 1.6}s`, '--underline-opacity': props.animationOpacity ?? 0.35, '--underline-timing': props.animationTiming ?? 'ease-in-out', '--underline-iteration': props.animationIteration ?? 'infinite' }} onMouseEnter={hover} onFocus={hover} onMouseLeave={() => hideTooltip()} onBlur={() => hideTooltip()}><Show when={props.node.children?.length} fallback={props.node.text || props.node.href}><RenderChildren {...props} /></Show></a>
+  return <a {...extraAttrs()} class="link-node" href={href()} target={target()} rel={rel()} style={{ '--link-color': props.color, '--underline-height': `${props.underlineHeight ?? 2}px`, '--underline-bottom': typeof props.underlineBottom === 'number' ? `${props.underlineBottom}px` : props.underlineBottom ?? '-3px', '--underline-duration': `${props.animationDuration ?? 1.6}s`, '--underline-opacity': props.animationOpacity ?? 0.35, '--underline-timing': props.animationTiming ?? 'ease-in-out', '--underline-iteration': props.animationIteration ?? 'infinite' }} onMouseEnter={hover} onFocus={hover} onMouseLeave={() => hideTooltip()} onBlur={() => hideTooltip()}><Show when={props.node.children?.length} fallback={props.node.text || props.node.href}><RenderChildren {...props} /></Show></a>
 }
 export function ImageNode(props: ImageNodeProps & Omit<NodeComponentProps, 'node'> & {
   onLoad?: (src: string) => void

@@ -190,6 +190,7 @@ function parseSiblingHtmlBlockChildren(
 // close tag - so the bound only applies to unclosed ones. Eight levels of an
 // unfinished wrapper is well past anything a streamed message produces.
 const MAX_UNCLOSED_HTML_CHILD_DEPTH = 8
+const MAX_CLOSED_HTML_CHILD_DEPTH = 64
 let htmlChildStructureDepth = 0
 
 export function structureGenericHtmlBlockChildren(
@@ -218,7 +219,8 @@ export function structureGenericHtmlBlockChildren(
     const exact = findNextHtmlBlockFromSource(raw, tag, 0)
     const closeStart = exact?.closeStart ?? -1
     const hasClose = exact?.closed === true && closeStart >= openEnd + 1
-    if (!hasClose && htmlChildStructureDepth >= MAX_UNCLOSED_HTML_CHILD_DEPTH)
+    const maxDepth = hasClose ? MAX_CLOSED_HTML_CHILD_DEPTH : MAX_UNCLOSED_HTML_CHILD_DEPTH
+    if (htmlChildStructureDepth >= maxDepth)
       return node
     const innerRaw = hasClose
       ? raw.slice(openEnd + 1, closeStart)

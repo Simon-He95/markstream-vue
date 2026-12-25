@@ -93,6 +93,12 @@ function withEstimatedPreviewHeight(props: Record<string, any> | null | undefine
   return next
 }
 
+function getOwnMappingValue(mapping: Record<string, any> | null | undefined, key: string) {
+  return mapping && Object.prototype.hasOwnProperty.call(mapping, key)
+    ? mapping[key]
+    : null
+}
+
 export function resolveNodeOutletCustomComponent(
   node: SolidRenderableNode,
   context?: SolidRenderContext,
@@ -103,28 +109,30 @@ export function resolveNodeOutletCustomComponent(
 
   if (resolvedType === 'code_block') {
     const language = resolveCodeBlockLanguage(node)
-    const customForLanguage = language ? mapping?.[normalizeLanguageIdentifier(language)] ?? mapping?.[language] : null
+    const customForLanguage = language
+      ? getOwnMappingValue(mapping, normalizeLanguageIdentifier(language)) ?? getOwnMappingValue(mapping, language)
+      : null
     if (customForLanguage)
       return customForLanguage
 
     const codeMode = resolveNodeOutletCodeMode(node, context)
-    if (codeMode === 'mermaid' && mapping?.mermaid)
-      return mapping.mermaid
-    if (codeMode === 'd2' && mapping?.d2)
-      return mapping.d2
-    if (codeMode === 'infographic' && mapping?.infographic)
-      return mapping.infographic
-    if (mapping?.code_block)
-      return mapping.code_block
+    if (codeMode === 'mermaid' && getOwnMappingValue(mapping, 'mermaid'))
+      return mapping!.mermaid
+    if (codeMode === 'd2' && getOwnMappingValue(mapping, 'd2'))
+      return mapping!.d2
+    if (codeMode === 'infographic' && getOwnMappingValue(mapping, 'infographic'))
+      return mapping!.infographic
+    if (getOwnMappingValue(mapping, 'code_block'))
+      return mapping!.code_block
   }
 
-  const direct = mapping?.[resolvedType]
+  const direct = getOwnMappingValue(mapping, resolvedType)
   if (direct)
     return direct
 
   const tag = node.type === 'html_block' || node.type === 'html_inline' ? resolveHtmlTag(node) : ''
-  if (tag && mapping?.[tag])
-    return mapping[tag]
+  if (tag && getOwnMappingValue(mapping, tag))
+    return mapping![tag]
 
   return null
 }

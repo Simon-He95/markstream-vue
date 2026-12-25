@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import type { HtmlPolicy } from 'stream-markdown-parser'
+import { sanitizeHtmlAttrs } from 'stream-markdown-parser'
+import { computed, inject } from 'vue'
 import { useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
 import EmphasisNode from '../EmphasisNode'
@@ -32,8 +34,11 @@ interface VmrContainerNode {
 
 const props = defineProps<{ node: VmrContainerNode, indexKey: number | string, isDark?: boolean, typewriter?: boolean, fade?: boolean, customId?: string }>()
 
-// Build CSS class from container name
+const inheritedHtmlPolicy = inject<{ value?: HtmlPolicy } | undefined>('markstreamHtmlPolicy', undefined)
 const containerClass = computed(() => `vmr-container vmr-container-${props.node.name}`)
+const safeAttrs = computed(() => props.node.attrs
+  ? sanitizeHtmlAttrs(props.node.attrs, inheritedHtmlPolicy?.value ?? 'safe', 'div')
+  : undefined)
 const overrides = useCustomNodeComponents(() => props.customId)
 
 const nodeComponents = computed(() => ({
@@ -63,12 +68,13 @@ const nodeComponents = computed(() => ({
 }))
 
 function getNodeComponent(type: string) {
-  return (nodeComponents.value as any)[type] || FallbackComponent
+  const map = nodeComponents.value as Record<string, any>
+  return Object.hasOwn(map, type) ? map[type] : FallbackComponent
 }
 </script>
 
 <template>
-  <div :class="containerClass" v-bind="node.attrs">
+  <div :class="containerClass" v-bind="safeAttrs">
     <component
       :is="getNodeComponent(child.type)"
       v-for="(child, index) in node.children"

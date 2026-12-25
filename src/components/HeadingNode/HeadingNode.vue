@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import type { HtmlPolicy } from 'stream-markdown-parser'
 import { getPlainTextContent } from 'markstream-core'
+import { sanitizeHtmlAttrs } from 'stream-markdown-parser'
 import { computed, inject } from 'vue'
 import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import CheckboxNode from '../CheckboxNode'
@@ -44,7 +46,12 @@ const props = defineProps<{
 const overrides = useCustomNodeComponents(() => props.customId)
 const inheritedFade = inject<{ value?: boolean } | undefined>('markstreamFade', undefined)
 const inheritedTextFinal = inject<{ value?: boolean } | undefined>('markstreamTextFinal', undefined)
+const inheritedHtmlPolicy = inject<{ value?: HtmlPolicy } | undefined>('markstreamHtmlPolicy', undefined)
 const mountedFinal = inheritedTextFinal?.value === true
+const safeLevel = computed(() => Math.min(6, Math.max(1, Math.trunc(Number(props.node.level) || 1))))
+const safeAttrs = computed(() => props.node.attrs
+  ? sanitizeHtmlAttrs(props.node.attrs as Record<string, string>, inheritedHtmlPolicy?.value ?? 'safe', `h${safeLevel.value}`)
+  : undefined)
 
 const plainTextContent = computed(() => {
   if ((inheritedFade?.value !== false && !mountedFinal) || (overrides.value as any).text)
@@ -79,11 +86,11 @@ const nodeComponents = computed(() =>
 
 <template>
   <component
-    :is="`h${node.level}`"
+    :is="`h${safeLevel}`"
     class="heading-node"
-    :class="[`heading-${node.level}`]"
+    :class="[`heading-${safeLevel}`]"
     dir="auto"
-    v-bind="node.attrs"
+    v-bind="safeAttrs"
   >
     <span
       v-if="plainTextContent !== null"

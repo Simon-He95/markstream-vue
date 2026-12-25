@@ -19,7 +19,7 @@ import { useSafeI18n } from '../../i18n/useSafeI18n'
 import { hideTooltip, showTooltipForAnchor } from '../../tooltip/singletonTooltip'
 import { getLanguageIcon } from '../../utils/languageIcon'
 import { safeRaf } from '../../utils/safeRaf'
-import { canParseOffthread, findPrefixOffthread, terminateWorker as terminateMermaidWorker } from '../../workers/mermaidWorkerClient'
+import { canParseOffthread, findPrefixOffthread } from '../../workers/mermaidWorkerClient'
 import { clampMermaidPreviewHeight, estimateMermaidPreviewHeight, parsePositiveNumber } from './height'
 import { getMermaid } from './mermaid'
 
@@ -352,7 +352,7 @@ export function MermaidBlockNode(rawProps: MermaidBlockNodeProps & MermaidBlockN
 
   useEffect(() => {
     return () => {
-      terminateMermaidWorker()
+      renderTokenRef.current += 1
     }
   }, [])
 

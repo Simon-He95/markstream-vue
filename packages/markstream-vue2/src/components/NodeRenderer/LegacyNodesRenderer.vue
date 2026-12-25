@@ -271,7 +271,9 @@ function getCustomCodeLanguageComponent(
     return undefined
 
   for (const key of [raw, normalizeLanguageIdentifier(raw), normalizeShikiLanguage(raw)]) {
-    const component = key && customComponents[key]
+    const component = key && Object.prototype.hasOwnProperty.call(customComponents, key)
+      ? customComponents[key]
+      : undefined
     if (component)
       return component
   }
@@ -283,7 +285,10 @@ function getNodeComponent(node: ParsedNode, language?: string) {
   if (!node)
     return FallbackComponent
   const customComponents = customComponentsMap.value
-  const customForType = (customComponents as any)[String((node as any).type)]
+  const nodeType = String((node as any).type)
+  const customForType = Object.prototype.hasOwnProperty.call(customComponents, nodeType)
+    ? (customComponents as any)[nodeType]
+    : undefined
   if (node.type === 'code_block') {
     const lang = language ?? getCodeBlockLanguage(node)
     const customForLanguage = lang
@@ -311,7 +316,9 @@ function getNodeComponent(node: ParsedNode, language?: string) {
   }
   if (customForType)
     return customForType
-  return (nodeComponents as any)[String((node as any).type)] || FallbackComponent
+  return Object.prototype.hasOwnProperty.call(nodeComponents, nodeType)
+    ? (nodeComponents as any)[nodeType]
+    : FallbackComponent
 }
 
 function isCustomCodeBlockComponent(component: unknown) {

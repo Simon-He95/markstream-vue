@@ -6311,7 +6311,9 @@ function buildRenderedItem(item: { node: ParsedNode, index: number }, globalSign
       || getHtmlTagFromContent(htmlNode.content)
     if (tag) {
       const customComponents = customComponentsMap.value
-      const customForTag = customComponents[tag]
+      const customForTag = Object.hasOwn(customComponents, tag)
+        ? customComponents[tag]
+        : undefined
 
       // Check if tag is whitelisted in customHtmlTags
       if (effectiveCustomHtmlTagsSet.value.has(tag) && customForTag) {
@@ -6905,7 +6907,10 @@ function getNodeComponent(node: ParsedNode, language?: string) {
   if (!node)
     return FallbackComponent
   const customComponents = customComponentsMap.value
-  const customForType = customComponents[String(node.type)]
+  const nodeType = String(node.type)
+  const customForType = Object.hasOwn(customComponents, nodeType)
+    ? customComponents[nodeType]
+    : undefined
   if (node.type === 'code_block') {
     const lang = language ?? getCodeBlockLanguage(node)
     const customForLanguage = lang
@@ -6953,7 +6958,9 @@ function getNodeComponent(node: ParsedNode, language?: string) {
   if (customForType)
     return customForType
 
-  return nodeComponents[String(node.type)] || FallbackComponent
+  return Object.hasOwn(nodeComponents, nodeType)
+    ? nodeComponents[nodeType]
+    : FallbackComponent
 }
 
 function getBindingsFor(node: ParsedNode, language?: string, component?: unknown) {

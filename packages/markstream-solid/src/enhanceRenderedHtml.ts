@@ -1,6 +1,6 @@
 import type { NodeRendererCodeBlockProps, NodeRendererD2Props, NodeRendererInfographicProps, NodeRendererMermaidProps } from './components/shared/node-helpers'
 import type { CodeBlockOptions, CodeBlockTheme, CodeBlockThemes } from './types/component-props'
-import { applyMermaidThemeDirective, disposeOwnedD2Instance, extractRenderedSvg, toSafeSvgMarkup } from 'markstream-core'
+import { applyMermaidThemeDirective, disposeOwnedD2Instance, extractRenderedSvg, sanitizeSvgElement, toSafeSvgMarkup } from 'markstream-core'
 import { toSafeMermaidSvgMarkup } from 'stream-markdown-parser'
 import { getD2 } from './optional/d2'
 import { getInfographic } from './optional/infographic'
@@ -527,12 +527,22 @@ async function renderInfographic(
     pre.replaceWith(shell.wrapper)
 
     try {
+      const staging = document.createElement('div')
       const instance = new InfographicClass({
-        container: shell.body,
+        container: staging,
         width: '100%',
         height: '100%',
       })
       instance.render(source)
+      await Promise.resolve()
+      if (!isActive()) {
+        instance.destroy?.()
+        shell.wrapper.replaceWith(originalPre)
+        return
+      }
+      shell.body.replaceChildren(
+        ...Array.from(staging.children).filter(child => child.tagName.toLowerCase() === 'svg' && sanitizeSvgElement(child) !== null),
+      )
 
       let frameId: number | null = null
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {

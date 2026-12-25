@@ -1,7 +1,8 @@
 import type { ParsedNode } from 'stream-markdown-parser'
 import type { NodeComponentProps } from '../../types/node-component'
 import React, { useMemo } from 'react'
-import { tokenAttrsToProps } from '../../renderers/renderChildren'
+import { sanitizeHtmlAttrs, tokenAttrsToRecord } from 'stream-markdown-parser'
+import { normalizeDomAttrs } from '../../utils/htmlToReact'
 
 export function VmrContainerNode(props: NodeComponentProps<{
   type: 'vmr_container'
@@ -11,13 +12,16 @@ export function VmrContainerNode(props: NodeComponentProps<{
 }>) {
   const { node, ctx, renderNode, indexKey } = props
   const containerClass = `vmr-container vmr-container-${node.name}`
+  const htmlPolicy = ctx?.htmlPolicy ?? 'safe'
   const boundAttrs = useMemo(() => {
     if (!node.attrs)
       return undefined
-    if (Array.isArray(node.attrs))
-      return tokenAttrsToProps(node.attrs as any)
-    return node.attrs as any
-  }, [node.attrs])
+    const rawRecord = Array.isArray(node.attrs)
+      ? tokenAttrsToRecord(node.attrs)
+      : node.attrs
+    const sanitized = sanitizeHtmlAttrs(rawRecord, htmlPolicy, 'div')
+    return Object.keys(sanitized).length > 0 ? normalizeDomAttrs(sanitized) : undefined
+  }, [htmlPolicy, node.attrs])
 
   return (
     <div className={containerClass} {...(boundAttrs as any)}>

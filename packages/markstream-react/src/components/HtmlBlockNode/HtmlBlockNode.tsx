@@ -104,7 +104,7 @@ export function HtmlBlockNode(props: NodeComponentProps<{
     const rawAttrs = tokenAttrsToProps(sanitizeHtmlTokenAttrs(node.attrs ?? undefined, htmlPolicy))
     return rawAttrs ? normalizeDomAttrs(rawAttrs as Record<string, string>) : undefined
   }, [htmlPolicy, node.attrs])
-  const structuredTag = useMemo(() => String(node.tag ?? '').trim(), [node.tag])
+  const structuredTag = useMemo(() => String(node.tag ?? '').trim().toLowerCase(), [node.tag])
   const normalizedStructuredTag = useMemo(() => normalizeCustomHtmlTagName(structuredTag), [structuredTag])
   const structuredBoundAttrs = useMemo(() => {
     const rawAttrs = tokenAttrsToProps(sanitizeHtmlTokenAttrs(node.attrs ?? undefined, htmlPolicy, structuredTag))
@@ -155,8 +155,8 @@ export function HtmlBlockNode(props: NodeComponentProps<{
       props.renderNode,
     )
   }, [isStructured, props.ctx, props.indexKey, props.renderNode, structuredChildren])
-  const StructuredHtmlComponent = normalizedStructuredTag
-    ? props.ctx?.htmlComponents?.[normalizedStructuredTag]
+  const StructuredHtmlComponent = normalizedStructuredTag && props.ctx?.htmlComponents && Object.prototype.hasOwnProperty.call(props.ctx.htmlComponents, normalizedStructuredTag)
+    ? props.ctx.htmlComponents[normalizedStructuredTag]
     : undefined
 
   const placeholderNode = (

@@ -22,7 +22,10 @@ export interface NestedMarkdownNodesOptions {
 }
 
 const DEFAULT_CACHE_KEY = 'markstream-angular-nested-nodes'
+const MAX_MARKDOWN_CACHE = 32
 const markdownCache = new Map<string, MarkdownIt>()
+const parserKeys = new WeakMap<NonNullable<NestedMarkdownNodesOptions['customMarkdownIt']>, number>()
+let nextParserKey = 0
 
 export function parseNestedMarkdownToNodes(
   input: NestedMarkdownNodesInput,
@@ -87,19 +90,27 @@ function resolveFinalFromNode(node?: NestedMarkdownSourceNode | null) {
 
 function resolveMarkdownInstance(options: NestedMarkdownNodesOptions) {
   const normalizedTags = mergeCustomHtmlTags(options.customHtmlTags, options.parseOptions?.customHtmlTags)
-  const cacheKey = `${options.cacheKey || DEFAULT_CACHE_KEY}::${normalizedTags.join(',')}`
+  if (options.customMarkdownIt && !parserKeys.has(options.customMarkdownIt))
+    parserKeys.set(options.customMarkdownIt, ++nextParserKey)
+  const customKey = options.customMarkdownIt ? parserKeys.get(options.customMarkdownIt) : ''
+  const cacheKey = `${options.cacheKey || DEFAULT_CACHE_KEY}::${normalizedTags.join(',')}::${customKey}`
   let markdown = markdownCache.get(cacheKey)
 
   if (!markdown) {
     markdown = getMarkdown(cacheKey, {
       customHtmlTags: normalizedTags,
     })
+    if (options.customMarkdownIt)
+      markdown = options.customMarkdownIt(markdown)
+    if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
+      const oldestKey = markdownCache.keys().next().value
+      if (oldestKey !== undefined)
+        markdownCache.delete(oldestKey)
+    }
     markdownCache.set(cacheKey, markdown)
   }
 
-  return options.customMarkdownIt
-    ? options.customMarkdownIt(markdown)
-    : markdown
+  return markdown
 }
 
 function getNodeList(value: unknown) {

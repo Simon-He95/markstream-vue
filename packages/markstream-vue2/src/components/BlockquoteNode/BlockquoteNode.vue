@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isUnsafeHtmlUrl } from 'stream-markdown-parser'
 import { computed, getCurrentInstance } from 'vue-demi'
 import { isLegacyVue26Vm } from '../../utils/vue26'
 import NodeRenderer from '../NodeRenderer'
@@ -33,10 +34,16 @@ const nestedRenderer = computed(() => {
   const vm = instance?.proxy as any
   return isLegacyVue26Vm(vm) ? LegacyNodesRenderer : NodeRenderer
 })
+const safeCite = computed(() => {
+  const raw = props.node.cite
+  return typeof raw === 'string' && raw.trim() && !isUnsafeHtmlUrl(raw, { tagName: 'blockquote', attrName: 'cite' })
+    ? raw
+    : undefined
+})
 </script>
 
 <template>
-  <blockquote class="blockquote" dir="auto" :cite="node.cite">
+  <blockquote class="blockquote" dir="auto" :cite="safeCite">
     <component
       :is="nestedRenderer"
       :index-key="`blockquote-${props.indexKey}`"

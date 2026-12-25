@@ -1,6 +1,8 @@
 import type { ParsedNode } from 'stream-markdown-parser'
 import type { RenderContext, RenderNodeFn } from '../types'
 import * as Octane from 'octane'
+import { sanitizeHtmlAttrs, tokenAttrsToRecord } from 'stream-markdown-parser'
+import { normalizeDomAttrs } from '../utils/htmlToOctane'
 
 export const BLOCK_LEVEL_TYPES = new Set([
   'table',
@@ -66,12 +68,15 @@ export function renderNodeChildren(
         idx++
       }
       const key = `${prefix}-label-${idx}`
+      const safeLabelAttrs = normalizeDomAttrs(
+        sanitizeHtmlAttrs(tokenAttrsToRecord(child.attrs), ctx.htmlPolicy ?? 'safe', 'label'),
+      )
       result.push(
         Octane.createElement(
           'label',
           {
             key,
-            ...tokenAttrsToProps(child.attrs),
+            ...safeLabelAttrs,
           },
           renderNodeChildren(labelChildren, ctx, `${key}-child`, renderNode),
         ),

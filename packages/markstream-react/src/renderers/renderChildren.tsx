@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import type { ParsedNode } from 'stream-markdown-parser'
 import type { RenderContext, RenderNodeFn } from '../types'
+import { sanitizeHtmlAttrs, tokenAttrsToRecord } from 'stream-markdown-parser'
+import { normalizeDomAttrs } from '../utils/htmlToReact'
 
 export const BLOCK_LEVEL_TYPES = new Set([
   'table',
@@ -63,8 +65,11 @@ export function renderNodeChildren(
         idx++
       }
       const key = `${prefix}-label-${idx}`
+      const safeLabelAttrs = normalizeDomAttrs(
+        sanitizeHtmlAttrs(tokenAttrsToRecord(child.attrs), ctx.htmlPolicy ?? 'safe', 'label'),
+      )
       result.push(
-        <label key={key} {...tokenAttrsToProps(child.attrs)}>
+        <label key={key} {...(safeLabelAttrs as React.LabelHTMLAttributes<HTMLLabelElement>)}>
           {renderNodeChildren(labelChildren, ctx, `${key}-child`, renderNode)}
         </label>,
       )

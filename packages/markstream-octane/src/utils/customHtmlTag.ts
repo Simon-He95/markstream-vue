@@ -30,7 +30,9 @@ export function resolveCustomHtmlTag(
     return null
 
   const isWhitelisted = normalizedTags.includes(tag)
-  const registeredComponent = customComponents[tag] ?? customComponents[normalizedType] ?? null
+  const registeredComponent = (Object.prototype.hasOwnProperty.call(customComponents, tag) ? customComponents[tag] : undefined)
+    ?? (Object.prototype.hasOwnProperty.call(customComponents, normalizedType) ? customComponents[normalizedType] : undefined)
+    ?? null
   const component = (isWhitelisted || taggedNode) ? registeredComponent : null
 
   return {

@@ -3,7 +3,7 @@ import type { VisibilityHandle } from '../../context/viewportPriority'
 import type { D2BlockNodeProps } from '../../types/component-props'
 import type { D2Instance } from './d2'
 import clsx from 'clsx'
-import { disposeOwnedD2Instance as releaseOwnedD2Instance } from 'markstream-core'
+import { extractRenderedSvg as extractSvg, disposeOwnedD2Instance as releaseOwnedD2Instance, toSafeSvgMarkup as toSafeCoreSvgMarkup } from 'markstream-core'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useViewportPriority } from '../../context/viewportPriority'
 import { useSafeI18n } from '../../i18n/useSafeI18n'
@@ -43,88 +43,10 @@ const DARK_THEME_OVERRIDES: Record<string, string> = {
   AB5: '#F59E0B',
 }
 
-const DISALLOWED_STYLE_PATTERNS = [/javascript:/i, /expression\s*\(/i, /url\s*\(\s*javascript:/i, /@import/i]
-const SAFE_URL_PROTOCOLS = /^(?:https?:|mailto:|tel:|#|\/|data:image\/(?:png|gif|jpe?g|webp);)/i
-
-function neutralizeScriptProtocols(raw: string) {
-  return raw
-    .replace(/["']\s*javascript:/gi, '#')
-    .replace(/\bjavascript:/gi, '#')
-    .replace(/["']\s*vbscript:/gi, '#')
-    .replace(/\bvbscript:/gi, '#')
-    .replace(/\bdata:text\/html/gi, '#')
-}
-
-function sanitizeUrl(value: string | null | undefined) {
-  if (!value)
-    return ''
-  const trimmed = value.trim()
-  if (SAFE_URL_PROTOCOLS.test(trimmed))
-    return trimmed
-  return ''
-}
-
-function scrubSvgElement(svgEl: SVGElement) {
-  const forbiddenTags = new Set(['script'])
-  const nodes = [svgEl, ...Array.from(svgEl.querySelectorAll<SVGElement>('*'))]
-  for (const node of nodes) {
-    if (forbiddenTags.has(node.tagName.toLowerCase())) {
-      node.remove()
-      continue
-    }
-    const attrs = Array.from(node.attributes)
-    for (const attr of attrs) {
-      const name = attr.name
-      if (/^on/i.test(name)) {
-        node.removeAttribute(name)
-        continue
-      }
-      if (name === 'style' && attr.value) {
-        const val = attr.value
-        if (DISALLOWED_STYLE_PATTERNS.some(re => re.test(val))) {
-          node.removeAttribute(name)
-          continue
-        }
-      }
-      if ((name === 'href' || name === 'xlink:href') && attr.value) {
-        const safe = sanitizeUrl(attr.value)
-        if (!safe) {
-          node.removeAttribute(name)
-          continue
-        }
-        if (safe !== attr.value)
-          node.setAttribute(name, safe)
-      }
-    }
-  }
-}
-
 function toSafeSvgMarkup(svg: string | null | undefined) {
   if (typeof window === 'undefined' || typeof DOMParser === 'undefined')
     return ''
-  if (!svg)
-    return ''
-  const neutralized = neutralizeScriptProtocols(svg)
-  const parsed = new DOMParser().parseFromString(neutralized, 'image/svg+xml')
-  const svgEl = parsed.documentElement
-  if (!svgEl || svgEl.nodeName.toLowerCase() !== 'svg')
-    return ''
-  const svgElement = svgEl as unknown as SVGElement
-  scrubSvgElement(svgElement)
-  svgElement.classList.add('markstream-d2-root-svg')
-  return svgElement.outerHTML
-}
-
-function extractSvg(renderResult: any) {
-  if (!renderResult)
-    return ''
-  if (typeof renderResult === 'string')
-    return renderResult
-  if (typeof renderResult.svg === 'string')
-    return renderResult.svg
-  if (typeof renderResult.data === 'string')
-    return renderResult.data
-  return ''
+  return toSafeCoreSvgMarkup(svg, 'markstream-d2-root-svg')
 }
 
 function shouldSkipEventTarget(target: EventTarget | null) {

@@ -45,11 +45,13 @@ export interface NestedMarkdownHtmlInput {
 
 interface RenderContext {
   markdown: ReturnType<typeof getMarkdown>
+  customHtmlTags: string[]
   options: Required<Pick<NestedMarkdownHtmlOptions, 'allowHtml' | 'customNodeTag' | 'htmlPolicy'>> & Pick<NestedMarkdownHtmlOptions, 'customNodeClass'>
 }
 
 const DEFAULT_CACHE_KEY = 'markstream-svelte-html'
 const DEFAULT_CUSTOM_NODE_TAG = 'div'
+const MAX_MARKDOWN_CACHE = 32
 const markdownCache = new Map<string, ReturnType<typeof getMarkdown>>()
 const KNOWN_NODE_TYPES = new Set([
   'admonition',
@@ -164,11 +166,17 @@ function createRenderContext(options: NestedMarkdownHtmlOptions): RenderContext 
     markdown = getMarkdown(cacheKey, {
       customHtmlTags: normalizedTags,
     })
+    if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
+      const oldestKey = markdownCache.keys().next().value
+      if (oldestKey !== undefined)
+        markdownCache.delete(oldestKey)
+    }
     markdownCache.set(cacheKey, markdown)
   }
 
   return {
     markdown,
+    customHtmlTags: normalizedTags,
     options: {
       allowHtml: options.allowHtml !== false,
       htmlPolicy: options.htmlPolicy ?? 'safe',
@@ -378,8 +386,9 @@ function renderTableRowNode(node: RenderableMarkdownNode, ctx: RenderContext, fo
 
 function renderTableCellNode(node: RenderableMarkdownNode, ctx: RenderContext, forceHeader = false): string {
   const tag = forceHeader || !!node.header ? 'th' : 'td'
-  const align = getString(node.align)
-  const alignAttr = align ? ` style="text-align:${escapeAttr(align)}"` : ''
+  const rawAlign = getString(node.align).trim().toLowerCase()
+  const align = rawAlign === 'left' || rawAlign === 'center' || rawAlign === 'right' ? rawAlign : ''
+  const alignAttr = align ? ` style="text-align:${align}"` : ''
   return `<${tag}${alignAttr}>${renderNodesToHtml(getNodeList(node.children), ctx)}</${tag}>`
 }
 
@@ -469,7 +478,17 @@ function resolveCustomNodeBody(node: RenderableMarkdownNode, ctx: RenderContext)
 }
 
 function renderMarkdownFragment(content: string, ctx: RenderContext): string {
-  return content ? ctx.markdown.render(content) : ''
+  if (!content)
+    return ''
+  const parsed = hydrateCustomTagContent(
+    parseMarkdownToStructure(content, ctx.markdown, {
+      final: true,
+      ...(ctx.customHtmlTags.length > 0 ? { customHtmlTags: ctx.customHtmlTags } : {}),
+    }) as RenderableMarkdownNode[],
+    content,
+    ctx.customHtmlTags,
+  )
+  return renderNodesToHtml(parsed, ctx)
 }
 
 function resolveCustomNodeClass(

@@ -29,10 +29,66 @@ interface HtmlToOctaneOptions {
   sourceNode?: ParsedNode
 }
 
+const OBJECT_PROTO = Object.prototype
+
+function hasOwnKey(target: unknown, key: string): boolean {
+  return Boolean(target && typeof target === 'object' && OBJECT_PROTO.hasOwnProperty.call(target, key))
+}
+
+function getOwnComponent<T>(map: Record<string, T> | undefined, tagName: string): T | undefined {
+  if (!map)
+    return undefined
+  if (hasOwnKey(map, tagName))
+    return map[tagName]
+  const lower = tagName.toLowerCase()
+  return hasOwnKey(map, lower) ? map[lower] : undefined
+}
+
+function splitCssDeclarations(input: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  let quote = ''
+  let parenDepth = 0
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!
+    if (quote) {
+      if (ch === '\\') {
+        i++
+        continue
+      }
+      if (ch === quote)
+        quote = ''
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch
+      continue
+    }
+    if (ch === '(') {
+      parenDepth++
+      continue
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth--
+      continue
+    }
+    if (ch === ';' && parenDepth === 0) {
+      parts.push(input.slice(start, i))
+      start = i + 1
+    }
+  }
+  if (start < input.length)
+    parts.push(input.slice(start))
+  return parts
+}
+
 function normalizeCssPropName(prop: string) {
   if (prop.startsWith('--'))
-    return prop
-  return prop.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
+    return /^--[\w-]+$/.test(prop) ? prop : ''
+  const lower = prop.toLowerCase()
+  if (!/^[a-z][\w-]*$/.test(lower) && !/^-[a-z][\w-]*$/.test(lower))
+    return ''
+  return lower.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
 }
 
 function parseInlineStyle(style: string): Record<string, string> | undefined {
@@ -41,7 +97,7 @@ function parseInlineStyle(style: string): Record<string, string> | undefined {
     return undefined
 
   const out: Record<string, string> = {}
-  for (const part of input.split(';')) {
+  for (const part of splitCssDeclarations(input)) {
     const chunk = part.trim()
     if (!chunk)
       continue
@@ -49,30 +105,37 @@ function parseInlineStyle(style: string): Record<string, string> | undefined {
     if (idx === -1)
       continue
     const key = normalizeCssPropName(chunk.slice(0, idx).trim())
+    if (!key || hasOwnKey(OBJECT_PROTO, key) || key === '__proto__')
+      continue
     const value = chunk.slice(idx + 1).trim()
-    if (key)
-      out[key] = value
+    out[key] = value
   }
 
   return Object.keys(out).length ? out : undefined
 }
 
 export function normalizeDomAttrs(attrs: Record<string, string>) {
-  const next: Record<string, unknown> = { ...attrs }
-  if (Object.prototype.hasOwnProperty.call(next, 'class')) {
-    next.className = next.class
-    delete next.class
+  const next: Record<string, unknown> = {}
+  let styleValue: string | undefined
+  for (const [key, value] of Object.entries(attrs)) {
+    const lower = key.toLowerCase()
+    if (lower === 'class') {
+      next.className = value
+    }
+    else if (lower === 'for') {
+      next.htmlFor = value
+    }
+    else if (lower === 'style') {
+      styleValue = value
+    }
+    else {
+      next[key] = value
+    }
   }
-  if (Object.prototype.hasOwnProperty.call(next, 'for')) {
-    next.htmlFor = next.for
-    delete next.for
-  }
-  if (typeof next.style === 'string') {
-    const parsed = parseInlineStyle(next.style)
+  if (typeof styleValue === 'string') {
+    const parsed = parseInlineStyle(styleValue)
     if (parsed)
       next.style = parsed
-    else
-      delete next.style
   }
   return next
 }
@@ -115,14 +178,14 @@ function shouldUseHtmlPropContract(
   tagName: string,
   options: HtmlToOctaneOptions,
 ) {
-  return Boolean(options.propComponents?.[tagName] || options.propComponents?.[tagName.toLowerCase()])
+  return Boolean(getOwnComponent(options.propComponents, tagName))
 }
 
 function getNodeComponent(
   tagName: string,
   options: HtmlToOctaneOptions,
 ) {
-  return options.nodeComponents?.[tagName] || options.nodeComponents?.[tagName.toLowerCase()]
+  return getOwnComponent(options.nodeComponents, tagName)
 }
 
 function getTextContent(children: OctaneNode[]) {
@@ -274,7 +337,7 @@ export function parseHtmlToOctaneNodes(
         const explicitKey = (attrs as any).key
         const elementKey = explicitKey != null && explicitKey !== '' ? explicitKey : `${keyPrefix}-${autoKeySeed++}`
         const Comp = customComponent
-          ? (customComponents[tagName] || customComponents[tagName.toLowerCase()])
+          ? getOwnComponent(customComponents, tagName)
           : undefined
         const target = stack.length > 0 ? stack[stack.length - 1].children : rootNodes
         if (nodeComponent) {
@@ -288,7 +351,7 @@ export function parseHtmlToOctaneNodes(
           target.push(Octane.createElement(Comp as ComponentBody<Record<string, unknown>>, { ...componentProps, key: elementKey }))
         }
         else {
-          target.push(Octane.createElement(tagName, {
+          target.push(Octane.createElement(tagName.toLowerCase(), {
             ...normalizeDomAttrs(attrs),
             key: elementKey,
             suppressHydrationWarning: true,
@@ -349,7 +412,7 @@ export function parseHtmlToOctaneNodes(
           const explicitKey = (attrs as any).key
           const elementKey = explicitKey != null && explicitKey !== '' ? explicitKey : `${keyPrefix}-${autoKeySeed++}`
           const Comp = opening.customComponent
-            ? (customComponents[opening.tagName] || customComponents[opening.tagName.toLowerCase()])
+            ? getOwnComponent(customComponents, opening.tagName)
             : undefined
           const nodeComponent = Boolean(getNodeComponent(opening.tagName, options))
           if (nodeComponent) {
@@ -362,7 +425,7 @@ export function parseHtmlToOctaneNodes(
             element = Octane.createElement(Comp as ComponentBody<Record<string, unknown>>, { ...getCustomComponentProps(opening.tagName, attrs, options), key: elementKey }, ...opening.children)
           }
           else {
-            element = Octane.createElement(opening.tagName, {
+            element = Octane.createElement(opening.tagName.toLowerCase(), {
               ...normalizeDomAttrs(attrs),
               key: elementKey,
               suppressHydrationWarning: true,
@@ -399,7 +462,7 @@ export function parseHtmlToOctaneNodes(
       const explicitKey = (attrs as any).key
       const elementKey = explicitKey != null && explicitKey !== '' ? explicitKey : `${keyPrefix}-${autoKeySeed++}`
       const Comp = unclosed.customComponent
-        ? (customComponents[unclosed.tagName] || customComponents[unclosed.tagName.toLowerCase()])
+        ? getOwnComponent(customComponents, unclosed.tagName)
         : undefined
       const nodeComponent = Boolean(getNodeComponent(unclosed.tagName, options))
       let element: OctaneNode
@@ -410,7 +473,7 @@ export function parseHtmlToOctaneNodes(
         element = Octane.createElement(Comp as ComponentBody<Record<string, unknown>>, { ...getCustomComponentProps(unclosed.tagName, attrs, options), key: elementKey }, ...unclosed.children)
       }
       else {
-        element = Octane.createElement(unclosed.tagName, {
+        element = Octane.createElement(unclosed.tagName.toLowerCase(), {
           ...normalizeDomAttrs(attrs),
           key: elementKey,
           suppressHydrationWarning: true,

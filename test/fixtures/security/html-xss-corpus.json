@@ -86,5 +86,49 @@
   {
     "name": "foreignObject iframe srcdoc",
     "html": "<svg><foreignObject><iframe srcdoc=\"<script>alert(1)</script>\"></iframe></foreignObject></svg>"
+  },
+  {
+    "name": "slash-prefixed event handler",
+    "html": "<img src=x /onerror=alert(1)>"
+  },
+  {
+    "name": "slash-separated attribute event handler",
+    "html": "<img src=x a/onerror=alert(1)>"
+  },
+  {
+    "name": "details slash-prefixed ontoggle",
+    "html": "<details open /ontoggle=alert(1)>x</details>"
+  },
+  {
+    "name": "spaceless tag slash attributes",
+    "html": "<img/src=x/onerror=alert(1)>"
+  },
+  {
+    "name": "quoted attribute adjacent slash event handler",
+    "html": "<img src=\"x\"/onerror=alert(1)>"
+  },
+  {
+    "name": "spaced equals event handler",
+    "html": "<img src=x onerror = \"alert(1)\">"
+  },
+  {
+    "name": "spaced equals javascript href",
+    "html": "<a href = \"javascript:alert(1)\">x</a>"
+  },
+  {
+    "name": "vue dom prop prefix innerHTML",
+    "html": "<div .innerHTML=\"<img src=x onerror=alert(1)>\">x</div>"
+  },
+  {
+    "name": "vue force-attr prefix onerror",
+    "html": "<img src=x ^onerror=\"alert(1)\">"
+  },
+  {
+    "name": "solid prop namespace innerHTML",
+    "html": "<div prop:innerHTML=\"<img src=x onerror=alert(1)>\">x</div>"
+  },
+  {
+    "name": "solid attr namespace onerror",
+    "html": "<img src=x attr:onerror=\"alert(1)\">"
   }
 ]

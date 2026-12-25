@@ -3,7 +3,7 @@ import type { NodeComponentProps } from '../customComponents'
 import type { SolidRenderableNode } from './shared/node-helpers'
 import { createEffect, createMemo, createSignal, Index, Match, onCleanup, Show, Switch, untrack } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
-import { isHtmlTagBlocked, NON_STRUCTURING_HTML_TAGS, sanitizeHtmlAttrs } from 'stream-markdown-parser'
+import { isHtmlTagBlocked, NON_STRUCTURING_HTML_TAGS, sanitizeHtmlAttrs, tokenAttrsToRecord } from 'stream-markdown-parser'
 import { getCustomNodeComponents } from '../customComponents'
 import { enhanceRenderedHtml } from '../enhanceRenderedHtml'
 import { renderMarkdownNodeToHtml } from '../renderMarkdownHtml'
@@ -112,13 +112,16 @@ const builtinComponents = {
   vmr_container: VmrContainerNode,
 } as Record<string, (props: any) => JSX.Element>
 const htmlTags: Record<string, string> = { paragraph: 'p', heading: 'h', strong: 'strong', emphasis: 'em', strikethrough: 'del', highlight: 'mark', insert: 'ins', subscript: 'sub', superscript: 'sup', blockquote: 'blockquote', list_item: 'li', inline_code: 'code', hardbreak: 'br', thematic_break: 'hr', image: 'img', link: 'a', table: 'table' }
+function getOwnValue<T>(map: Record<string, T> | undefined, key: string): T | undefined {
+  return map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
+}
 export function RenderNode(props: NodeComponentProps): JSX.Element {
   const type = createMemo(() => getString(props.node.type))
   const custom = createMemo(() => resolveNodeOutletCustomComponent(props.node, props.context))
-  const builtin = createMemo(() => type() === 'text' || type() === 'text_special' ? TextNode : builtinComponents[type()])
-  const htmlTag = createMemo(() => type() === 'heading' ? `h${props.node.level}` : type() === 'list' ? props.node.ordered ? 'ol' : 'ul' : htmlTags[type()] || resolveHtmlTag(props.node))
-  const htmlComponent = createMemo(() => type().startsWith('html_') && (props.context?.htmlPolicy === 'escape' || props.context?.allowHtml === false) ? undefined : props.context?.htmlComponents?.[htmlTag()])
-  const safeAttrs = createMemo(() => sanitizeHtmlAttrs(Array.isArray(props.node.attrs) ? Object.fromEntries(props.node.attrs) : props.node.attrs ?? {}, props.context?.htmlPolicy ?? 'safe', htmlTag() || undefined))
+  const builtin = createMemo(() => type() === 'text' || type() === 'text_special' ? TextNode : getOwnValue(builtinComponents, type()))
+  const htmlTag = createMemo(() => type() === 'heading' ? `h${Math.min(6, Math.max(1, Math.trunc(Number(props.node.level) || 1)))}` : type() === 'list' ? props.node.ordered ? 'ol' : 'ul' : getOwnValue(htmlTags, type()) || resolveHtmlTag(props.node))
+  const htmlComponent = createMemo(() => type().startsWith('html_') && (props.context?.htmlPolicy === 'escape' || props.context?.allowHtml === false) ? undefined : getOwnValue(props.context?.htmlComponents, htmlTag()))
+  const safeAttrs = createMemo(() => sanitizeHtmlAttrs(Array.isArray(props.node.attrs) ? tokenAttrsToRecord(props.node.attrs as any) : props.node.attrs ?? {}, props.context?.htmlPolicy ?? 'safe', htmlTag() || undefined))
   return (
     <Show
       when={custom()}

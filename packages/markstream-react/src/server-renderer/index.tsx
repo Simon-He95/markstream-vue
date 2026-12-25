@@ -30,6 +30,7 @@ import {
   convertHtmlAttrsToProps,
   getMarkdown,
   isHtmlTagBlocked,
+  isUnsafeHtmlUrl,
   mergeCustomHtmlTags,
   NON_STRUCTURING_HTML_TAGS,
   normalizeCustomHtmlTagName,
@@ -285,7 +286,9 @@ function getCustomCodeLanguageComponent(
     return null
 
   for (const key of [raw, normalizeLanguageIdentifier(raw), normalizeShikiLanguage(raw)]) {
-    const component = key && customComponents[key]
+    const component = key && Object.prototype.hasOwnProperty.call(customComponents, key)
+      ? customComponents[key]
+      : undefined
     if (component)
       return component
   }
@@ -522,12 +525,22 @@ export function ParagraphNode(props: NodeComponentProps<{ type: 'paragraph', chi
 
 export function HeadingNode(props: NodeComponentProps<{ type: 'heading', level?: number, children?: ParsedNode[], attrs?: Record<string, string | boolean> }>) {
   const { node, ctx, renderNode: renderNodeProp, indexKey, children } = props
-  const level = Math.min(6, Math.max(1, Number(node.level) || 1))
+  const level = Math.min(6, Math.max(1, Math.trunc(Number(node.level) || 1)))
   type HeadingTag = 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
   const Tag = `h${level}` as HeadingTag
-  const attrs = (node as any)?.attrs as Record<string, unknown> | undefined
-  const { class: classAttr, className: classNameAttr, style: styleAttr, ...restAttrs } = attrs ?? {}
-  const classes = ['heading-node', 'font-semibold', `heading-${level}`, classAttr, classNameAttr]
+  const rawAttrs = (node as any)?.attrs
+  const recordAttrs = Array.isArray(rawAttrs)
+    ? tokenAttrsToRecord(rawAttrs)
+    : (rawAttrs && typeof rawAttrs === 'object'
+        ? Object.fromEntries(
+            Object.entries(rawAttrs as Record<string, unknown>)
+              .filter(([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+              .map(([k, v]) => [k, v === true ? '' : String(v)]),
+          )
+        : {})
+  const normalized = normalizeDomAttrs(sanitizeHtmlAttrs(recordAttrs, ctx?.htmlPolicy ?? 'safe', Tag))
+  const { className: classNameAttr, style: styleAttr, ...restAttrs } = normalized
+  const classes = ['heading-node', 'font-semibold', `heading-${level}`, classNameAttr]
     .filter(Boolean)
     .join(' ')
 
@@ -547,8 +560,12 @@ export function HeadingNode(props: NodeComponentProps<{ type: 'heading', level?:
 
 export function BlockquoteNode(props: NodeComponentProps<{ type: 'blockquote', children?: ParsedNode[] }>) {
   const { node, ctx, renderNode: renderNodeProp, indexKey, children } = props
+  const rawCite = (node as any)?.cite
+  const safeCite = typeof rawCite === 'string' && rawCite.trim() && !isUnsafeHtmlUrl(rawCite, { tagName: 'blockquote', attrName: 'cite' })
+    ? rawCite
+    : undefined
   return (
-    <blockquote className="blockquote-node" dir="auto" cite={(node as any).cite}>
+    <blockquote className="blockquote-node" dir="auto" cite={safeCite}>
       {children ?? (ctx && renderNodeProp
         ? renderNodeChildren(node.children, ctx, String(indexKey ?? 'blockquote'), renderNodeProp)
         : null)}
@@ -1039,8 +1056,8 @@ export function HtmlBlockNode(props: NodeComponentProps<{
   const structuredChildren = Array.isArray((props.node as any)?.children)
     ? ((props.node as any).children as ParsedNode[])
     : []
-  const StructuredHtmlComponent = normalizedStructuredTag
-    ? props.ctx?.htmlComponents?.[normalizedStructuredTag]
+  const StructuredHtmlComponent = normalizedStructuredTag && props.ctx?.htmlComponents && Object.prototype.hasOwnProperty.call(props.ctx.htmlComponents, normalizedStructuredTag)
+    ? props.ctx.htmlComponents[normalizedStructuredTag]
     : undefined
   if (
     structuredChildren.length > 0
@@ -1102,8 +1119,8 @@ export function HtmlInlineNode(props: NodeComponentProps<{
   const structuredChildren = Array.isArray((props.node as any)?.children)
     ? ((props.node as any).children as ParsedNode[])
     : []
-  const StructuredHtmlComponent = normalizedStructuredTag
-    ? props.ctx?.htmlComponents?.[normalizedStructuredTag]
+  const StructuredHtmlComponent = normalizedStructuredTag && props.ctx?.htmlComponents && Object.prototype.hasOwnProperty.call(props.ctx.htmlComponents, normalizedStructuredTag)
+    ? props.ctx.htmlComponents[normalizedStructuredTag]
     : undefined
   if (
     structuredChildren.length > 0
@@ -1152,11 +1169,15 @@ export function VmrContainerNode(props: NodeComponentProps<{
   children?: ParsedNode[]
 }>) {
   const { node, ctx, renderNode: renderNodeProp, indexKey } = props
-  const boundAttrs = !node.attrs
-    ? undefined
-    : Array.isArray(node.attrs)
-      ? tokenAttrsToProps(node.attrs as any)
+  let boundAttrs: Record<string, unknown> | undefined
+  if (node.attrs) {
+    const rawRecord = Array.isArray(node.attrs)
+      ? tokenAttrsToRecord(node.attrs)
       : node.attrs
+    const sanitized = sanitizeHtmlAttrs(rawRecord, ctx?.htmlPolicy ?? 'safe', 'div')
+    if (Object.keys(sanitized).length > 0)
+      boundAttrs = normalizeDomAttrs(sanitized)
+  }
 
   return (
     <div className={`vmr-container vmr-container-${node.name}`} {...(boundAttrs as any)}>
@@ -1195,13 +1216,13 @@ export function renderNode(node: ParsedNode, key: React.Key, ctx: RenderContext)
   const streamingComponents = ctx.streamingComponents ?? {}
   const htmlComponents = ctx.htmlComponents ?? {}
   const parserCustomTag = getParserCustomTagNodeTag(node)
-  const streamingCustom = parserCustomTag
+  const streamingCustom = parserCustomTag && Object.prototype.hasOwnProperty.call(streamingComponents, parserCustomTag)
     ? (streamingComponents as Record<string, any>)[parserCustomTag]
     : null
-  const htmlCustom = parserCustomTag && !streamingCustom
+  const htmlCustom = parserCustomTag && !streamingCustom && Object.prototype.hasOwnProperty.call(htmlComponents, parserCustomTag)
     ? (htmlComponents as Record<string, any>)[parserCustomTag]
     : null
-  const custom = node.type === 'code_block'
+  const custom = node.type === 'code_block' || !Object.prototype.hasOwnProperty.call(customComponents, node.type)
     ? null
     : (customComponents as Record<string, any>)[node.type]
   if (streamingCustom) {

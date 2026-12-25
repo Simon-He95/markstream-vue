@@ -102,7 +102,12 @@ function stringifyTokens(tokens: MarkdownToken[]) {
   return tokens.map(tokenToRaw).join('')
 }
 
-function normalizeStandardHtmlChildren(children: ParsedNode[]) {
+const NORMALIZED_HTML_SUBTREE = new WeakSet<ParsedNode>()
+const INLINE_HTML_CLOSE_MAP_CACHE = new WeakMap<MarkdownToken[], Int32Array>()
+const MAX_INLINE_HTML_NESTING = 128
+let activeInlineHtmlDepth = 0
+
+function normalizeStandardHtmlChildren(children: ParsedNode[], depth = 0) {
   const normalized: ParsedNode[] = []
 
   const pushText = (rawText: string) => {
@@ -131,11 +136,18 @@ function normalizeStandardHtmlChildren(children: ParsedNode[]) {
       continue
     }
 
-    if ('children' in child && Array.isArray(child.children)) {
-      normalized.push({
+    if (NORMALIZED_HTML_SUBTREE.has(child)) {
+      normalized.push(child)
+      continue
+    }
+
+    if (depth < MAX_INLINE_HTML_NESTING && 'children' in child && Array.isArray(child.children)) {
+      const cloned = {
         ...child,
-        children: normalizeStandardHtmlChildren(child.children),
-      } as ParsedNode)
+        children: normalizeStandardHtmlChildren(child.children, depth + 1),
+      } as ParsedNode
+      NORMALIZED_HTML_SUBTREE.add(cloned)
+      normalized.push(cloned)
       continue
     }
 
@@ -145,27 +157,46 @@ function normalizeStandardHtmlChildren(children: ParsedNode[]) {
   return normalized
 }
 
-function findMatchingClosing(tokens: MarkdownToken[], startIndex: number, tag: string) {
-  let depth = 0
-  for (let idx = startIndex; idx < tokens.length; idx++) {
+function getInlineHtmlCloseMap(tokens: MarkdownToken[]): Int32Array {
+  const cached = INLINE_HTML_CLOSE_MAP_CACHE.get(tokens)
+  if (cached)
+    return cached
+
+  const closeMap = new Int32Array(tokens.length).fill(-1)
+  const stacks = new Map<string, number[]>()
+
+  for (let idx = 0; idx < tokens.length; idx++) {
     const t = tokens[idx]
     if (t.type !== 'html_inline')
       continue
     const content = String(t.content ?? '')
     const tTag = getTagName(content)
-    const closing = isClosingTag(content)
-    const selfClosing = isSelfClosing(tTag, content)
-    if (!closing && !selfClosing && tTag === tag) {
-      depth++
+    if (!tTag)
+      continue
+    if (isClosingTag(content)) {
+      const stack = stacks.get(tTag)
+      if (stack && stack.length > 0)
+        closeMap[stack.pop()!] = idx
       continue
     }
-    if (closing && tTag === tag) {
-      if (depth === 0)
-        return idx
-      depth--
+    if (!isSelfClosing(tTag, content)) {
+      let stack = stacks.get(tTag)
+      if (!stack) {
+        stack = []
+        stacks.set(tTag, stack)
+      }
+      stack.push(idx)
     }
   }
-  return -1
+
+  INLINE_HTML_CLOSE_MAP_CACHE.set(tokens, closeMap)
+  return closeMap
+}
+
+function findMatchingClosing(tokens: MarkdownToken[], openIndex: number, tag: string) {
+  if (!tag || openIndex < 0 || openIndex >= tokens.length)
+    return -1
+  return getInlineHtmlCloseMap(tokens)[openIndex] ?? -1
 }
 
 function collectHtmlFragment(tokens: MarkdownToken[], startIndex: number, tag: string) {
@@ -175,7 +206,7 @@ function collectHtmlFragment(tokens: MarkdownToken[], startIndex: number, tag: s
   let nextIndex = startIndex + 1
   let closed = false
 
-  const closingIndex = tag ? findMatchingClosing(tokens, startIndex + 1, tag) : -1
+  const closingIndex = tag ? findMatchingClosing(tokens, startIndex, tag) : -1
   if (closingIndex !== -1) {
     innerTokens = tokens.slice(startIndex + 1, closingIndex)
     fragmentTokens.push(...innerTokens, tokens[closingIndex])
@@ -196,6 +227,28 @@ function collectHtmlFragment(tokens: MarkdownToken[], startIndex: number, tag: s
     html: stringifyTokens(fragmentTokens),
     innerTokens,
     nextIndex,
+  }
+}
+
+function parseInnerInlineTokensBounded(
+  parseInlineTokens: ParseInlineTokensFn,
+  innerTokens: MarkdownToken[],
+  raw?: string,
+  pPreToken?: MarkdownToken,
+  options?: { requireClosingStrong?: boolean, customHtmlTags?: readonly string[] },
+): ParsedNode[] {
+  if (!innerTokens.length)
+    return []
+  if (activeInlineHtmlDepth >= MAX_INLINE_HTML_NESTING) {
+    const text = stringifyTokens(innerTokens)
+    return text ? [{ type: 'text', content: text, raw: text } as ParsedNode] : []
+  }
+  activeInlineHtmlDepth++
+  try {
+    return parseInlineTokens(innerTokens, raw, pPreToken, options)
+  }
+  finally {
+    activeInlineHtmlDepth--
   }
 }
 
@@ -224,13 +277,15 @@ export function parseHtmlInlineCodeToken(
     ]
   }
 
+  const closing = isClosingTag(code)
+  const selfClosing = isSelfClosing(tag, code)
+
   // If it's not a standard HTML tag and not in customHtmlTags, default to
   // rendering it as literal text (方案 A). However, if the tag is already
   // properly closed within the inline token stream, keep it as HTML so
   // HtmlInlineNode can still render custom components via HTML parsing.
   if (!allowedTagSet.has(tag)) {
-    const fragment = collectHtmlFragment(tokens, i, tag)
-    if (!fragment.closed) {
+    if (closing || selfClosing || findMatchingClosing(tokens, i, tag) === -1) {
       const content = tokenToRaw(token)
       return [{ type: 'text', content, raw: content } as ParsedNode, i + 1]
     }
@@ -245,9 +300,6 @@ export function parseHtmlInlineCodeToken(
       i + 1,
     ]
   }
-
-  const closing = isClosingTag(code)
-  const selfClosing = isSelfClosing(tag, code)
 
   if (closing) {
     return [
@@ -271,9 +323,7 @@ export function parseHtmlInlineCodeToken(
     const titleAttr = getAttrValue(attrs, 'title')
     const title = titleAttr == null ? null : String(titleAttr)
     const normalizedAttrs = normalizeLinkAttrs(attrs, href, title)
-    const children = innerTokens.length
-      ? parseInlineTokens(innerTokens, raw, pPreToken, options)
-      : []
+    const children = parseInnerInlineTokensBounded(parseInlineTokens, innerTokens, raw, pPreToken, options)
     const normalizedChildren = normalizeStandardHtmlChildren(children)
     const textContent = innerTokens.length ? stringifyTokens(innerTokens) : href || ''
 
@@ -285,20 +335,19 @@ export function parseHtmlInlineCodeToken(
       } as ParsedNode)
     }
 
-    return [
-      {
-        type: 'link',
-        href,
-        title,
-        text: textContent,
-        attrs: normalizedAttrs,
-        children: normalizedChildren,
-        loading: !fragment.closed,
-        raw: fragment.html || code,
-        markup: 'html',
-      } as ParsedNode,
-      fragment.nextIndex,
-    ]
+    const linkNode = {
+      type: 'link',
+      href,
+      title,
+      text: textContent,
+      attrs: normalizedAttrs,
+      children: normalizedChildren,
+      loading: !fragment.closed,
+      raw: fragment.html || code,
+      markup: 'html',
+    } as ParsedNode
+    NORMALIZED_HTML_SUBTREE.add(linkNode)
+    return [linkNode, fragment.nextIndex]
   }
 
   if (selfClosing) {
@@ -319,24 +368,16 @@ export function parseHtmlInlineCodeToken(
   const fragment = collectHtmlFragment(tokens, i, tag)
 
   if (tag === 'p' || tag === 'div') {
-    const children = fragment.innerTokens.length
-      ? parseInlineTokens(fragment.innerTokens, raw, pPreToken, options)
-      : []
+    const children = parseInnerInlineTokensBounded(parseInlineTokens, fragment.innerTokens, raw, pPreToken, options)
     const normalizedChildren = normalizeStandardHtmlChildren(children)
-    return [
-      {
-        type: 'paragraph',
-        children: normalizedChildren,
-        raw: fragment.html,
-      } as ParsedNode,
-      fragment.nextIndex,
-    ]
+    const paragraphNode = {
+      type: 'paragraph',
+      children: normalizedChildren,
+      raw: fragment.html,
+    } as ParsedNode
+    NORMALIZED_HTML_SUBTREE.add(paragraphNode)
+    return [paragraphNode, fragment.nextIndex]
   }
-
-  const children = fragment.innerTokens.length
-    ? parseInlineTokens(fragment.innerTokens, raw, pPreToken, options)
-    : []
-  const normalizedChildren = normalizeStandardHtmlChildren(children)
 
   let content = fragment.html || code
   let loading = !fragment.closed
@@ -364,9 +405,7 @@ export function parseHtmlInlineCodeToken(
       ? sourceMeta.inner
       : (fragment.innerTokens.length ? stringifyTokens(fragment.innerTokens) : '')
 
-    const customChildren = fragment.innerTokens.length
-      ? parseInlineTokens(fragment.innerTokens, sourceMeta?.inner ?? raw, pPreToken, options)
-      : []
+    const customChildren = parseInnerInlineTokensBounded(parseInlineTokens, fragment.innerTokens, sourceMeta?.inner ?? raw, pPreToken, options)
     return [
       {
         type: tag,
@@ -381,17 +420,18 @@ export function parseHtmlInlineCodeToken(
       fragment.nextIndex,
     ]
   }
-  return [
-    {
-      type: 'html_inline',
-      tag,
-      attrs,
-      content,
-      children: normalizedChildren,
-      raw: content,
-      loading,
-      autoClosed,
-    } as ParsedNode,
-    fragment.nextIndex,
-  ]
+  const children = parseInnerInlineTokensBounded(parseInlineTokens, fragment.innerTokens, raw, pPreToken, options)
+  const normalizedChildren = normalizeStandardHtmlChildren(children)
+  const htmlInlineNode = {
+    type: 'html_inline',
+    tag,
+    attrs,
+    content,
+    children: normalizedChildren,
+    raw: content,
+    loading,
+    autoClosed,
+  } as ParsedNode
+  NORMALIZED_HTML_SUBTREE.add(htmlInlineNode)
+  return [htmlInlineNode, fragment.nextIndex]
 }

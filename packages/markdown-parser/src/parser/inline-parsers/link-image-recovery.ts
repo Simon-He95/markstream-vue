@@ -373,12 +373,36 @@ function nextTokenCanCarryTarget(state: InlineParseState) {
   return next?.type === 'text' || next?.type === 'link_open' || next?.type === 'link'
 }
 
+function buildBracketCloseMap(content: string, fromIndex: number): Map<number, number> {
+  const closeMap = new Map<number, number>()
+  const stack: number[] = []
+  let i = fromIndex
+  while (i < content.length) {
+    const ch = content[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === '[') {
+      stack.push(i)
+    }
+    else if (ch === ']' && stack.length > 0) {
+      closeMap.set(stack.pop()!, i)
+    }
+    i++
+  }
+  return closeMap
+}
+
 function isClosedNonImageBracket(
   state: InlineParseState,
   content: string,
   imageStart: number,
+  bracketCloseMap?: Map<number, number> | null,
 ) {
-  const closeIdx = findMatchingClose(content, imageStart + 2, '[', ']')
+  const closeIdx = bracketCloseMap
+    ? (bracketCloseMap.get(imageStart + 1) ?? -1)
+    : findMatchingClose(content, imageStart + 2, '[', ']')
   if (closeIdx === -1)
     return false
   if (closeIdx < content.length - 1) {
@@ -731,7 +755,11 @@ export function handleInlineLinkContent(state: InlineParseState, content: string
 
 export function handleInlineImageContent(state: InlineParseState, content: string): boolean {
   let imageStart = content.indexOf('![')
-  while (imageStart !== -1 && isClosedNonImageBracket(state, content, imageStart))
+  if (imageStart === -1)
+    return false
+  const hasMultipleCandidates = content.includes('![', imageStart + 2)
+  const bracketCloseMap = hasMultipleCandidates ? buildBracketCloseMap(content, imageStart + 1) : null
+  while (imageStart !== -1 && isClosedNonImageBracket(state, content, imageStart, bracketCloseMap))
     imageStart = content.indexOf('![', imageStart + 2)
   if (imageStart === -1)
     return false

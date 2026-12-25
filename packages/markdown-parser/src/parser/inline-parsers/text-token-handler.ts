@@ -193,9 +193,40 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       }
     }
     if (!isStrongOpenDelimiter(content, openIdx)) {
-      const literalRun = content.slice(openIdx, openIdx + runInfo.len)
+      let cutEnd = openIdx + runInfo.len
+      if (!rawSource?.includes('\\*')) {
+        while (cutEnd < content.length) {
+          const nextStar = content.indexOf('*', cutEnd)
+          if (nextStar === -1)
+            break
+          const nextRun = getAsteriskRunInfo(content, nextStar)
+          const runEnd = nextStar + nextRun.len
+          if (state.options?.final !== true && runEnd === content.length) {
+            cutEnd = nextStar
+            break
+          }
+          if (nextRun.len >= 3) {
+            cutEnd = nextStar
+            break
+          }
+          if (nextRun.len === 2) {
+            if (isStrongOpenDelimiter(content, nextStar)) {
+              cutEnd = nextStar
+              break
+            }
+            cutEnd = runEnd
+            continue
+          }
+          if (isEmphasisOpenDelimiter(content, nextStar)) {
+            cutEnd = nextStar
+            break
+          }
+          cutEnd = runEnd
+        }
+      }
+      const literalRun = content.slice(openIdx, cutEnd)
       state.pushText(literalRun, literalRun)
-      const afterContent = content.slice(openIdx + runInfo.len)
+      const afterContent = content.slice(cutEnd)
       if (afterContent)
         return afterContent
       state.index++
@@ -271,8 +302,32 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       state.pushText(_text, _text)
     }
     if (!isEmphasisOpenDelimiter(content, idx)) {
-      state.pushText(content[idx], content[idx])
-      const afterContent = content.slice(idx + 1)
+      let cutEnd = idx + 1
+      if (!rawSource?.includes('\\*')) {
+        while (cutEnd < content.length) {
+          const nextStar = content.indexOf('*', cutEnd)
+          if (nextStar === -1)
+            break
+          if (strongIndex !== -1 && nextStar >= strongIndex) {
+            cutEnd = nextStar
+            break
+          }
+          const nextRun = getAsteriskRunInfo(content, nextStar)
+          const runEnd = nextStar + nextRun.len
+          if (state.options?.final !== true && runEnd === content.length) {
+            cutEnd = nextStar
+            break
+          }
+          if (nextRun.len >= 2 || isEmphasisOpenDelimiter(content, nextStar)) {
+            cutEnd = nextStar
+            break
+          }
+          cutEnd = runEnd
+        }
+      }
+      const literalChunk = content.slice(idx, cutEnd)
+      state.pushText(literalChunk, literalChunk)
+      const afterContent = content.slice(cutEnd)
       if (afterContent)
         return afterContent
       state.index++

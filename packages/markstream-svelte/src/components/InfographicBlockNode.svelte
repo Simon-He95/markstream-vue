@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { SvelteRenderableNode, SvelteRenderContext } from './shared/node-helpers'
-  import { createPanGesture } from 'markstream-core'
+  import { createPanGesture, sanitizeSvgElement } from 'markstream-core'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { useSafeI18n } from '../i18n/useSafeI18n'
   import { getInfographic } from '../optional/infographic'
@@ -192,8 +192,9 @@
         return
 
       previousChildren = Array.from(renderHost.childNodes)
+      const staging = document.createElement('div')
       nextInstance = new InfographicClass({
-        container: renderHost,
+        container: staging,
         width: '100%',
         height: '100%',
       })
@@ -220,15 +221,17 @@
       })
 
       nextInstance.render(renderSource)
+      await Promise.resolve()
+      if (!mounted || token !== renderToken || collapsed || showSource || !renderHost)
+        return
       if (renderErrorMessage)
         throw new Error(renderErrorMessage)
-      const nextChildren = Array.from(renderHost.childNodes)
-      const replacedChildren = nextChildren.length > 0 && (
-        nextChildren.length !== previousChildren.length
-        || nextChildren.some((child, index) => child !== previousChildren?.[index])
+      const nextChildren = Array.from(staging.children).filter(
+        child => child.tagName.toLowerCase() === 'svg' && sanitizeSvgElement(child) !== null,
       )
-      if (!renderCompleted && !replacedChildren)
+      if (!renderCompleted && nextChildren.length === 0)
         throw new Error('Infographic render returned empty output.')
+      renderHost.replaceChildren(...nextChildren)
 
       instance?.destroy?.()
       instance = nextInstance
@@ -322,7 +325,7 @@
   }
 
   function openModal() {
-    modalMarkup = renderHost?.innerHTML || ''
+    modalMarkup = getRenderedSvg()
     if (modalMarkup)
       modalOpen = true
   }

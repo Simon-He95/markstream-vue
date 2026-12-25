@@ -198,6 +198,26 @@ export const NON_STRUCTURING_HTML_TAG_NAMES = [
   'video',
 ] as const
 
+const EXTRA_DANGEROUS_HTML_ATTR_NAMES = [
+  'dangerouslysetinnerhtml',
+  'rellist',
+  'classlist',
+  'nodevalue',
+  'ref',
+  'children',
+  'is',
+  '__proto__',
+  'constructor',
+  'prototype',
+] as const
+
+const EXTRA_URL_HTML_ATTR_NAMES = [
+  'cite',
+  'lowsrc',
+  'longdesc',
+  'background',
+] as const
+
 export const VOID_HTML_TAGS = new Set<string>(VOID_HTML_TAG_NAMES)
 export const STANDARD_BLOCK_HTML_TAGS = new Set<string>(BLOCK_HTML_TAG_NAMES)
 export const STANDARD_HTML_TAGS = new Set<string>([
@@ -210,8 +230,14 @@ export const EXTENDED_STANDARD_HTML_TAGS = new Set<string>([
   ...STANDARD_HTML_TAGS,
   ...EXTENDED_STANDARD_HTML_TAG_NAMES,
 ])
-export const DANGEROUS_HTML_ATTRS = new Set<string>(DANGEROUS_HTML_ATTR_NAMES)
-export const URL_HTML_ATTRS = new Set<string>(URL_HTML_ATTR_NAMES)
+export const DANGEROUS_HTML_ATTRS = new Set<string>([
+  ...DANGEROUS_HTML_ATTR_NAMES,
+  ...EXTRA_DANGEROUS_HTML_ATTR_NAMES,
+])
+export const URL_HTML_ATTRS = new Set<string>([
+  ...URL_HTML_ATTR_NAMES,
+  ...EXTRA_URL_HTML_ATTR_NAMES,
+])
 export const BLOCKED_HTML_TAGS = new Set<string>(BLOCKED_HTML_TAG_NAMES)
 export const NON_STRUCTURING_HTML_TAGS = new Set<string>(NON_STRUCTURING_HTML_TAG_NAMES)
 
@@ -250,7 +276,10 @@ function decodeHtmlUrlEntities(value: string) {
       }
     }
 
-    const decoded = HTML_URL_ENTITY_MAP[String(named ?? '').toLowerCase()]
+    const entityKey = String(named ?? '').toLowerCase()
+    const decoded = Object.prototype.hasOwnProperty.call(HTML_URL_ENTITY_MAP, entityKey)
+      ? HTML_URL_ENTITY_MAP[entityKey]
+      : undefined
     return decoded ?? match
   })
 }

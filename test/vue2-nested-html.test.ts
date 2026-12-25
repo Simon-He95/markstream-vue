@@ -87,8 +87,8 @@ describe('vue2 nested html helper', () => {
 
     expect(html).toContain('<p>Streamed intro</p>')
     expect(html).toContain('<ul>')
-    expect(html).toContain('<li>first</li>')
-    expect(html).toContain('<li>second</li>')
+    expect(html).toContain('<li><p>first</p></li>')
+    expect(html).toContain('<li><p>second</p></li>')
   })
 
   it('sanitizes unsafe attrs while preserving merged classes for custom nodes', () => {
@@ -196,8 +196,35 @@ describe('vue2 nested html helper', () => {
       } as any,
     )
 
-    expect(structuredHtml).toContain('<span style="font-size: 12px;">')
+    expect(structuredHtml).toContain('<span>')
+    expect(structuredHtml).not.toContain('style=')
     expect(structuredHtml).toContain('<ul><li>alpha</li><li>beta</li></ul>')
+
+    const trustedStructuredHtml = renderMarkdownNodeToHtml(
+      {
+        type: 'html_block',
+        tag: 'span',
+        raw: '<span style="font-size: 12px;"></span>',
+        content: '<span style="font-size: 12px;"></span>',
+        attrs: [['style', 'font-size: 12px;']],
+        children: [
+          {
+            type: 'list',
+            raw: '',
+            ordered: false,
+            items: [
+              {
+                type: 'list_item',
+                raw: '',
+                children: [{ type: 'text', raw: '', content: 'alpha' }],
+              },
+            ],
+          },
+        ],
+      } as any,
+      { htmlPolicy: 'trusted' },
+    )
+    expect(trustedStructuredHtml).toContain('<span style="font-size: 12px;">')
 
     const blockedHtml = renderMarkdownNodeToHtml(
       {

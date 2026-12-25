@@ -40,24 +40,24 @@ function looksLikeCode(line: string): boolean {
     return true
 
   // 3. Function/method calls with parentheses
-  if (/[a-z_$][\w$]*(?:\.[a-z_$][\w$]*|\['[^']*'\]|\["[^"]*"\]|\[\d+\])*\s*\(/i.test(trimmed))
+  if (/(?<![\w$])[a-z_$][\w$]*(?:\.[a-z_$][\w$]*|\['[^']*'\]|\["[^"]*"\]|\[\d+\])*\s*\(/i.test(trimmed))
     return true
 
   // 4. Property access with dot or bracket notation
-  if (/[a-z_$][\w$]*(?:\.[a-z_$][\w$]*|\['[^']*'\]|\["[^"]*"\]|\[[\d+\]])+/i.test(trimmed))
+  if (/(?<![\w$])[a-z_$][\w$]*(?:\.[a-z_$][\w$]*|\['[^']*'\]|\["[^"]*"\]|\[[\d+\]])+/i.test(trimmed))
     return true
 
   // 5. Comparison and logical operators (but not just symbols alone)
   // Require identifiers around operators for better precision
   // Match: identifier operator identifier OR operator(s) identifier
-  if (/\w+\s*(?:===?|!==?|<=?|>=?|\+\+|--|&&|\|\||\?\.)/.test(trimmed))
+  if (/\b\w+\s*(?:===?|!==?|<=?|>=?|\+\+|--|&&|\|\||\?\.)/.test(trimmed))
     return true
   // Double operators before identifier (like !!value) - but avoid matching list items
   if (/^(?:!!|\+\+|--)\s*\w/.test(trimmed))
     return true
 
   // 6. Assignment operators
-  if (/[\w$]+\s*(?:\+=|-=|\*=|\/=|%=|\*\*=|=)/.test(trimmed))
+  if (/(?<![\w$])[\w$]+\s*(?:\+=|-=|\*=|\/=|%=|\*\*=|=)/.test(trimmed))
     return true
 
   // 7. URLs, protocols
@@ -73,7 +73,7 @@ function looksLikeCode(line: string): boolean {
     return true
 
   // 10. HTML-like tags (lowercase with attributes)
-  if (/<[a-z][a-z0-9]*\s[^>]+>/.test(trimmed))
+  if (/<[a-z][a-z0-9]*\s[^<>]+>/.test(trimmed))
     return true
 
   // 11. Quoted strings (single, double, backtick) - often code statements
@@ -90,7 +90,7 @@ function looksLikeCode(line: string): boolean {
   // e.g., a + b, x > y, count !== 0
   // This also catches property access like foo.bar
   // Must have at least one identifier (letter/digit/underscore) on each side of operator
-  if (/[\w$]+(?:\s*[+\-*/%<>=!&|^~:]+\s*[\w$]+|\s*\.\s*[\w$]+)/.test(trimmed))
+  if (/(?<![\w$])[\w$]+(?:\s*[+\-*/%<>=!&|^~:]+\s*[\w$]+|\s*\.\s*[\w$]+)/.test(trimmed))
     return true
 
   // 14. Arrow functions, fat arrows
@@ -110,7 +110,7 @@ function looksLikeCode(line: string): boolean {
     return true
 
   // 18. Pipes and special operators
-  if (/\|\s*\w+|\w+\s*\|/.test(trimmed))
+  if (/\|\s*\w+|\b\w+\s*\|/.test(trimmed))
     return true
 
   // 19. Command-like patterns (git, npm, etc.)

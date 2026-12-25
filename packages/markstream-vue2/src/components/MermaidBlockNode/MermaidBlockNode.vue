@@ -10,7 +10,7 @@ import { useViewportPriority } from '../../composables/viewportPriority'
 import mermaidIconUrl from '../../icon/mermaid.svg?url'
 import { clampMermaidPreviewHeight, estimateMermaidPreviewHeight, MERMAID_PREVIEW_MIN_HEIGHT, parsePositiveNumber } from '../../utils/diagramHeight'
 import { safeRaf } from '../../utils/safeRaf'
-import { canParseOffthread as canParseOffthreadClient, findPrefixOffthread as findPrefixOffthreadClient, terminateWorker as terminateMermaidWorker } from '../../workers/mermaidWorkerClient'
+import { canParseOffthread as canParseOffthreadClient, findPrefixOffthread as findPrefixOffthreadClient } from '../../workers/mermaidWorkerClient'
 
 import Portal from '../Portal'
 import { getMermaid } from './mermaid'
@@ -1426,8 +1426,6 @@ function cleanupAfterLoadingSettled() {
     catch {}
     previewPollController = null
   }
-  // terminate parser worker to free resources; it will be recreated on demand
-  terminateMermaidWorker()
   clearRenderRetryTimer()
   consecutiveRenderTimeouts = 0
 }
@@ -1765,7 +1763,6 @@ onUnmounted(() => {
     currentWorkController.abort()
     currentWorkController = null
   }
-  terminateMermaidWorker()
   stopPreviewPolling()
   clearRenderRetryTimer()
 })

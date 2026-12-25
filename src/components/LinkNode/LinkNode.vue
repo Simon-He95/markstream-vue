@@ -93,35 +93,16 @@ const nodeComponents = computed(() =>
 const attrs = useAttrs()
 
 function isReservedAnchorAttrKey(key: string) {
-  return key === 'title' || key === 'href' || key === 'target' || key === 'rel'
+  const lower = key.toLowerCase()
+  return lower === 'title' || lower === 'href' || lower === 'target' || lower === 'rel'
 }
 
 const resolvedLink = computed(() => {
   const rawAttrs = (props.node as any)?.attrs
-  let sanitizedNodeAttrs: Record<string, string> | null = null
-  if (rawAttrs && typeof rawAttrs === 'object') {
-    const normalized: Record<string, string> = {}
-    let hasEntries = false
-    if (Array.isArray(rawAttrs)) {
-      for (let i = 0; i < rawAttrs.length; i++) {
-        const attr = rawAttrs[i]
-        if (!Array.isArray(attr) || !attr[0])
-          continue
-        normalized[String(attr[0])] = String(attr[1] ?? '')
-        hasEntries = true
-      }
-    }
-    else {
-      for (const [key, value] of Object.entries(rawAttrs)) {
-        if (!key || value == null || value === false)
-          continue
-        normalized[key] = value === true ? '' : String(value)
-        hasEntries = true
-      }
-    }
-    if (hasEntries)
-      sanitizedNodeAttrs = sanitizeAttrs(normalized, 'safe', 'a')
-  }
+  const cleaned = rawAttrs && typeof rawAttrs === 'object'
+    ? sanitizeAttrs(rawAttrs as Record<string, string>, 'safe', 'a')
+    : null
+  const sanitizedNodeAttrs = cleaned && Object.keys(cleaned).length > 0 ? cleaned : null
 
   const href = String(props.node?.href ?? '')
   const safeHref = sanitizeAttrs({ href }, 'safe', 'a').href
@@ -148,13 +129,7 @@ const resolvedLink = computed(() => {
       finalRel = isBlankTarget ? 'noopener noreferrer' : undefined
     }
     else {
-      const filteredTokens = new Set<string>()
-      const parts = relStr.split(/\s+/)
-      for (let i = 0; i < parts.length; i++) {
-        const token = parts[i]
-        if (token && token.toLowerCase() !== 'opener')
-          filteredTokens.add(token)
-      }
+      const filteredTokens = new Set(relStr.split(/\s+/).filter(t => t && t.toLowerCase() !== 'opener'))
       if (isBlankTarget) {
         filteredTokens.add('noopener')
         filteredTokens.add('noreferrer')

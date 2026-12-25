@@ -175,9 +175,65 @@ export function getLanguageBaseToken(rawLang?: string | null) {
   return firstToken.split(':')[0]?.trim().toLowerCase() ?? ''
 }
 
+const DISPLAY_LANGUAGE_ALIAS_MAP: Record<string, string> = {
+  'js': 'javascript',
+  'mjs': 'javascript',
+  'cjs': 'javascript',
+  'ts': 'typescript',
+  'golang': 'go',
+  'py': 'python',
+  'rb': 'ruby',
+  'sh': 'shell',
+  'bash': 'shell',
+  'zsh': 'shell',
+  'shellscript': 'shell',
+  'bat': 'shell',
+  'batch': 'shell',
+  'ps1': 'powershell',
+  'plaintext': 'plain',
+  'text': 'plain',
+  'txt': 'plain',
+  'c++': 'cpp',
+  'c#': 'csharp',
+  'cs': 'csharp',
+  'objective-c': 'objectivec',
+  'objective-c++': 'objectivecpp',
+  'yml': 'yaml',
+  'md': 'markdown',
+  'rs': 'rust',
+  'kt': 'kotlin',
+}
+
+export function normalizeLanguageIdentifier(lang?: string | null): string {
+  const token = getLanguageBaseToken(lang)
+  return Object.prototype.hasOwnProperty.call(DISPLAY_LANGUAGE_ALIAS_MAP, token)
+    ? DISPLAY_LANGUAGE_ALIAS_MAP[token]!
+    : token
+}
+
+export function resolveLanguageId(lang?: string | null): string {
+  const canonical = normalizeLanguageIdentifier(lang)
+  if (!canonical)
+    return 'plaintext'
+  switch (canonical) {
+    case 'plain':
+      return 'plaintext'
+    case 'shell':
+      return 'zsh'
+    case 'objectivec':
+      return 'objective-c'
+    case 'objectivecpp':
+      return 'objective-cpp'
+    default:
+      return canonical
+  }
+}
+
 export function normalizeShikiLanguage(rawLang?: string | null) {
   const token = getLanguageBaseToken(rawLang)
-  return SHIKI_LANGUAGE_ALIAS_MAP[token] ?? token
+  return Object.prototype.hasOwnProperty.call(SHIKI_LANGUAGE_ALIAS_MAP, token)
+    ? SHIKI_LANGUAGE_ALIAS_MAP[token]!
+    : token
 }
 
 export function getShikiLanguageMatchKey(rawLang?: string | null) {

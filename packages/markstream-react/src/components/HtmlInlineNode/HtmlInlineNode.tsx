@@ -60,7 +60,9 @@ function hasBlockCustomHtmlComponent(
     const tagName = token.tagName ?? ''
     if (!isCustomHtmlComponent(tagName, customComponents))
       continue
-    const component = customComponents[tagName] || customComponents[tagName.toLowerCase()]
+    const lowerTag = tagName.toLowerCase()
+    const component = (Object.prototype.hasOwnProperty.call(customComponents, tagName) ? customComponents[tagName] : undefined)
+      || (Object.prototype.hasOwnProperty.call(customComponents, lowerTag) ? customComponents[lowerTag] : undefined)
     if (getCustomComponentDisplay(component as any) === 'block')
       return true
   }
@@ -76,7 +78,13 @@ interface HtmlInlineRenderOptions {
 }
 
 function getNodeComponent(tagName: string, options: HtmlInlineRenderOptions) {
-  return options.nodeComponents?.[tagName] || options.nodeComponents?.[tagName.toLowerCase()]
+  const map = options.nodeComponents
+  if (!map)
+    return undefined
+  if (Object.prototype.hasOwnProperty.call(map, tagName))
+    return map[tagName]
+  const lower = tagName.toLowerCase()
+  return Object.prototype.hasOwnProperty.call(map, lower) ? map[lower] : undefined
 }
 
 function getTextContent(children: React.ReactNode[]) {
@@ -348,13 +356,15 @@ function createReactElement(
   }
   else if (customComponent) {
     // It's a custom React component
-    const component = customComponents[tagName] || customComponents[tagName.toLowerCase()]
+    const lowerTag = tagName.toLowerCase()
+    const component = (Object.prototype.hasOwnProperty.call(customComponents, tagName) ? customComponents[tagName] : undefined)
+      || (Object.prototype.hasOwnProperty.call(customComponents, lowerTag) ? customComponents[lowerTag] : undefined)
     const componentProps = convertHtmlAttrsToProps(sanitizedAttrs)
     return React.createElement(component as ComponentType<Record<string, unknown>>, { ...componentProps, key: elementKey }, ...children)
   }
   else {
     // It's a standard HTML element
-    return React.createElement(tagName, { ...normalizeDomAttrs(sanitizedAttrs), key: elementKey }, ...children)
+    return React.createElement(tagName.toLowerCase(), { ...normalizeDomAttrs(sanitizedAttrs), key: elementKey }, ...children)
   }
 }
 
@@ -411,14 +421,14 @@ export function HtmlInlineNode(props: NodeComponentProps<{
     ...(props.ctx?.streamingComponents ?? {}),
   }), [customComponents, props.ctx?.streamingComponents])
   const safeHtmlContent = React.useMemo(() => sanitizeHtmlContent(node.content ?? '', htmlPolicy), [htmlPolicy, node.content])
-  const structuredTag = React.useMemo(() => String(node.tag ?? '').trim(), [node.tag])
+  const structuredTag = React.useMemo(() => String(node.tag ?? '').trim().toLowerCase(), [node.tag])
   const normalizedStructuredTag = React.useMemo(() => normalizeCustomHtmlTagName(structuredTag), [structuredTag])
   const structuredChildren = React.useMemo(() => Array.isArray(node.children) ? node.children : [], [node.children])
   const structuredHtmlComponentProps = React.useMemo(() => {
     return convertHtmlAttrsToProps(tokenAttrsToRecord(sanitizeHtmlTokenAttrs(node.attrs ?? undefined, htmlPolicy, normalizedStructuredTag)))
   }, [htmlPolicy, node.attrs, normalizedStructuredTag])
-  const StructuredHtmlComponent = normalizedStructuredTag
-    ? props.ctx?.htmlComponents?.[normalizedStructuredTag]
+  const StructuredHtmlComponent = normalizedStructuredTag && props.ctx?.htmlComponents && Object.prototype.hasOwnProperty.call(props.ctx.htmlComponents, normalizedStructuredTag)
+    ? props.ctx.htmlComponents[normalizedStructuredTag]
     : undefined
   const isStructured = structuredChildren.length > 0
     && !!structuredTag

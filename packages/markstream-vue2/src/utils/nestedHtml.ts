@@ -1,16 +1,16 @@
 import type { BaseNode, CustomComponentAttrs, HtmlPolicy, ParsedNode } from 'stream-markdown-parser'
 import {
-  DANGEROUS_HTML_ATTRS,
   getMarkdown,
   isHtmlTagBlocked,
   isUnsafeHtmlUrl,
   NON_STRUCTURING_HTML_TAGS,
   normalizeCustomHtmlTagName,
   normalizeCustomHtmlTags,
+  parseMarkdownToStructure,
+  sanitizeHtmlAttrs,
   sanitizeHtmlContent,
   sanitizeImageSrc,
   shouldOpenLinkInNewTab,
-  URL_HTML_ATTRS,
 } from 'stream-markdown-parser'
 
 export type NestedRenderableNode = (ParsedNode | BaseNode) & Record<string, unknown>
@@ -34,11 +34,13 @@ export interface NestedMarkdownHtmlInput {
 
 interface RenderContext {
   markdown: ReturnType<typeof getMarkdown>
+  customHtmlTags: string[]
   options: Required<Pick<NestedMarkdownHtmlOptions, 'allowHtml' | 'customNodeTag' | 'htmlPolicy'>> & Pick<NestedMarkdownHtmlOptions, 'customNodeClass'>
 }
 
 const DEFAULT_CACHE_KEY = 'markstream-vue2-nested-html'
 const DEFAULT_CUSTOM_NODE_TAG = 'div'
+const MAX_MARKDOWN_CACHE = 32
 const markdownCache = new Map<string, ReturnType<typeof getMarkdown>>()
 const KNOWN_NODE_TYPES = new Set([
   'admonition',
@@ -112,11 +114,17 @@ function createRenderContext(options: NestedMarkdownHtmlOptions): RenderContext 
     markdown = getMarkdown(cacheKey, {
       customHtmlTags: normalizedTags,
     })
+    if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
+      const oldestKey = markdownCache.keys().next().value
+      if (oldestKey !== undefined)
+        markdownCache.delete(oldestKey)
+    }
     markdownCache.set(cacheKey, markdown)
   }
 
   return {
     markdown,
+    customHtmlTags: normalizedTags,
     options: {
       allowHtml: options.allowHtml !== false,
       htmlPolicy: options.htmlPolicy ?? 'safe',
@@ -286,8 +294,9 @@ function renderTableRowNode(node: NestedRenderableNode, ctx: RenderContext, forc
 
 function renderTableCellNode(node: NestedRenderableNode, ctx: RenderContext, forceHeader = false): string {
   const tag = forceHeader || !!node.header ? 'th' : 'td'
-  const align = getString(node.align)
-  const alignAttr = align ? ` style="text-align:${escapeAttr(align)}"` : ''
+  const rawAlign = getString(node.align).trim().toLowerCase()
+  const align = rawAlign === 'left' || rawAlign === 'center' || rawAlign === 'right' ? rawAlign : ''
+  const alignAttr = align ? ` style="text-align:${align}"` : ''
   return `<${tag}${alignAttr}>${renderNodesToHtml(getNodeList(node.children), ctx)}</${tag}>`
 }
 
@@ -335,7 +344,7 @@ function renderHtmlNode(node: NestedRenderableNode, ctx: RenderContext): string 
   if (node.loading && !node.autoClosed)
     return escapeHtml(rawContent)
   if (tag && children.length > 0 && !NON_STRUCTURING_HTML_TAGS.has(tag) && !isHtmlTagBlocked(tag, ctx.options.htmlPolicy)) {
-    const attrs = serializeAttrs(node.attrs as CustomComponentAttrs | undefined)
+    const attrs = serializeAttrs(node.attrs as CustomComponentAttrs | undefined, '', ctx.options.htmlPolicy, tag)
     return `<${tag}${attrs}>${renderNodesToHtml(children, ctx)}</${tag}>`
   }
   return sanitizeHtmlContent(rawContent, ctx.options.htmlPolicy)
@@ -351,7 +360,7 @@ function renderCustomOrFallbackNode(node: NestedRenderableNode, ctx: RenderConte
     `markstream-nested-custom--${sanitizeClassToken(tagName) || 'node'}`,
     resolveCustomNodeClass(node, ctx.options.customNodeClass),
   ].filter(Boolean).join(' ')
-  const attrs = serializeAttrs(node.attrs as CustomComponentAttrs | undefined, classes)
+  const attrs = serializeAttrs(node.attrs as CustomComponentAttrs | undefined, classes, ctx.options.htmlPolicy)
   const body = resolveCustomNodeBody(node, ctx)
   const wrapperTag = ctx.options.customNodeTag
   return `<${wrapperTag}${attrs} data-markstream-custom-tag="${escapeAttr(tagName)}">${body}</${wrapperTag}>`
@@ -370,7 +379,13 @@ function resolveCustomNodeBody(node: NestedRenderableNode, ctx: RenderContext): 
 }
 
 function renderMarkdownFragment(content: string, ctx: RenderContext): string {
-  return content ? ctx.markdown.render(content) : ''
+  if (!content)
+    return ''
+  const parsed = parseMarkdownToStructure(content, ctx.markdown, {
+    final: true,
+    ...(ctx.customHtmlTags.length > 0 ? { customHtmlTags: ctx.customHtmlTags } : {}),
+  }) as NestedRenderableNode[]
+  return renderNodesToHtml(parsed, ctx)
 }
 
 function resolveCustomNodeClass(
@@ -393,29 +408,29 @@ function serializeClassValue(value: NestedClassValue): string {
     : ''
 }
 
-function serializeAttrs(attrs?: CustomComponentAttrs | null, extraClass = ''): string {
+function serializeAttrs(
+  attrs?: CustomComponentAttrs | null,
+  extraClass = '',
+  policy: HtmlPolicy = 'safe',
+  tagName?: string,
+): string {
   const pairs = normalizeAttrs(attrs)
-  const rendered: string[] = []
+  const record: Record<string, string> = {}
   const mergedClasses = [extraClass]
 
   for (const [name, value] of pairs) {
     const safeName = String(name).trim()
-    const lowerName = safeName.toLowerCase()
-    if (!safeName || !isSafeAttrName(safeName))
+    if (!safeName)
       continue
-    if (DANGEROUS_HTML_ATTRS.has(lowerName))
-      continue
-    if (value !== true && URL_HTML_ATTRS.has(lowerName) && value && isUnsafeHtmlUrl(String(value), { attrName: lowerName }))
-      continue
-    if (lowerName === 'class') {
+    if (safeName.toLowerCase() === 'class') {
       mergedClasses.push(String(value))
       continue
     }
-    if (value === true)
-      rendered.push(` ${safeName}`)
-    else
-      rendered.push(` ${safeName}="${escapeAttr(String(value))}"`)
+    record[safeName] = value === true ? '' : String(value)
   }
+
+  const rendered = Object.entries(sanitizeHtmlAttrs(record, policy, tagName))
+    .map(([name, value]) => value === '' ? ` ${name}` : ` ${name}="${escapeAttr(String(value))}"`)
 
   const className = mergedClasses.map(value => value.trim()).filter(Boolean).join(' ')
   if (className)
@@ -451,10 +466,6 @@ function getString(value: unknown): string {
     : value == null
       ? ''
       : String(value)
-}
-
-function isSafeAttrName(value: string): boolean {
-  return /^[^\s"'<>`=]+$/.test(value) && !/^on/i.test(value)
 }
 
 function sanitizeClassToken(value: string): string {

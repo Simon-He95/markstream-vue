@@ -2,7 +2,7 @@ import type { PanGesture } from 'markstream-core'
 import type { VisibilityHandle } from '../../context/viewportPriority'
 import type { InfographicBlockNodeProps, MermaidBlockEvent } from '../../types/component-props'
 import clsx from 'clsx'
-import { createPanGesture } from 'markstream-core'
+import { createPanGesture, sanitizeSvgElement } from 'markstream-core'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useViewportPriority } from '../../context/viewportPriority'
@@ -127,12 +127,12 @@ export function InfographicBlockNode(rawProps: InfographicBlockNodeProps & Infog
     return `${Math.max(Math.min(actualHeight, maxHeight), estimatedHeight)}px`
   }, [props.maxHeight, resolveEstimatedPreviewHeight])
 
-  const updateContainerHeight = useCallback(() => {
+  const updateContainerHeight = useCallback((fallbackHeight = 0) => {
     const el = containerRef.current
     if (!el)
       return
 
-    const actualHeight = el.scrollHeight
+    const actualHeight = el.scrollHeight || fallbackHeight
     if (actualHeight > 0)
       setContainerHeight(resolveContainerHeight(actualHeight))
   }, [resolveContainerHeight])
@@ -179,8 +179,9 @@ export function InfographicBlockNode(rawProps: InfographicBlockNodeProps & Infog
         throw new Error('Infographic library failed to load.')
 
       previousChildren = Array.from(el.childNodes)
+      const staging = document.createElement('div')
       nextInstance = new InfographicClass({
-        container: el,
+        container: staging,
         width: '100%',
         height: '100%',
       })
@@ -205,15 +206,18 @@ export function InfographicBlockNode(rawProps: InfographicBlockNodeProps & Infog
         renderCompleted = true
       })
       nextInstance.render(source)
+      await Promise.resolve()
+      if (generation !== renderGenerationRef.current || el !== containerRef.current)
+        return
       if (renderErrorMessage)
         throw new Error(renderErrorMessage)
-      const nextChildren = Array.from(el.childNodes)
-      const replacedChildren = nextChildren.length > 0 && (
-        nextChildren.length !== previousChildren.length
-        || nextChildren.some((child, index) => child !== previousChildren?.[index])
+      const stagingHeight = staging.scrollHeight
+      const nextChildren = Array.from(staging.children).filter(
+        child => child.tagName.toLowerCase() === 'svg' && sanitizeSvgElement(child) !== null,
       )
-      if (!renderCompleted && !replacedChildren)
+      if (!renderCompleted && nextChildren.length === 0)
         throw new Error('Infographic render returned empty output.')
+      el.replaceChildren(...nextChildren)
 
       instanceRef.current?.destroy?.()
       instanceRef.current = nextInstance
@@ -223,7 +227,7 @@ export function InfographicBlockNode(rawProps: InfographicBlockNodeProps & Infog
 
       // Update height
       setTimeout(() => {
-        updateContainerHeight()
+        updateContainerHeight(stagingHeight)
       }, 0)
     }
     catch (error) {
@@ -237,7 +241,10 @@ export function InfographicBlockNode(rawProps: InfographicBlockNodeProps & Infog
         instanceRef.current = null
         setHasPreview(false)
         setHasRenderError(true)
-        el.innerHTML = `<div class="text-red-500 p-4">Failed to render infographic: ${error instanceof Error ? error.message : 'Unknown error'}</div>`
+        const errorEl = document.createElement('div')
+        errorEl.className = 'text-red-500 p-4'
+        errorEl.textContent = `Failed to render infographic: ${error instanceof Error ? error.message : 'Unknown error'}`
+        el.replaceChildren(errorEl)
       }
       else if (previousChildren) {
         el.replaceChildren(...previousChildren)

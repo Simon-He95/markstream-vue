@@ -138,16 +138,24 @@ const nodeAttrs = computed(() => {
     }
   }
 
-  return sanitizeAttrs(normalized)
+  return sanitizeAttrs(normalized, 'safe', 'a')
 })
 const anchorEl = ref<HTMLElement | null>(null)
 const isHovering = ref(false)
+function isReservedAnchorAttrKey(key: string) {
+  const lower = key.toLowerCase()
+  return lower === 'title' || lower === 'href' || lower === 'target' || lower === 'rel'
+}
 const anchorAttrs = computed(() => {
-  const merged = {
-    ...(attrs as Record<string, unknown>),
-    ...nodeAttrs.value,
+  const merged: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(attrs as Record<string, unknown>)) {
+    if (!isReservedAnchorAttrKey(key))
+      merged[key] = value
   }
-  // `title` is controlled by `showTooltip` behavior and should not be overridden.
+  for (const [key, value] of Object.entries(nodeAttrs.value)) {
+    if (!isReservedAnchorAttrKey(key))
+      merged[key] = value
+  }
   delete (merged as Record<string, unknown>).title
   delete (merged as Record<string, unknown>).href
   delete (merged as Record<string, unknown>).target
@@ -158,7 +166,37 @@ const safeHref = computed(() => {
   const href = String(props.node?.href ?? '')
   return sanitizeAttrs({ href }).href
 })
-const openInNewTab = computed(() => shouldOpenLinkInNewTab(safeHref.value))
+const finalTarget = computed(() => {
+  if (!safeHref.value)
+    return undefined
+  const rawTarget = 'target' in nodeAttrs.value
+    ? nodeAttrs.value.target
+    : (attrs as Record<string, unknown>).target
+  const normalizedTarget = typeof rawTarget === 'string' ? rawTarget.trim() : String(rawTarget ?? '').trim()
+  return normalizedTarget || (shouldOpenLinkInNewTab(safeHref.value) ? '_blank' : undefined)
+})
+const finalRel = computed(() => {
+  if (!safeHref.value)
+    return undefined
+  const isBlank = finalTarget.value?.toLowerCase() === '_blank'
+  const rawRel = 'rel' in nodeAttrs.value
+    ? nodeAttrs.value.rel
+    : (attrs as Record<string, unknown>).rel
+  const relStr = rawRel == null ? '' : String(rawRel)
+  if (!relStr)
+    return isBlank ? 'noopener noreferrer' : undefined
+  const tokens = new Set(
+    relStr
+      .split(/\s+/)
+      .map(t => t.trim())
+      .filter(t => Boolean(t) && t.toLowerCase() !== 'opener'),
+  )
+  if (isBlank) {
+    tokens.add('noopener')
+    tokens.add('noreferrer')
+  }
+  return tokens.size > 0 ? Array.from(tokens).join(' ') : undefined
+})
 
 function getTooltipText() {
   return props.node?.title || safeHref.value || props.node?.text || ''
@@ -244,8 +282,8 @@ onBeforeUnmount(() => {
     :title="showTooltip ? '' : title"
     :aria-label="`Link: ${title}`"
     :aria-hidden="node.loading ? 'true' : 'false'"
-    :target="openInNewTab ? '_blank' : undefined"
-    :rel="openInNewTab ? 'noopener noreferrer' : undefined"
+    :target="finalTarget"
+    :rel="finalRel"
     v-bind="anchorAttrs"
     :style="cssVars"
     @mouseenter="(e) => onAnchorEnter(e)"

@@ -1,7 +1,15 @@
-import { isUnsafeHtmlUrl } from './htmlTags'
+import { isUnsafeHtmlUrl, stripHtmlControlAndWhitespace } from './htmlTags'
 
-const DISALLOWED_STYLE_PATTERNS = [/javascript:/i, /vbscript:/i, /data:text\/html/i, /expression\s*\(/i, /@import/i]
+const DISALLOWED_STYLE_PATTERNS = [/javascript:/i, /vbscript:/i, /data:text\/html/i, /expression\s*\(/i, /@import/i, /image-set\s*\(/i, /<\/style/i]
 const SVG_NS = 'http://www.w3.org/2000/svg'
+// The SVG is parsed as XML, while callers may insert the serialized markup as
+// HTML (`innerHTML`). Comments, CDATA sections, and processing instructions
+// terminate differently in HTML than in XML, so scrub non-element nodes and
+// normalize CDATA sections to plain text nodes before serializing.
+// Numeric constants avoid relying on a global `Node` in server DOMParser shims.
+const ELEMENT_NODE = 1
+const TEXT_NODE = 3
+const CDATA_SECTION_NODE = 4
 const FOREIGN_OBJECT_IGNORED_TAGS = new Set(['script', 'style', 'iframe', 'object', 'embed', 'link', 'meta'])
 const ALLOWED_SVG_TAGS = new Set([
   'svg',
@@ -89,6 +97,9 @@ function isRenderableSvgNode(node: Element) {
 }
 
 function neutralizeScriptProtocols(raw: string) {
+  const compact = stripHtmlControlAndWhitespace(raw)
+  if (/javascript:|vbscript:|data:text\/html/i.test(compact))
+    return '#'
   return raw
     .replace(/(["'])\s*javascript:/gi, '$1#')
     .replace(/\bjavascript:/gi, '#')
@@ -119,83 +130,349 @@ function sanitizeSvgUrl(tagName: string, attrName: string, value: string | null 
   return isUnsafeHtmlUrl(url, { tagName: tag, attrName: attr }) ? '' : url
 }
 
-function readCssUrl(value: string, start: number) {
-  let pos = start + 4
-  while (pos < value.length && /\s/.test(value[pos] ?? ''))
-    pos++
+function decodeCssEscapeAt(input: string, slashIdx: number) {
+  const nextIdx = slashIdx + 1
+  if (nextIdx >= input.length)
+    return { ch: '\uFFFD', next: input.length }
 
-  const quote = value[pos]
-  if (quote === '"' || quote === '\'') {
-    const urlStart = pos + 1
-    const urlEnd = value.indexOf(quote, urlStart)
-    if (urlEnd === -1)
-      return { next: value.length, url: '' }
-    pos = urlEnd + 1
-    while (pos < value.length && /\s/.test(value[pos] ?? ''))
-      pos++
-    return {
-      next: pos < value.length && value[pos] === ')' ? pos + 1 : pos,
-      url: value.slice(urlStart, urlEnd),
-    }
+  const first = input[nextIdx]!
+  if (first === '\n')
+    return { ch: '', next: nextIdx + 1 }
+
+  let end = nextIdx
+  while (end < input.length && end - nextIdx < 6 && /[0-9a-f]/i.test(input[end]!))
+    end++
+
+  if (end > nextIdx) {
+    const code = Number.parseInt(input.slice(nextIdx, end), 16)
+    if (end < input.length && (input[end] === ' ' || input[end] === '\t' || input[end] === '\n'))
+      end++
+    if (!Number.isFinite(code) || code <= 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))
+      return { ch: '\uFFFD', next: end }
+    return { ch: String.fromCodePoint(code), next: end }
   }
 
-  const urlStart = pos
-  while (pos < value.length && value[pos] !== ')')
-    pos++
-  return {
-    next: pos < value.length ? pos + 1 : pos,
-    url: value.slice(urlStart, pos),
-  }
+  return { ch: first, next: nextIdx + 1 }
 }
 
-function decodeCssEscapes(input: string) {
-  return input.replace(/\\([0-9a-f]{1,6}\s?|.)/gi, (_match, body: string) => {
-    const hex = body.trim()
-    if (/^[0-9a-f]+$/i.test(hex)) {
-      const code = Number.parseInt(hex, 16)
-      try {
-        return Number.isFinite(code) ? String.fromCodePoint(code) : ''
-      }
-      catch {
-        return ''
-      }
+function readDecodedCssString(input: string, quoteIdx: number) {
+  const quote = input[quoteIdx]!
+  let i = quoteIdx + 1
+  let out = ''
+  while (i < input.length) {
+    const ch = input[i]!
+    if (ch === '\\') {
+      const esc = decodeCssEscapeAt(input, i)
+      out += esc.ch
+      i = esc.next
+      continue
     }
-    return String(body).trim()
+    if (ch === '\n')
+      return { value: out, next: i }
+    if (ch === quote)
+      return { value: out, next: i + 1 }
+    out += ch
+    i++
+  }
+  return { value: out, next: input.length }
+}
+
+function skipCssWhitespaceOnly(input: string, pos: number) {
+  let i = pos
+  while (i < input.length) {
+    const ch = input[i]!
+    if (ch === ' ' || ch === '\t' || ch === '\n')
+      i++
+    else
+      break
+  }
+  return i
+}
+
+function skipCssSpaceAndComments(input: string, pos: number) {
+  let i = pos
+  while (i < input.length) {
+    const ch = input[i]!
+    if (ch === ' ' || ch === '\t' || ch === '\n') {
+      i++
+      continue
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      const close = input.indexOf('*/', i + 2)
+      i = close === -1 ? input.length : close + 2
+      continue
+    }
+    break
+  }
+  return i
+}
+
+function isCssDigit(code: number) {
+  return code >= 48 && code <= 57
+}
+
+function isCssIdentStart(code: number) {
+  return (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || code === 95 /* _ */
+    || code >= 0x80
+}
+
+function isCssIdentChar(code: number) {
+  return isCssIdentStart(code) || isCssDigit(code) || code === 45 /* - */
+}
+
+function isValidCssEscape(input: string, idx: number) {
+  return idx + 1 < input.length && input[idx] === '\\' && input[idx + 1] !== '\n'
+}
+
+function startsCssIdent(input: string, idx: number) {
+  if (idx >= input.length)
+    return false
+  if (input[idx] === '-') {
+    if (idx + 1 >= input.length)
+      return false
+    return isCssIdentStart(input.charCodeAt(idx + 1)) || input[idx + 1] === '-' || isValidCssEscape(input, idx + 1)
+  }
+  return isCssIdentStart(input.charCodeAt(idx)) || isValidCssEscape(input, idx)
+}
+
+function startsCssNumber(input: string, idx: number) {
+  let p = idx
+  if (input[p] === '+' || input[p] === '-')
+    p++
+  if (p >= input.length)
+    return false
+  if (isCssDigit(input.charCodeAt(p)))
+    return true
+  return input[p] === '.' && p + 1 < input.length && isCssDigit(input.charCodeAt(p + 1))
+}
+
+function consumeCssIdent(input: string, pos: number) {
+  let i = pos
+  let ident = ''
+  while (i < input.length) {
+    if (isValidCssEscape(input, i)) {
+      const esc = decodeCssEscapeAt(input, i)
+      ident += esc.ch
+      i = esc.next
+    }
+    else if (isCssIdentChar(input.charCodeAt(i))) {
+      ident += input[i++]!
+    }
+    else {
+      break
+    }
+  }
+  return { ident, next: i }
+}
+
+function consumeCssNumericToken(input: string, pos: number) {
+  let i = pos
+  if (input[i] === '+' || input[i] === '-')
+    i++
+  while (i < input.length && isCssDigit(input.charCodeAt(i)))
+    i++
+  if (input[i] === '.' && i + 1 < input.length && isCssDigit(input.charCodeAt(i + 1))) {
+    i += 2
+    while (i < input.length && isCssDigit(input.charCodeAt(i)))
+      i++
+  }
+  if (input[i] === 'e' || input[i] === 'E') {
+    const signOffset = input[i + 1] === '+' || input[i + 1] === '-' ? 1 : 0
+    if (i + 1 + signOffset < input.length && isCssDigit(input.charCodeAt(i + 1 + signOffset))) {
+      i += 2 + signOffset
+      while (i < input.length && isCssDigit(input.charCodeAt(i)))
+        i++
+    }
+  }
+  let token = input.slice(pos, i)
+  if (startsCssIdent(input, i)) {
+    const unit = consumeCssIdent(input, i)
+    token += unit.ident
+    i = unit.next
+  }
+  else if (input[i] === '%') {
+    token += '%'
+    i++
+  }
+  return { token, next: i }
+}
+
+function tokenizeCssForSecurityScan(rawInput: string) {
+  const input = rawInput.replace(/\r\n|[\r\f]/g, '\n')
+  let outside = ''
+  const strings: string[] = []
+  const urls: string[] = []
+  let i = 0
+
+  while (i < input.length) {
+    const ch = input[i]!
+    if (ch === '/' && input[i + 1] === '*') {
+      const close = input.indexOf('*/', i + 2)
+      outside += ' '
+      i = close === -1 ? input.length : close + 2
+      continue
+    }
+
+    if (ch === '"' || ch === '\'') {
+      const parsed = readDecodedCssString(input, i)
+      strings.push(parsed.value)
+      outside += '""'
+      i = parsed.next
+      continue
+    }
+
+    if (ch === '<' && input.startsWith('<!--', i)) {
+      outside += '<!--'
+      i += 4
+      continue
+    }
+
+    if (ch === '#' && i + 1 < input.length && (isCssIdentChar(input.charCodeAt(i + 1)) || isValidCssEscape(input, i + 1))) {
+      const hashIdent = consumeCssIdent(input, i + 1)
+      outside += `#${hashIdent.ident}`
+      i = hashIdent.next
+      continue
+    }
+
+    if (ch === '@' && startsCssIdent(input, i + 1)) {
+      const atIdent = consumeCssIdent(input, i + 1)
+      outside += `@${atIdent.ident}`
+      i = atIdent.next
+      continue
+    }
+
+    if (startsCssNumber(input, i)) {
+      const num = consumeCssNumericToken(input, i)
+      outside += num.token
+      i = num.next
+      continue
+    }
+
+    if (ch === '-' && input.startsWith('-->', i)) {
+      outside += '-->'
+      i += 3
+      continue
+    }
+
+    if (startsCssIdent(input, i)) {
+      const parsedIdent = consumeCssIdent(input, i)
+      outside += parsedIdent.ident
+      i = parsedIdent.next
+      if (parsedIdent.ident.toLowerCase() === 'url' && input[i] === '(') {
+        outside += '('
+        i = skipCssWhitespaceOnly(input, i + 1)
+        const q = input[i]
+        if (q === '"' || q === '\'') {
+          const parsed = readDecodedCssString(input, i)
+          urls.push(parsed.value)
+          i = skipCssSpaceAndComments(input, parsed.next)
+          if (input[i] === ')') {
+            i++
+            outside += ')'
+          }
+        }
+        else {
+          let rawUrl = ''
+          while (i < input.length && input[i] !== ')') {
+            if (isValidCssEscape(input, i)) {
+              const esc = decodeCssEscapeAt(input, i)
+              rawUrl += esc.ch
+              i = esc.next
+              continue
+            }
+            rawUrl += input[i]!
+            i++
+          }
+          urls.push(rawUrl)
+          if (input[i] === ')')
+            i++
+          outside += ')'
+        }
+      }
+      continue
+    }
+
+    outside += ch
+    i++
+  }
+
+  return { outside, strings, urls }
+}
+
+function isUnsafeSvgSrcset(value: string, tagName: string) {
+  const candidates = value
+    .split(',')
+    .map(candidate => candidate.trim())
+    .filter(Boolean)
+  if (candidates.length === 0)
+    return true
+  return candidates.some((candidate) => {
+    const url = candidate.split(/\s+/, 1)[0] ?? ''
+    return !url || isUnsafeHtmlUrl(url, { tagName, attrName: 'srcset' })
   })
 }
 
 function hasUnsafeCssUrl(value: string) {
-  const decoded = decodeCssEscapes(value)
-  const lower = decoded.toLowerCase()
-  let pos = 0
-  while (pos < lower.length) {
-    const start = lower.indexOf('url(', pos)
-    if (start === -1)
-      return false
-    const cssUrl = readCssUrl(decoded, start)
-    pos = Math.max(cssUrl.next, start + 4)
-    const rawUrl = cssUrl.url.trim()
-    if (!rawUrl.startsWith('#'))
-      return true
-  }
-  return false
+  const { urls } = tokenizeCssForSecurityScan(value)
+  return urls.some((url) => {
+    const rawUrl = stripHtmlControlAndWhitespace(url)
+    return !rawUrl.startsWith('#')
+  })
 }
 
 function hasUnsafeStyle(value: string) {
-  const decoded = decodeCssEscapes(value)
-  return DISALLOWED_STYLE_PATTERNS.some(re => re.test(decoded)) || hasUnsafeCssUrl(decoded)
+  if (/<\/style/i.test(value))
+    return true
+  const { outside, strings, urls } = tokenizeCssForSecurityScan(value)
+  if (DISALLOWED_STYLE_PATTERNS.some(re => re.test(outside)))
+    return true
+  if (strings.some(str => /javascript:|vbscript:|data:text\/html|<\/style/i.test(stripHtmlControlAndWhitespace(str))))
+    return true
+  return urls.some((url) => {
+    const rawUrl = stripHtmlControlAndWhitespace(url)
+    return !rawUrl.startsWith('#')
+  })
 }
 
 function hardenSvgAnchorAttrs(node: Element) {
-  if (node.tagName.toLowerCase() !== 'a')
+  if ((node.localName || node.tagName).toLowerCase() !== 'a')
     return
 
-  const target = node.getAttribute('target')?.trim().toLowerCase()
-  if (target !== '_blank')
+  let isBlankTarget = false
+  const relValues: string[] = []
+  for (const attr of Array.from(node.attributes)) {
+    const lower = attr.name.toLowerCase()
+    if (lower === 'target') {
+      const trimmed = attr.value.trim()
+      if (trimmed.toLowerCase() === '_blank')
+        isBlankTarget = true
+      if (attr.name !== 'target') {
+        node.removeAttribute(attr.name)
+        if (trimmed)
+          node.setAttribute('target', trimmed)
+      }
+    }
+    else if (lower === 'rel') {
+      relValues.push(attr.value)
+      if (attr.name !== 'rel')
+        node.removeAttribute(attr.name)
+    }
+  }
+
+  if (!isBlankTarget) {
+    if (relValues.length > 0 && !node.hasAttribute('rel')) {
+      const normalizedRel = relValues.join(' ').trim()
+      if (normalizedRel)
+        node.setAttribute('rel', normalizedRel)
+    }
     return
+  }
 
   const relTokens = new Set(
-    String(node.getAttribute('rel') ?? '')
+    relValues
+      .join(' ')
       .split(/\s+/)
       .map(token => token.trim())
       .filter(Boolean)
@@ -211,29 +488,36 @@ function parseSvgNumber(value: string | null | undefined) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function collectForeignObjectText(node: Node, parts: string[]) {
-  if (node.nodeType === Node.TEXT_NODE) {
-    const text = node.textContent ?? ''
-    if (text)
-      parts.push(text)
-    return
+function collectForeignObjectText(root: Node, parts: string[]) {
+  const stack: Node[] = [root]
+  while (stack.length > 0) {
+    const node = stack.pop()!
+    if (node.nodeType === TEXT_NODE || node.nodeType === CDATA_SECTION_NODE) {
+      const text = node.textContent ?? ''
+      if (text)
+        parts.push(text)
+      continue
+    }
+
+    if (node.nodeType !== ELEMENT_NODE)
+      continue
+
+    const element = node as Element
+    const tag = element.tagName.toLowerCase()
+    if (FOREIGN_OBJECT_IGNORED_TAGS.has(tag))
+      continue
+
+    if (tag === 'br') {
+      parts.push('\n')
+      continue
+    }
+
+    let child = element.lastChild
+    while (child) {
+      stack.push(child)
+      child = child.previousSibling
+    }
   }
-
-  if (node.nodeType !== Node.ELEMENT_NODE)
-    return
-
-  const element = node as Element
-  const tag = element.tagName.toLowerCase()
-  if (FOREIGN_OBJECT_IGNORED_TAGS.has(tag))
-    return
-
-  if (tag === 'br') {
-    parts.push('\n')
-    return
-  }
-
-  for (const child of Array.from(element.childNodes))
-    collectForeignObjectText(child, parts)
 }
 
 function replaceForeignObjectLabels(svgEl: SVGElement) {
@@ -282,19 +566,54 @@ function replaceForeignObjectLabels(svgEl: SVGElement) {
   }
 }
 
+function scrubNonElementChildNodes(parent: Node) {
+  let child = parent.firstChild
+  while (child) {
+    const next = child.nextSibling
+    const nodeType = child.nodeType
+    if (nodeType === CDATA_SECTION_NODE) {
+      const ownerDocument = parent.ownerDocument
+      if (ownerDocument)
+        parent.replaceChild(ownerDocument.createTextNode(child.nodeValue ?? ''), child)
+      else
+        parent.removeChild(child)
+    }
+    else if (nodeType !== ELEMENT_NODE && nodeType !== TEXT_NODE) {
+      parent.removeChild(child)
+    }
+    child = next
+  }
+}
+
 function scrubSvgElement(svgEl: SVGElement) {
   replaceForeignObjectLabels(svgEl)
 
   const nodes = [svgEl, ...Array.from(svgEl.querySelectorAll<Element>('*'))]
   for (const node of nodes) {
-    const tag = node.tagName.toLowerCase()
-    if (!ALLOWED_SVG_TAGS.has(tag)) {
+    if (node !== svgEl && !node.parentNode)
+      continue
+
+    const rawTag = node.tagName
+    const tag = (node.localName || rawTag).toLowerCase()
+    if (
+      rawTag.includes(':')
+      || node.prefix != null
+      || (node.namespaceURI && node.namespaceURI !== SVG_NS)
+      || !ALLOWED_SVG_TAGS.has(tag)
+    ) {
       node.remove()
       continue
     }
 
+    scrubNonElementChildNodes(node)
+
+    if (tag === 'desc' || tag === 'title') {
+      while (node.firstElementChild)
+        node.removeChild(node.firstElementChild)
+    }
+
     if (tag === 'style') {
-      if (hasUnsafeStyle(node.textContent ?? '')) {
+      if (node.firstElementChild !== null || hasUnsafeStyle(node.textContent ?? '')) {
         node.remove()
         continue
       }
@@ -302,44 +621,68 @@ function scrubSvgElement(svgEl: SVGElement) {
 
     const attrs = Array.from(node.attributes)
     for (const attr of attrs) {
-      const name = attr.name.toLowerCase()
-      if (/^on/i.test(name)) {
-        node.removeAttribute(attr.name)
+      const rawName = attr.name
+      const name = rawName.toLowerCase()
+      const colonIdx = name.indexOf(':')
+      const prefix = colonIdx === -1 ? '' : name.slice(0, colonIdx)
+      const localName = attr.localName
+        ? attr.localName.toLowerCase()
+        : (colonIdx === -1 ? name : name.slice(colonIdx + 1))
+
+      if (/^on/i.test(name) || /^on/i.test(localName) || localName === 'srcdoc' || localName === 'ping') {
+        node.removeAttribute(rawName)
         continue
       }
 
-      if (name === 'style' && attr.value) {
+      if (prefix && prefix !== 'xlink' && prefix !== 'xml' && prefix !== 'xmlns') {
+        node.removeAttribute(rawName)
+        continue
+      }
+      if (prefix === 'xmlns' && localName !== 'xlink') {
+        node.removeAttribute(rawName)
+        continue
+      }
+      if (name === 'xmlns' && tag !== 'svg' && attr.value.trim() !== SVG_NS) {
+        node.removeAttribute(rawName)
+        continue
+      }
+
+      if (localName === 'style' && attr.value) {
         if (hasUnsafeStyle(attr.value)) {
-          node.removeAttribute(attr.name)
+          node.removeAttribute(rawName)
           continue
         }
       }
 
-      if (name === 'srcdoc') {
-        node.removeAttribute(attr.name)
+      if (localName === 'srcset') {
+        if (!attr.value || isUnsafeSvgSrcset(attr.value, tag))
+          node.removeAttribute(rawName)
         continue
       }
 
-      if (URL_LIKE_SVG_ATTRS.has(name) && attr.value) {
-        const safe = sanitizeSvgUrl(tag, name, attr.value)
+      const canonicalUrlAttr = URL_LIKE_SVG_ATTRS.has(name)
+        ? name
+        : (URL_LIKE_SVG_ATTRS.has(localName) ? (prefix === 'xlink' && localName === 'href' ? 'xlink:href' : localName) : '')
+      if (canonicalUrlAttr && attr.value) {
+        const safe = sanitizeSvgUrl(tag, canonicalUrlAttr, attr.value)
         if (!safe) {
-          node.removeAttribute(attr.name)
+          node.removeAttribute(rawName)
           continue
         }
         if (safe !== attr.value)
-          node.setAttribute(attr.name, safe)
+          node.setAttribute(rawName, safe)
         continue
       }
 
-      if (URL_REFERENCE_SVG_ATTRS.has(name) && attr.value && hasUnsafeCssUrl(attr.value)) {
-        node.removeAttribute(attr.name)
+      if ((URL_REFERENCE_SVG_ATTRS.has(name) || URL_REFERENCE_SVG_ATTRS.has(localName)) && attr.value && hasUnsafeCssUrl(attr.value)) {
+        node.removeAttribute(rawName)
         continue
       }
 
       if (attr.value) {
         const neutralized = neutralizeScriptProtocols(attr.value)
         if (neutralized !== attr.value)
-          node.setAttribute(attr.name, neutralized)
+          node.setAttribute(rawName, neutralized)
       }
     }
 
@@ -359,7 +702,7 @@ export function toSafeSvgElement<TElement = unknown>(svg: string | null | undefi
   try {
     const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml')
     const svgEl = parsed.documentElement
-    if (!svgEl || svgEl.nodeName.toLowerCase() !== 'svg')
+    if (!svgEl || svgEl.nodeName.toLowerCase() !== 'svg' || (svgEl.namespaceURI && svgEl.namespaceURI !== SVG_NS))
       return null
     const svgElement = svgEl as unknown as SVGElement
     scrubSvgElement(svgElement)
@@ -397,7 +740,7 @@ export function isBrokenMermaidSvg(svg: string | null | undefined) {
   try {
     const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml')
     const svgEl = parsed.documentElement
-    if (!svgEl || svgEl.nodeName.toLowerCase() !== 'svg')
+    if (!svgEl || svgEl.nodeName.toLowerCase() !== 'svg' || (svgEl.namespaceURI && svgEl.namespaceURI !== SVG_NS))
       return true
 
     return isBrokenMermaidSvgElement(svgEl)

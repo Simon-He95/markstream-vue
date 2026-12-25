@@ -340,4 +340,10 @@ describe('markstream-angular html renderer', () => {
     expect(html).not.toContain('rel="opener')
     expect(html).not.toContain('javascript:')
   })
+
+  it('blocks slash-separated event handlers, tab-separated blocked tags, and mismatched blocked closing tags', () => {
+    expect(sanitizeHtmlFragment('<img src=x /onerror=alert(1)><details open /ontoggle=alert(1)>x</details><img src=x a/onerror=alert(1)>')).toBe('<img src="x"><details open>x</details><img src="x" a>')
+    expect(sanitizeHtmlFragment('<script\tx="1">alert(1)</script><p>ok</p>')).toBe('<p>ok</p>')
+    expect(sanitizeHtmlFragment('<iframe></script><p>leaked</p></iframe><p>ok</p>')).toBe('<p>ok</p>')
+  })
 })

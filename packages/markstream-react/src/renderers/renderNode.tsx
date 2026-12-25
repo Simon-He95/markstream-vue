@@ -67,7 +67,9 @@ function getCustomCodeLanguageComponent(
     return null
 
   for (const key of [raw, normalizeLanguageIdentifier(raw), normalizeShikiLanguage(raw)]) {
-    const component = key && customComponents[key]
+    const component = key && Object.prototype.hasOwnProperty.call(customComponents, key)
+      ? customComponents[key]
+      : undefined
     if (component)
       return component
   }
@@ -306,13 +308,13 @@ export function renderNode(node: ParsedNode, key: React.Key, ctx: RenderContext)
   const streamingComponents = ctx.streamingComponents ?? {}
   const htmlComponents = ctx.htmlComponents ?? {}
   const parserCustomTag = getParserCustomTagNodeTag(node)
-  const streamingCustom = parserCustomTag
+  const streamingCustom = parserCustomTag && Object.prototype.hasOwnProperty.call(streamingComponents, parserCustomTag)
     ? (streamingComponents as Record<string, any>)[parserCustomTag]
     : null
-  const htmlCustom = parserCustomTag && !streamingCustom
+  const htmlCustom = parserCustomTag && !streamingCustom && Object.prototype.hasOwnProperty.call(htmlComponents, parserCustomTag)
     ? (htmlComponents as Record<string, any>)[parserCustomTag]
     : null
-  const custom = node.type === 'code_block'
+  const custom = node.type === 'code_block' || !Object.prototype.hasOwnProperty.call(customComponents, node.type)
     ? null
     : (customComponents as Record<string, any>)[node.type]
   if (streamingCustom) {

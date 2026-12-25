@@ -20,13 +20,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, windows-latest]
         node_version: ['lts/*']
-        include:
-          - os: macos-latest
-            node_version: 'lts/*'
-          - os: windows-latest
-            node_version: 'lts/*'
       fail-fast: false
     env:
       CI: true

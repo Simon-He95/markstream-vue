@@ -411,6 +411,9 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
   const codeEnd = content.indexOf(closingSeq, searchFrom)
   // If no matching closing run is found within this token stream, treat as mid-state.
   if (codeEnd === -1) {
+    // A final parse is authoritative: an unclosed backtick run is literal text.
+    if (state.options?.final)
+      return false
     // Mid-state handling: for single backtick, emit an inline_code node so
     // editors can style it while typing; for multi-backtick runs, keep it as
     // plain text to avoid over-eager code spans.
@@ -521,7 +524,7 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   const dollarIndex = (markerFlags & INLINE_TEXT_MARKER_DOLLAR) !== 0
     ? content.indexOf('$')
     : -1
-  if (dollarIndex !== -1 && dollarIndex === content.lastIndexOf('$') && content.endsWith('$'))
+  if (state.options?.final !== true && dollarIndex !== -1 && dollarIndex === content.lastIndexOf('$') && content.endsWith('$'))
     content = content.slice(0, -1)
 
   // 处理 undefined 结尾的问题

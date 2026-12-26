@@ -6,7 +6,7 @@ We support the latest published version and the `main` branch. Please update to 
 
 ## Reporting a vulnerability
 
-- Email: [simon_he@outlook.com](mailto:simon_he@outlook.com)
+- Email: [674949287@qq.com](mailto:674949287@qq.com)
 - Please include reproduction steps, affected version, and impact. If possible, attach a minimal repro (the test page can generate shareable links: https://markstream-vue.simonhe.me/test).
 - Do not open public issues for potential vulnerabilities until we coordinate a fix and disclosure timeline.
 

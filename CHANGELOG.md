@@ -1,3 +1,10 @@
+## [2.0.43](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.42...markstream-vue@2.0.43) (2026-12-26)
+
+### Fixes
+
+- Keep an unclosed inline code span literal in final parses, so a trailing backtick run is rendered as text instead of being dropped when the stream finishes. This release includes `stream-markdown-parser@1.2.41`. ([#891](https://github.com/Simon-He95/markstream-vue/pull/891))
+- Correct the unreachable security contact email in `SECURITY.md`.
+
 ## [2.0.41](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.40...markstream-vue@2.0.41) (2026-12-21)
 
 ### Fixes

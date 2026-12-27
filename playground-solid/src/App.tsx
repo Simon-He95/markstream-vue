@@ -79,6 +79,7 @@ export default function App() {
   function start() {
     setTimeline(false)
     shouldStick = true
+    messages.style.minHeight = ''
     stream.start()
   }
   function restore(next = source()) {
@@ -104,6 +105,8 @@ export default function App() {
     stream.content()
     if (stream.running())
       chase.schedule()
+    else
+      messages.style.minHeight = ''
   })
   window.__markstreamSolid = {
     update: (next) => {
@@ -121,7 +124,10 @@ export default function App() {
     const media = matchMedia('(max-width: 1023px)')
     const change = () => setCompact(media.matches)
     media.addEventListener('change', change)
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      // Keep the scroll range stable while a diff folds. New text fills the space below the message.
+      if (stream.running() && shouldStick)
+        messages.style.minHeight = `${entry.contentRect.height}px`
       if (stream.running() || stream.final())
         chase.schedule()
     })

@@ -131,6 +131,7 @@ export function RenderNode(props: NodeComponentProps): JSX.Element {
           fallback={(
             <Switch fallback={<RichNode {...props} />}>
               <Match when={builtin()}><Dynamic component={builtin()} {...props} /></Match>
+              <Match when={type() === 'label_open' || type() === 'label_close'}>{null}</Match>
               <Match when={type() === 'code_block'}>
                 <Show when={!props.context?.renderCodeBlocksAsPre} fallback={<PreCodeBlock {...props} node={props.node as any} />}>
                   <Switch fallback={<CodeBlockNode {...props} node={props.node as any} />}>

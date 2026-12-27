@@ -50,6 +50,7 @@ export function CodeBlockNode(input: SolidCodeBlockNodeProps): JSX.Element {
   let helpers: StreamDiffsRuntimeHelpers | undefined
   let appliedTheme: string | undefined
   let appliedFontSize: number | undefined
+  let highlighted: { lang: string, source: string } | undefined
   let disposed = false
   let version = 0
   let kind: boolean | undefined
@@ -192,6 +193,7 @@ export function CodeBlockNode(input: SolidCodeBlockNodeProps): JSX.Element {
       if (disposed || token !== version)
         return
       if (!helpers) {
+        highlighted = undefined
         helpers = runtime.createCodeBlockRuntime(runtimeOptions)
         kind = isDiff
         if (isDiff)
@@ -226,9 +228,18 @@ export function CodeBlockNode(input: SolidCodeBlockNodeProps): JSX.Element {
       }
       if (disposed || token !== version)
         return
-      const visuallyReady = await helpers.whenVisualReady?.()
-      if (!disposed && token === version && visuallyReady !== false) {
-        retainStreamingHeight()
+      // A newer chunk can arrive before the first highlight settles. Reuse that
+      // readiness for appends, but only reveal the editor with the latest code.
+      const streamingCode = isLoading && !isDiff
+      const append = streamingCode && highlighted?.lang === lang && source.startsWith(highlighted.source)
+      if (!append && await helpers.whenVisualReady?.() === false)
+        return
+      highlighted = streamingCode ? { lang, source } : undefined
+      if (!disposed && token === version) {
+        if (isDiff && !isLoading)
+          setStreamingHeight(0)
+        else
+          retainStreamingHeight()
         setError('')
         setReady(true)
         setResolved(true)

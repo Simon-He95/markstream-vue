@@ -2,7 +2,7 @@ import type { MarkdownRenderProps } from '../src'
 import { createEffect, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import MarkdownRender, { clearGlobalCustomComponents, setCustomComponents } from '../src'
+import MarkdownRender, { clearGlobalCustomComponents, renderMarkdownToHtml, setCustomComponents } from '../src'
 
 const runtime = vi.hoisted(() => ({
   createEditor: vi.fn(),
@@ -53,6 +53,15 @@ function semanticHtml(host: HTMLElement) {
   return clone.innerHTML.replace(/<!--.*?-->/gs, '')
 }
 describe('solid renderer streaming and restore', () => {
+  it('keeps task text inline without rendering empty label markers', () => {
+    const content = '- [ ] Star this repo\n- [x] **Fork** this repo'
+    const { host, update } = mount({ content: '- [ ] Star', final: false })
+    update({ content, final: true })
+    expect([...host.querySelectorAll('.checkbox-node')].map(node => node.getAttribute('aria-label'))).toEqual(['unchecked', 'checked'])
+    expect(host.querySelector('li strong')?.textContent).toBe('Fork')
+    expect(host.querySelector('li div')).toBeNull()
+    expect(renderMarkdownToHtml({ content, final: true })).not.toContain('markstream-nested-custom--label')
+  })
   it.each([1, 7, 64, 1024])('matches direct final rendering with chunk size %i', async (size) => {
     const direct = mount({ content: corpus, final: true, renderCodeBlocksAsPre: true })
     const streaming = mount({ content: '', final: false, renderCodeBlocksAsPre: true })

@@ -76,39 +76,18 @@ function stripLeakedOrderedListMarkerSuffix(token: MarkdownToken) {
   if (!Array.isArray(children) || children.length === 0)
     return
 
-  // Best-effort sync: drop trailing text/break tokens that likely correspond
-  // to the leaked marker and whitespace.
-  while (children.length) {
-    const last = children[children.length - 1]
-    if (!last) {
-      children.pop()
-      continue
-    }
-    if (last.type === 'softbreak' || last.type === 'hardbreak') {
-      children.pop()
-      continue
-    }
-    if (last.type === 'text') {
-      const lastContent = String(last.content ?? '')
-      if (/^[ \t\r\n\d.)]*$/.test(lastContent)) {
-        children.pop()
-        continue
-      }
-      const next = lastContent.replace(/[ \t\r\n\d.)]+$/g, '')
-      if (next !== lastContent) {
-        if (next)
-          last.content = next
-        else
-          children.pop()
-      }
-    }
-    break
-  }
+  // Sync: drop the text of the leaked marker and the break before it. Only that
+  // line: the one above is content, also when it ends with a number.
+  const last = children[children.length - 1]
+  if (last?.type === 'text' && /^[ \t\r\n\d.)]*$/.test(String(last.content ?? '')))
+    children.pop()
+  while (/^(?:soft|hard)break$/.test(children[children.length - 1]?.type ?? ''))
+    children.pop()
 }
 
-function needsListParagraphTokenPatch(token: MarkdownToken) {
+function needsListParagraphTokenPatch(token: MarkdownToken, final: boolean) {
   const rawContent = String(token.content ?? '')
-  return /[ \t\r\n]+$/.test(rawContent) || /\r?\n\s*\d+[.)]?\s*$/.test(rawContent)
+  return /[ \t\r\n]+$/.test(rawContent) || (!final && /\r?\n\s*\d+[.)]?\s*$/.test(rawContent))
 }
 
 export function parseList(
@@ -182,12 +161,13 @@ export function parseList(
         // Handle different block types inside list items
         if (tokens[k].type === 'paragraph_open') {
           const originalContentToken = tokens[k + 1]
-          const contentToken = needsListParagraphTokenPatch(originalContentToken)
+          const contentToken = needsListParagraphTokenPatch(originalContentToken, isFinal)
             ? cloneTokenWithMutableChildren(originalContentToken)
             : originalContentToken
           const preToken = tokens[k - 1]
           if (contentToken !== originalContentToken) {
-            stripLeakedOrderedListMarkerSuffix(contentToken)
+            if (!isFinal)
+              stripLeakedOrderedListMarkerSuffix(contentToken)
             trimInlineTokenTail(contentToken)
           }
           const paragraphRaw = String(contentToken.content ?? '')

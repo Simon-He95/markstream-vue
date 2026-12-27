@@ -551,9 +551,7 @@ function isParsedNodeLike(value: unknown): value is ParsedNode {
 }
 
 function hasNodeType(value: unknown): value is ParsedNode {
-  return typeof value === 'object'
-    && value !== null
-    && typeof (value as { type?: unknown }).type === 'string'
+  return typeof (value as { type?: unknown } | null | undefined)?.type === 'string'
 }
 
 function structuralFieldSignature(
@@ -1062,7 +1060,7 @@ function compareGenericCheapNodes(
 
     const prevVal = previousRecord[key]
     const nextVal = nextRecord[key]
-    if (key === 'children' && (prevVal !== null || nextVal !== null)) {
+    if (key === 'children' && (prevVal ?? nextVal)) {
       const childEq = compareNodeArrayIfSafe(prevVal, nextVal, depth)
       if (childEq !== true)
         return childEq

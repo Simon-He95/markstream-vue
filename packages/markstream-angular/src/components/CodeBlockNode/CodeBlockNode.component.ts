@@ -306,6 +306,7 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
   private runtimeOptions: Record<string, any> | null = null
   private createPromise: Promise<void> | null = null
   private syncPromise: Promise<void> | null = null
+  private syncRequested = false
   private editorKind: 'single' | 'diff' | null = null
   private editorStreamMode: boolean | null = null
   private lifecycleId = 0
@@ -616,6 +617,10 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
     this.applyInitialFontSize()
     if (!this.viewReady || (!runtimeChanged && !editorInputChanged))
       return
+    if (this.syncPromise) {
+      this.syncRequested = true
+      return
+    }
     void this.syncEditorState()
   }
 
@@ -836,7 +841,7 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
       await this.syncEditorState()
   }
 
-  private async syncEditorState() {
+  private async syncEditorState(): Promise<void> {
     if (this.destroyed || !this.viewReady)
       return
     if (this.collapsed || this.showLoadingPlaceholder) {
@@ -898,9 +903,14 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
       }
     })()
     const tracked = pending.finally(() => {
-      if (this.syncPromise === tracked)
-        this.syncPromise = null
+      if (this.syncPromise !== tracked)
+        return
+      this.syncPromise = null
       this.cdr.markForCheck()
+      if (this.syncRequested) {
+        this.syncRequested = false
+        return this.syncEditorState()
+      }
     })
     this.syncPromise = tracked
     return tracked
@@ -1259,6 +1269,7 @@ ${configuredUnsafeCSS}`.trim(),
   private disposeRuntimeHelpers() {
     this.lifecycleId += 1
     this.syncPromise = null
+    this.syncRequested = false
     this.cleanupEditor()
     this.helpers = null
     this.runtimeOptions = null

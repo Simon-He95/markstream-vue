@@ -44,6 +44,7 @@ describe('code block runtime generations', () => {
     component.ngOnChanges()
 
     const update = vi.fn()
+    const pendingSyncs: Promise<void>[] = []
     Object.assign(component, {
       cdr: { markForCheck: vi.fn() },
       editorHost: { nativeElement: host },
@@ -54,6 +55,7 @@ describe('code block runtime generations', () => {
       viewReady: true,
       applyEditorFontSize: vi.fn(),
       prepareEditorHandoff: vi.fn(async () => {
+        pendingSyncs.push(component.syncPromise)
         await handoff.promise
         return true
       }),
@@ -69,6 +71,9 @@ describe('code block runtime generations', () => {
     handoff.resolve()
     await pending
     expect(update).toHaveBeenCalledTimes(2)
+    expect(pendingSyncs).toHaveLength(2)
+    expect(pendingSyncs[1]).toBe(pendingSyncs[0])
+    expect(component.syncPromise).toBeNull()
     expect(update.mock.calls[1]).toEqual(diff ? ['old', 'const a = 12', 'javascript'] : ['const a = 12', 'javascript'])
   })
 

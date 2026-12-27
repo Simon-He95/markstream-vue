@@ -4,7 +4,7 @@ import { render } from 'solid-js/web'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MarkdownRender, { CodeBlockNode, HtmlPreviewFrame, PreCodeNode } from '../src'
 
-const state = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), cleanup: vi.fn(), options: vi.fn(), theme: vi.fn(), finalize: vi.fn(), available: true }))
+const state = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), cleanup: vi.fn(), options: vi.fn(), theme: vi.fn(), finalize: vi.fn(), visualReady: vi.fn(async () => true), available: true }))
 vi.mock('../src/optional/streamDiffs', () => ({ getStreamDiffsRuntime: async () => state.available
   ? { createCodeBlockRuntime: (options: any) => {
       state.options(options)
@@ -23,7 +23,7 @@ vi.mock('../src/optional/streamDiffs', () => ({ getStreamDiffsRuntime: async () 
         setTheme: state.theme,
         finalizeCode: state.finalize,
         getEditorView: () => ({ updateOptions: state.options }),
-        whenVisualReady: async () => true,
+        whenVisualReady: state.visualReady,
       }
     } }
   : null }))
@@ -139,6 +139,27 @@ describe('vue 3 code toolbar parity', () => {
     await vi.waitFor(() => expect(state.finalize).toHaveBeenCalled())
   })
 
+  it('reveals highlighted JavaScript when more code arrives during the first visual check', async () => {
+    let finish!: (ready: boolean) => void
+    state.visualReady.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      finish = resolve
+    }))
+    const node = { ...htmlNode, language: 'javascript:electron/main.js', raw: '```javascript:electron/main.js\nconst app', code: 'const app', loading: true }
+    const update = mount({ node })
+    await vi.waitFor(() => expect(state.visualReady).toHaveBeenCalledOnce())
+    expect(state.create).toHaveBeenCalledWith(expect.anything(), node.code, 'javascript')
+    expect(host.querySelector('.code-pre-fallback')).not.toBeNull()
+    const code = 'const app = require("electron")'
+    update({ node: { ...node, code } })
+    finish(true)
+    await vi.waitFor(() => expect(host.querySelector('.code-pre-fallback')).toBeNull())
+    expect(host.querySelector('.code-block-editor')?.textContent).toBe(code)
+    expect(state.visualReady).toHaveBeenCalledOnce()
+    update({ node: { ...node, code: `${code};` } })
+    await vi.waitFor(() => expect(state.visualReady).toHaveBeenCalledTimes(2))
+    update({ node: { ...node, code: `${code};`, loading: false } })
+    await vi.waitFor(() => expect(state.visualReady).toHaveBeenCalledTimes(3))
+  })
   it('delays non-streaming editors until final and finalizes their content', async () => {
     const update = mount({ node: { ...htmlNode, loading: true }, stream: false })
     await Promise.resolve()
@@ -163,6 +184,16 @@ describe('vue 3 code toolbar parity', () => {
     expect(body.style.minHeight).toBe('')
     update({ node: { ...htmlNode, code: 'replacement', loading: false } })
     expect(body.style.minHeight).toBe('')
+  })
+  it('releases the streaming height when the final diff folds unchanged lines', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ height: 268 } as DOMRect)
+    const node = { ...htmlNode, diff: true, originalCode: 'old', updatedCode: 'new', loading: true }
+    const update = mount({ node })
+    await vi.waitFor(() => expect(host.querySelector('.code-pre-fallback')).toBeNull())
+    const body = host.querySelector<HTMLElement>('.code-block-body')!
+    expect(body.style.minHeight).toBe('268px')
+    update({ node: { ...node, loading: false } })
+    await vi.waitFor(() => expect(body.style.minHeight).toBe(''))
   })
   it('shows line numbers and split/unified diffs without optional stream-diffs', async () => {
     state.available = false

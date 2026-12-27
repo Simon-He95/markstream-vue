@@ -275,6 +275,9 @@ function renderNodeToHtml(node: RenderableMarkdownNode | null | undefined, ctx: 
     case 'checkbox':
     case 'checkbox_input':
       return `<input type="checkbox" disabled${node.checked ? ' checked' : ''}>`
+    case 'label_open':
+    case 'label_close':
+      return ''
     case 'emoji':
       return escapeHtml(getString(node.raw || node.markup || node.content || node.name))
     case 'math_inline':

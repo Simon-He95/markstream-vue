@@ -516,7 +516,10 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   const markerFlags = content === rawContent
     ? rawMarkerFlags
     : getInlineTextMarkerFlags(content)
-  if (token.content === '<' || (content === '1' && state.tokens[state.index - 1]?.tag === 'br')) {
+  // While streaming, a lone `<` or a `1` that starts a line can still turn into a
+  // tag or an ordered list. In a final parse they are real characters.
+  if (state.options?.final !== true
+    && (token.content === '<' || (content === '1' && state.tokens[state.index - 1]?.tag === 'br'))) {
     state.index++
     return
   }
@@ -591,8 +594,10 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   if ((markerFlags & INLINE_TEXT_MARKER_OPEN_BRACKET) !== 0 && handleCheckboxLike(state, content))
     return
   const preToken = state.tokens[state.index - 1]
-  if (((markerFlags & INLINE_TEXT_MARKER_OPEN_BRACKET) !== 0 && content === '[' && !nextToken?.markup?.includes('*') && !hasEscapedMarkup(token, '\\['))
-    || ((markerFlags & INLINE_TEXT_MARKER_CLOSE_BRACKET) !== 0 && content === ']' && !preToken?.markup?.includes('*') && !hasEscapedMarkup(token, '\\]'))) {
+  // Same for a lone bracket: it can only be an unfinished link while streaming.
+  if (state.options?.final !== true
+    && (((markerFlags & INLINE_TEXT_MARKER_OPEN_BRACKET) !== 0 && content === '[' && !nextToken?.markup?.includes('*') && !hasEscapedMarkup(token, '\\['))
+      || ((markerFlags & INLINE_TEXT_MARKER_CLOSE_BRACKET) !== 0 && content === ']' && !preToken?.markup?.includes('*') && !hasEscapedMarkup(token, '\\]')))) {
     state.index++
     return
   }
@@ -628,6 +633,9 @@ function handleCheckboxLike(state: InlineParseState, content: string): boolean {
   const _content = content.slice(1)
   const w = _content.match(/[^\s\]]/)
   if (w === null) {
+    // `[` / `[ ]` without text: literal in a final parse, still typing otherwise.
+    if (state.options?.final === true)
+      return false
     state.index++
     return true
   }

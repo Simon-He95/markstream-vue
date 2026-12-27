@@ -1,4 +1,4 @@
-import type { AdmonitionNode, MarkdownToken, ParsedNode, ParseOptions, TextNode } from '../../types'
+import type { AdmonitionNode, MarkdownToken, ParsedNode, ParseOptions } from '../../types'
 import type { ParseInlineTokensFn } from '../inline-parsers/inline-parser-types'
 import { createLinkifyDemotionContextTracker } from '../linkifyHeuristics'
 import { applyNodeSourceMap } from '../node-source-map'
@@ -27,6 +27,15 @@ function parseContainerInfo(info: string) {
 
   const title = firstWhitespace === -1 ? '' : rest.slice(firstWhitespace).trim()
   return { kind: rawKind, title }
+}
+
+// While the closing `:::` is still being typed, its colons are the last line of the paragraph.
+function endsWithClosingMarker(children: MarkdownToken[]) {
+  const last = children[children.length - 1]
+  if (last?.type !== 'text' || !/^:+$/.test(String(last.content ?? '')))
+    return false
+  const previous = children[children.length - 2]
+  return !previous || previous.type === 'softbreak' || previous.type === 'hardbreak'
 }
 
 export function parseContainer(
@@ -85,18 +94,10 @@ export function parseContainer(
       const contentToken = tokens[j + 1]
       if (contentToken) {
         const childrenArr = (contentToken.children as MarkdownToken[]) || []
-        let i = -1
-        for (let k = childrenArr.length - 1; k >= 0; k--) {
-          const t = childrenArr[k] as TextNode
-          if (t.type === 'text' && /:+/.test(t.content)) {
-            i = k
-            break
-          }
-        }
-        const _children = i !== -1 ? childrenArr.slice(0, i) : childrenArr
+        const _children = endsWithClosingMarker(childrenArr) ? childrenArr.slice(0, -1) : childrenArr
         const paragraphNode = {
           type: 'paragraph',
-          children: parseInlineTokens(_children || [], undefined, undefined, linkifyContext.options()),
+          children: parseInlineTokens(_children, undefined, undefined, linkifyContext.options()),
           raw: String(contentToken.content ?? '').replace(/\n:+$/, '').replace(/\n\s*:::\s*$/, ''),
         } as ParsedNode
         if (options?.includeSourceMap)

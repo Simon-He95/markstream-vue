@@ -2117,8 +2117,60 @@ stable tail
     scope.stop()
   })
 
+  it('preserves unchanged task items while appending to a growing task list', () => {
+    const content = ref('- [x] **first** task\n- [ ] second task\n  - [ ] nested task\n- [ ] third')
+    const { scope, state } = createParsingState(content)
+    const before = (state.parsedNodes.value[0] as any).items.slice()
+    content.value += ' grows\n- [x] fourth'
+    const after = (state.parsedNodes.value[0] as any).items
+    expect(after).toHaveLength(4)
+    expect(after[0]).toBe(before[0])
+    expect(after[1]).toBe(before[1])
+    expect(after[2]).not.toBe(before[2])
+    expect(after[2].raw).toContain('grows')
+    scope.stop()
+  })
+
+  it('does not reuse a task item when only its label attrs change', () => {
+    let attrValue = 'first'
+    const content = ref('- [ ] task')
+    const { scope, state } = createParsingState(content, ref(false), {
+      parseOptions: { streamParse: false },
+      customMarkdownIt: (md: any) => {
+        if (md.__testDynamicLabelInstalled)
+          return md
+
+        md.__testDynamicLabelInstalled = true
+        md.core.ruler.push('test_dynamic_label', (parserState: any) => {
+          for (const token of parserState.tokens ?? []) {
+            for (const child of token.children ?? []) {
+              if (child.type === 'label_open')
+                setTokenAttr(child, 'data-state', attrValue)
+            }
+          }
+        })
+        return md
+      },
+    })
+    const label = () => paragraphChildren((state.parsedNodes.value[0] as any).items[0].children[0])
+      .find(child => child.type === 'label_open') as any
+    const firstList = state.parsedNodes.value[0]
+    expect(label().attrs).toContainEqual(['data-state', 'first'])
+
+    attrValue = 'second'
+    content.value += '\n\nAppended paragraph.'
+    expect(state.parsedNodes.value[0]).not.toBe(firstList)
+    expect(label().attrs).toContainEqual(['data-state', 'second'])
+
+    const secondList = state.parsedNodes.value[0]
+    content.value += ' More.'
+    expect(state.parsedNodes.value[0]).toBe(secondList)
+    scope.stop()
+  })
+
   it.each([
     '- **first** item\n- second with [link](https://example.com)\n  - nested `code`\n\n  extra paragraph\n- last',
+    '- [x] **first** task\n- [ ] second with `code`\n  1. [ ] nested\n- plain\n- [X] last',
     '| Name | Value |\n| --- | --- |\n| A | **one** |\n| B | [two](https://example.com) |',
     '> **first** paragraph\n>\n> second _paragraph_\n>\n> - list one\n> - list two',
     '- [reference][target]\n- second\n\n[target]: https://example.com "title"',

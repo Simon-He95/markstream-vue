@@ -170,13 +170,13 @@ export function applyFixLinkTokens(md: MarkdownIt) {
   // so downstream code receives corrected token arrays during the same
   // parsing pass.
   md.core.ruler.after('inline', 'fix_link_tokens', (state: unknown) => {
-    const s = state as unknown as { tokens?: MarkdownToken[] }
+    const s = state as unknown as { tokens?: MarkdownToken[], env?: { __markstreamFinal?: boolean } }
     const toks = s.tokens ?? []
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i]
       if (t && t.type === 'inline' && Array.isArray(t.children)) {
         try {
-          t.children = fixLinkToken(t.children, typeof t.content === 'string' ? t.content : undefined)
+          t.children = fixLinkToken(t.children, typeof t.content === 'string' ? t.content : undefined, s.env?.__markstreamFinal === true)
         }
         catch (e) {
           // Swallow errors to avoid breaking parsing; keep original children
@@ -190,7 +190,7 @@ export function applyFixLinkTokens(md: MarkdownIt) {
   })
 }
 
-function fixLinkToken(tokens: MarkdownToken[], raw?: string): MarkdownToken[] {
+function fixLinkToken(tokens: MarkdownToken[], raw: string | undefined, final: boolean): MarkdownToken[] {
   // Need at least `link_open + text + link_close` for linkify/autolink fixes.
   // Keep this low to allow fixing `<https://...！suffix>` cases where inline children length is 3.
   if (tokens.length < 3)
@@ -594,7 +594,9 @@ function fixLinkToken(tokens: MarkdownToken[], raw?: string): MarkdownToken[] {
         pushEmOpen(replacerTokens, type)
       }
 
-      if (curToken.markup !== 'linkify' && tokens[i + 1].type === 'text' && tokens[i + 1]?.content?.startsWith('](')) {
+      // In `[[label](inner)](outer)` the outer brackets are literal. Keep the
+      // closing bracket and everything after it when finalizing the inner link.
+      if (curToken.markup !== 'linkify' && tokens[i + 1]?.content?.startsWith('](') && !(final && !curToken.markup && beforeText.endsWith('['))) {
         count += 1
         for (let j = i + 1; j < tokens.length; j++) {
           const type = emphasisMatch ? emphasisMatch[1].length : tokens[i - 3].markup!.length

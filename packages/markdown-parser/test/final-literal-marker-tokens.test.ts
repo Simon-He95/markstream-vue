@@ -56,6 +56,16 @@ describe('literal marker-only text tokens survive a final parse', () => {
     expect(paragraphText('- [ ]')).toBe('[ ]')
   })
 
+  it('keeps both outer brackets and the text after an inner link', () => {
+    const source = '[[hello](inner)](outer) **next**'
+    expect(parse(source)[0].children).toMatchObject([
+      { type: 'text', content: '[' },
+      { type: 'link', href: 'inner', text: 'hello' },
+      { type: 'text', content: '](outer) ' },
+      { type: 'strong', children: [{ type: 'text', content: 'next' }] },
+    ])
+  })
+
   it('keeps a lone less-than sign', () => {
     expect(paragraphText('`a`<`b`')).toBe('a<b')
     expect(paragraphText('<**b**')).toBe('<b')

@@ -550,6 +550,10 @@ export function recoverOuterImageLinkMidStateFromText(state: InlineParseState, c
     }
     : null
 
+  // A complete explicit link inside literal brackets is not an image label.
+  if (state.options.final && !previousLink && previous.type === 'link' && 'markup' in previous && previous.markup === '')
+    return false
+
   const imageNode = previousLink
     ? previousLink.children[0] as ParsedNode & { alt?: string, raw?: string }
     : state.result.pop() as ParsedNode & { alt?: string, raw?: string }

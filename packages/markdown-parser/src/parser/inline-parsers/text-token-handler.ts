@@ -639,13 +639,19 @@ function handleCheckboxLike(state: InlineParseState, content: string): boolean {
     state.index++
     return true
   }
-  // If the first non-space/']' char is x/X treat as a checkbox input
-  if (w && /x/i.test(w[0])) {
-    const checked = w[0] === 'x' || w[0] === 'X'
+  // The task-checkbox plugin already handles `[x] text` in one text token. What is
+  // left is a `[x]` token that ends its line or is followed by whitespace, and `[x`
+  // while it is being typed. Longer content is item text, e.g. `[X-ray] scan`.
+  const nextToken = state.tokens[state.index + 1]
+  const isTyping = !nextToken && state.options?.final !== true
+  const isMarkerEnd = !nextToken
+    || nextToken.tag === 'br'
+    || (nextToken.type === 'text' && /^\s/.test(String(nextToken.content ?? '')))
+  if (state.index === 0 && isMarkerEnd && (isTyping ? /^\[x\]?$/i : /^\[x\]$/i).test(content)) {
     state.pushParsed({
       type: 'checkbox_input',
-      checked,
-      raw: checked ? '[x]' : '[ ]',
+      checked: true,
+      raw: '[x]',
     } as ParsedNode)
     state.index++
     return true

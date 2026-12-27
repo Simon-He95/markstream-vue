@@ -441,7 +441,7 @@ function scanHtmlTag(content: string, start: number, tagSet: Set<string>): Scann
   }
 }
 
-function findFirstIncompleteTag(content: string, tagSet: Set<string>) {
+function findFirstIncompleteTag(content: string, tagSet: Set<string>, next?: MarkdownToken) {
   let first:
     | { index: number, tag: string, closing: boolean }
     | null = null
@@ -455,6 +455,12 @@ function findFirstIncompleteTag(content: string, tagSet: Set<string>) {
     first = { index: candidate.index, tag: candidate.tag, closing: candidate.closing }
     break
   }
+
+  // Before another inline token a bare "<" is a comparison (`a < **b**`), except
+  // before the URL of an autolink that is still being typed. The `label_close` of
+  // a task list item is the end of its text.
+  if (next && next.type !== 'label_close' && !(next.type === 'link_open' && content.endsWith('<')))
+    return first
 
   // Also swallow bare "<" or "</" at the end while typing.
   const bareClose = /<\/\s*$/.exec(content)
@@ -590,6 +596,7 @@ function fixStreamingHtmlInlineChildren(
     fromText: boolean
   } | null = null
   let pendingAtEnd: string | null = null
+  let nextChild: MarkdownToken | undefined
 
   function createTextToken(text: string, baseToken?: MarkdownToken) {
     if (baseToken)
@@ -665,7 +672,7 @@ function fixStreamingHtmlInlineChildren(
   function processTextChunk(chunk: string, baseToken?: MarkdownToken) {
     if (!chunk)
       return
-    const match = allowIncompleteTags ? findFirstIncompleteTag(chunk, tagSet) : null
+    const match = allowIncompleteTags ? findFirstIncompleteTag(chunk, tagSet, nextChild) : null
     if (!match) {
       splitCompleteHtmlFromText(chunk, baseToken)
       return
@@ -684,7 +691,9 @@ function fixStreamingHtmlInlineChildren(
     pendingAtEnd = pending.buffer
   }
 
-  for (const child of children) {
+  for (let index = 0; index < children.length; index++) {
+    const child = children[index]
+    nextChild = children[index + 1]
     if (pending) {
       pending.buffer += tokenToRaw(child)
       pending.tokens.push(child)

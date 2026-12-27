@@ -47,6 +47,37 @@ describe('issue #807 comparison operators are not HTML tags', () => {
     }
   })
 
+  it.each([
+    'When `left` < `right`, go on',
+    'if n < **10** then *stop*',
+    'for i<`n` do',
+    'see < https://example.com now',
+    'a <\nb',
+    '| `a` < `b` | yes |\n|---|---|\n| `c` < $d$ | no |',
+  ])('keeps the text after a comparison with inline content while streaming: %s', (markdown) => {
+    const final = parseMarkdownToStructure(markdown, getMarkdown(), { final: true })
+    expect(JSON.stringify(final)).toContain('<')
+    expect(parseMarkdownToStructure(markdown, getMarkdown(), { final: false })).toEqual(final)
+  })
+
+  it('shows the text after a comparison through every split of a stream', () => {
+    const md = getMarkdown('comparison-stream')
+    const options = { streamParse: true, reuseStableTopLevelNodes: true }
+    const source = 'When `left` < `right`, go on'
+    for (let end = 1; end < source.length; end++) {
+      const nodes = parseMarkdownToStructure(source.slice(0, end), md, { ...options, final: false })
+      if (end > source.indexOf('`right`'))
+        expect(textOf(nodes[0])).toContain(' < ')
+    }
+    const final = parseMarkdownToStructure(source, md, { ...options, final: true })
+    expect(final).toEqual(parseMarkdownToStructure(source, getMarkdown('comparison-closed'), { final: true }))
+  })
+
+  it.each(['- [x] press <', 'see <https://example.com'])('still hides a `<` that is being typed: %s', (markdown) => {
+    const [node] = parseMarkdownToStructure(markdown, getMarkdown(), { final: false }) as any[]
+    expect(textOf(node.items?.[0] ?? node)).not.toContain('<')
+  })
+
   it('still hides a typed tag prefix that has no tag boundary yet', () => {
     const nodes = parseMarkdownToStructure('see <fo', getMarkdown(), { final: false })
     expect(textOf(nodes[0])).toBe('see')

@@ -5,7 +5,11 @@ export function applyFixListItem(md: MarkdownIt) {
   // Normalize list-item related inline tokens after inline tokenization
   // so downstream parsers see corrected children.
   md.core.ruler.after('inline', 'fix_list_item_tokens', (state: unknown) => {
-    const s = state as unknown as { tokens?: MarkdownToken[] }
+    const s = state as unknown as { tokens?: MarkdownToken[], env?: { __markstreamFinal?: boolean } }
+    // A trailing `12.` line can be the start of a list item only while more input
+    // can follow. In a final parse it is text.
+    if (s.env?.__markstreamFinal === true)
+      return
     const toks = s.tokens ?? []
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i]

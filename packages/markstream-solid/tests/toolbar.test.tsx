@@ -155,8 +155,10 @@ describe('vue 3 code toolbar parity', () => {
     await vi.waitFor(() => expect(host.querySelector('.code-pre-fallback')).toBeNull())
     expect(host.querySelector('.code-block-editor')?.textContent).toBe(code)
     expect(state.visualReady).toHaveBeenCalledOnce()
-    update({ node: { ...node, code, loading: false } })
+    update({ node: { ...node, code: `${code};` } })
     await vi.waitFor(() => expect(state.visualReady).toHaveBeenCalledTimes(2))
+    update({ node: { ...node, code: `${code};`, loading: false } })
+    await vi.waitFor(() => expect(state.visualReady).toHaveBeenCalledTimes(3))
   })
   it('delays non-streaming editors until final and finalizes their content', async () => {
     const update = mount({ node: { ...htmlNode, loading: true }, stream: false })

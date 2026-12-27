@@ -50,7 +50,7 @@ export function CodeBlockNode(input: SolidCodeBlockNodeProps): JSX.Element {
   let helpers: StreamDiffsRuntimeHelpers | undefined
   let appliedTheme: string | undefined
   let appliedFontSize: number | undefined
-  let highlighted: { lang: string, source: string } | undefined
+  let pendingHighlight: { lang: string, source: string } | undefined
   let disposed = false
   let version = 0
   let kind: boolean | undefined
@@ -193,7 +193,7 @@ export function CodeBlockNode(input: SolidCodeBlockNodeProps): JSX.Element {
       if (disposed || token !== version)
         return
       if (!helpers) {
-        highlighted = undefined
+        pendingHighlight = undefined
         helpers = runtime.createCodeBlockRuntime(runtimeOptions)
         kind = isDiff
         if (isDiff)
@@ -228,13 +228,14 @@ export function CodeBlockNode(input: SolidCodeBlockNodeProps): JSX.Element {
       }
       if (disposed || token !== version)
         return
-      // A newer chunk can arrive before the first highlight settles. Reuse that
-      // readiness for appends, but only reveal the editor with the latest code.
-      const streamingCode = isLoading && !isDiff
-      const append = streamingCode && highlighted?.lang === lang && source.startsWith(highlighted.source)
-      if (!append && await helpers.whenVisualReady?.() === false)
+      // Reuse a superseded first highlight only for the handoff. Later updates
+      // still wait for the editor so fast chunks coalesce while it renders.
+      const handoff = pendingHighlight && isLoading && !isDiff && pendingHighlight.lang === lang && source.startsWith(pendingHighlight.source)
+      pendingHighlight = undefined
+      if (!handoff && await helpers.whenVisualReady?.() === false)
         return
-      highlighted = streamingCode ? { lang, source } : undefined
+      if (!disposed && token !== version && isLoading && !isDiff && !ready())
+        pendingHighlight = { lang, source }
       if (!disposed && token === version) {
         if (isDiff && !isLoading)
           setStreamingHeight(0)

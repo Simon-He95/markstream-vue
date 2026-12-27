@@ -34,6 +34,49 @@ function createHelpers(createEditor: () => Promise<void>) {
 }
 
 describe('code block runtime generations', () => {
+  it.each([false, true])('flushes only the latest Angular input received during editor handoff (diff=%s)', async (diff) => {
+    const handoff = deferred()
+    const component = Object.create(CodeBlockNodeComponent.prototype) as any
+    const host = document.createElement('div')
+    host.append(document.createElement('diffs-container'))
+    component.node = { type: 'code_block', language: 'javascript', code: 'const a', originalCode: 'old', diff, loading: true }
+    component.applyInitialFontSize = vi.fn()
+    component.ngOnChanges()
+
+    const update = vi.fn()
+    const pendingSyncs: Promise<void>[] = []
+    Object.assign(component, {
+      cdr: { markForCheck: vi.fn() },
+      editorHost: { nativeElement: host },
+      editorKind: diff ? 'diff' : 'single',
+      editorStreamMode: false,
+      helpers: { updateCode: update, updateDiff: update, createDiffEditor: vi.fn() },
+      lifecycleId: 1,
+      viewReady: true,
+      applyEditorFontSize: vi.fn(),
+      prepareEditorHandoff: vi.fn(async () => {
+        pendingSyncs.push(component.syncPromise)
+        await handoff.promise
+        return true
+      }),
+      scheduleDeferredHeightSync: vi.fn(),
+    })
+    const pending = component.syncEditorState()
+    await vi.waitFor(() => expect(component.prepareEditorHandoff).toHaveBeenCalledOnce())
+    for (const code of ['const a =', 'const a = 1', 'const a = 12']) {
+      component.node = { ...component.node, code, loading: code !== 'const a = 12' }
+      component.ngOnChanges()
+    }
+    expect(update).toHaveBeenCalledOnce()
+    handoff.resolve()
+    await pending
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(pendingSyncs).toHaveLength(2)
+    expect(pendingSyncs[1]).toBe(pendingSyncs[0])
+    expect(component.syncPromise).toBeNull()
+    expect(update.mock.calls[1]).toEqual(diff ? ['old', 'const a = 12', 'javascript'] : ['const a = 12', 'javascript'])
+  })
+
   it('ignores a stale Angular editor rejection while a replacement generation is pending', async () => {
     const first = deferred()
     const second = deferred()

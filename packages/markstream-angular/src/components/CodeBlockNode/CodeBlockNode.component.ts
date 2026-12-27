@@ -306,6 +306,7 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
   private runtimeOptions: Record<string, any> | null = null
   private createPromise: Promise<void> | null = null
   private syncPromise: Promise<void> | null = null
+  private syncRequested = false
   private editorKind: 'single' | 'diff' | null = null
   private editorStreamMode: boolean | null = null
   private lifecycleId = 0
@@ -836,7 +837,29 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
       await this.syncEditorState()
   }
 
-  private async syncEditorState() {
+  private syncEditorState(): Promise<void> {
+    this.syncRequested = true
+    if (this.syncPromise)
+      return this.syncPromise
+
+    // Keep one promise for the whole burst, even when every render receives more input.
+    const tracked = Promise.resolve().then(async () => {
+      try {
+        while (this.syncPromise === tracked && this.syncRequested) {
+          this.syncRequested = false
+          await this.syncEditorOnce()
+        }
+      }
+      finally {
+        if (this.syncPromise === tracked)
+          this.syncPromise = null
+      }
+    })
+    this.syncPromise = tracked
+    return tracked
+  }
+
+  private async syncEditorOnce() {
     if (this.destroyed || !this.viewReady)
       return
     if (this.collapsed || this.showLoadingPlaceholder) {
@@ -845,7 +868,10 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
       return
     }
 
+    const generation = this.lifecycleId
     await this.ensureHelpers()
+    if (generation !== this.lifecycleId)
+      return
     if (this.destroyed || this.useFallback || !this.helpers) {
       this.cdr.markForCheck()
       return
@@ -857,53 +883,45 @@ export class CodeBlockNodeComponent implements AfterViewInit, OnChanges, OnDestr
       return
     }
 
-    if (this.syncPromise)
-      return this.syncPromise
-
     const activeHelpers = this.helpers
     let operationId = this.lifecycleId
-    const pending = (async () => {
-      try {
-        const desiredKind = this.isDiff && typeof activeHelpers.createDiffEditor === 'function' ? 'diff' : 'single'
-        const desiredStreamMode = false
-        if (
-          this.editorKind !== desiredKind
-          || this.editorStreamMode !== desiredStreamMode
-          || !this.hasRenderedEditorDom(desiredKind)
-        ) {
-          operationId += 1
-          await this.recreateEditor(desiredKind, desiredStreamMode)
-        }
-        else {
-          await this.updateEditor()
-        }
-        if (this.destroyed || this.lifecycleId !== operationId || this.helpers !== activeHelpers)
-          return
-        await Promise.resolve(activeHelpers.setTheme?.(this.resolvedIsDark ? this.resolvedDarkTheme : this.resolvedLightTheme))
-        if (this.destroyed || this.lifecycleId !== operationId || this.helpers !== activeHelpers)
-          return
-        this.applyEditorFontSize()
-        const creationId = this.lifecycleId
-        if (!await this.prepareEditorHandoff(desiredKind, creationId))
-          return
-        this.editorReady = true
-        this.scheduleDeferredHeightSync()
+    try {
+      const desiredKind = this.isDiff && typeof activeHelpers.createDiffEditor === 'function' ? 'diff' : 'single'
+      const desiredStreamMode = false
+      if (
+        this.editorKind !== desiredKind
+        || this.editorStreamMode !== desiredStreamMode
+        || !this.hasRenderedEditorDom(desiredKind)
+      ) {
+        operationId += 1
+        await this.recreateEditor(desiredKind, desiredStreamMode)
       }
-      catch {
-        if (!this.destroyed && this.lifecycleId === operationId && this.helpers === activeHelpers) {
-          this.useFallback = true
-          this.editorReady = false
-          this.cleanupEditor()
-        }
+      else {
+        await this.updateEditor()
       }
-    })()
-    const tracked = pending.finally(() => {
-      if (this.syncPromise === tracked)
-        this.syncPromise = null
-      this.cdr.markForCheck()
-    })
-    this.syncPromise = tracked
-    return tracked
+      if (this.destroyed || this.lifecycleId !== operationId || this.helpers !== activeHelpers)
+        return
+      await Promise.resolve(activeHelpers.setTheme?.(this.resolvedIsDark ? this.resolvedDarkTheme : this.resolvedLightTheme))
+      if (this.destroyed || this.lifecycleId !== operationId || this.helpers !== activeHelpers)
+        return
+      this.applyEditorFontSize()
+      const creationId = this.lifecycleId
+      if (!await this.prepareEditorHandoff(desiredKind, creationId))
+        return
+      this.editorReady = true
+      this.scheduleDeferredHeightSync()
+    }
+    catch {
+      if (!this.destroyed && this.lifecycleId === operationId && this.helpers === activeHelpers) {
+        this.useFallback = true
+        this.editorReady = false
+        this.cleanupEditor()
+      }
+    }
+    finally {
+      if (!this.destroyed && this.helpers === activeHelpers && this.lifecycleId === operationId)
+        this.cdr.markForCheck()
+    }
   }
 
   private async ensureHelpers() {
@@ -1259,6 +1277,7 @@ ${configuredUnsafeCSS}`.trim(),
   private disposeRuntimeHelpers() {
     this.lifecycleId += 1
     this.syncPromise = null
+    this.syncRequested = false
     this.cleanupEditor()
     this.helpers = null
     this.runtimeOptions = null

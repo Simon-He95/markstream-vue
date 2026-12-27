@@ -502,7 +502,7 @@ export function handleTextToken(state: InlineParseState, token: MarkdownToken) {
 
 function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): string | undefined {
   // 合并连续的 text 节点
-  const rawContent = String(token.content ?? '')
+  let rawContent = String(token.content ?? '')
   const rawMarkerFlags = getInlineTextMarkerFlags(rawContent)
   const rawHasBackslash = (rawMarkerFlags & INLINE_TEXT_MARKER_BACKSLASH) !== 0
   const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1 && rawHasBackslash && typeof state.raw === 'string'
@@ -516,6 +516,15 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   const markerFlags = content === rawContent
     ? rawMarkerFlags
     : getInlineTextMarkerFlags(content)
+  // The task plugin accepts space and NBSP only. Keep the original token for
+  // escape handling when the marker and its tab-separated label share a token.
+  if ((markerFlags & INLINE_TEXT_MARKER_OPEN_BRACKET) !== 0
+    && state.index === 0 && state.pPreToken?.type === 'list_item_open' && isCurrentStreamToken(state, token)
+    && /^\[x\]\s/i.test(rawContent) && state.raw?.startsWith(rawContent.slice(0, 4))) {
+    state.pushParsed({ type: 'checkbox_input', checked: true, raw: '[x]' })
+    rawContent = rawContent.slice(3)
+    content = content.slice(3)
+  }
   // While streaming, a lone `<` or a `1` that starts a line can still turn into a
   // tag or an ordered list. In a final parse they are real characters.
   if (state.options?.final !== true
@@ -639,7 +648,7 @@ function handleCheckboxLike(state: InlineParseState, content: string): boolean {
     state.index++
     return true
   }
-  // The task-checkbox plugin already handles `[x] text` in one text token. What is
+  // Markers with a label in the same text token are handled above. What is
   // left is a `[x]` token that ends its line or is followed by whitespace, and `[x`
   // while it is being typed. Longer content is item text, e.g. `[X-ray] scan`.
   const nextToken = state.tokens[state.index + 1]

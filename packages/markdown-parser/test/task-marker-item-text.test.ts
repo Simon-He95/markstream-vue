@@ -62,6 +62,13 @@ describe('real task markers still become checkboxes', () => {
     }
   })
 
+  it.each([true, false])('keeps checked tasks and their tab-separated labels (final: %s)', (final) => {
+    expect(itemText('- [x]\tdone', final)).toBe('☑\tdone')
+    expect(itemText('1. [X]\t**done**', final)).toBe('☑\tdone')
+    expect(itemText('- [x]\t\\*done\\*', final)).toBe('☑\t*done*')
+    expect(itemText('- \\[x]\tdone', final)).toBe('[x]\tdone')
+  })
+
   it('previews a checked marker while it is being typed', () => {
     expect(itemText('- [x', false)).toBe('☑')
     expect(itemText('- [X', false)).toBe('☑')

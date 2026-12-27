@@ -550,6 +550,12 @@ function isParsedNodeLike(value: unknown): value is ParsedNode {
     && typeof (value as { raw?: unknown }).raw === 'string'
 }
 
+function hasNodeType(value: unknown): value is ParsedNode {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as { type?: unknown }).type === 'string'
+}
+
 function structuralFieldSignature(
   value: unknown,
   seen = new WeakMap<object, string>(),
@@ -932,7 +938,9 @@ function compareNodeArrayIfSafe(
     const nextChild = next[i]
     if (prevChild === nextChild)
       continue
-    if (!isParsedNodeLike(prevChild) || !isParsedNodeLike(nextChild))
+    // Inline tokens the parser passes through, such as the `label_open` of a
+    // task item, have no `raw`. The comparison below still checks every field.
+    if (!hasNodeType(prevChild) || !hasNodeType(nextChild))
       return null
     const eq = compareCheapParsedNodesIfSafe(prevChild, nextChild, depth + 1)
     if (eq !== true)
@@ -1054,7 +1062,7 @@ function compareGenericCheapNodes(
 
     const prevVal = previousRecord[key]
     const nextVal = nextRecord[key]
-    if (key === 'children') {
+    if (key === 'children' && (prevVal !== null || nextVal !== null)) {
       const childEq = compareNodeArrayIfSafe(prevVal, nextVal, depth)
       if (childEq !== true)
         return childEq

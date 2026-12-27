@@ -350,6 +350,40 @@ describe('100x inline, list, table, and code-block stability', () => {
   })
 
   describe('listNode & TableNode settled v-memo stability', () => {
+    it('updates only the task item that changed while a task list streams', async () => {
+      const updatedItems: string[] = []
+      const wrapper = mount(MarkdownRender, {
+        props: { content: '- [x] first\n- [ ] second\n- [ ] third', final: false, smoothStreaming: false },
+        global: {
+          mixins: [{
+            updated(this: any) {
+              if (this.$el?.matches?.('li.list-item'))
+                updatedItems.push(this.$el.textContent.trim())
+            },
+          }],
+        },
+      })
+
+      try {
+        await flushAll()
+        updatedItems.length = 0
+        await wrapper.setProps({ content: '- [x] first\n- [ ] second\n- [ ] third grows' })
+        await flushAll()
+
+        expect(updatedItems).toEqual(['third grows'])
+        expect(wrapper.findAll('li').map(item => item.text())).toEqual(['first', 'second', 'third grows'])
+
+        // Checking a box in the middle has to reach the screen.
+        await wrapper.setProps({ content: '- [x] first\n- [x] second\n- [ ] third grows' })
+        await flushAll()
+        expect(wrapper.findAll('.checkbox-node').map(box => box.attributes('aria-label')))
+          .toEqual(['checked', 'checked', 'unchecked'])
+      }
+      finally {
+        wrapper.unmount()
+      }
+    })
+
     it('skips diffing settled ListNode items while preserving DOM identity and reactive prop updates', async () => {
       const customId = 'list-memo-stability-test'
       const updatedKeys: string[] = []

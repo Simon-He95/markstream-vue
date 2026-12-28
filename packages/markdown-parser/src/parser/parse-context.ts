@@ -11,6 +11,8 @@ export interface ParseContext extends ParseOptions {
   detailsFragmentDepth?: number
   disableStreamParse: boolean
   disableStructuredReuse: boolean
+  /** Whether the source of this inline run has four or more asterisks in a row, as in `PIN: ****`. */
+  hasAsteriskMask?: boolean
   insideStrong: boolean
   isFragment: boolean
   linkifyDemotionContext?: LinkifyDemotionContext
@@ -50,6 +52,13 @@ export function createParseContext(
 
 export function ensureParseContext(options?: ParseOptions): ParseContext {
   return isParseContext(options) ? options : createParseContext(options)
+}
+
+/** Note in the context whether `source`, the source of an inline run, contains a mask. */
+export function withAsteriskMask(options: ParseOptions | undefined, source: string): ParseContext {
+  const context = ensureParseContext(options)
+  const hasAsteriskMask = source.includes('****')
+  return hasAsteriskMask === !!context.hasAsteriskMask ? context : { ...context, hasAsteriskMask }
 }
 
 export function createChildParseContext(

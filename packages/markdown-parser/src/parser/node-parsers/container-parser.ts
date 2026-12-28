@@ -2,6 +2,7 @@ import type { AdmonitionNode, MarkdownToken, ParsedNode, ParseOptions } from '..
 import type { ParseInlineTokensFn } from '../inline-parsers/inline-parser-types'
 import { createLinkifyDemotionContextTracker } from '../linkifyHeuristics'
 import { applyNodeSourceMap } from '../node-source-map'
+import { withAsteriskMask } from '../parse-context'
 import { parseBasicBlockToken } from './block-token-parser'
 import { parseBlockquote } from './blockquote-parser'
 import { parseList } from './list-parser'
@@ -97,7 +98,7 @@ export function parseContainer(
         const _children = endsWithClosingMarker(childrenArr) ? childrenArr.slice(0, -1) : childrenArr
         const paragraphNode = {
           type: 'paragraph',
-          children: parseInlineTokens(_children, undefined, undefined, linkifyContext.options()),
+          children: parseInlineTokens(_children, undefined, undefined, withAsteriskMask(linkifyContext.options(), String(contentToken.content ?? ''))),
           raw: String(contentToken.content ?? '').replace(/\n:+$/, '').replace(/\n\s*:::\s*$/, ''),
         } as ParsedNode
         if (options?.includeSourceMap)

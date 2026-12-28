@@ -12,6 +12,8 @@ export interface InlineParseState {
   readonly parseInlineTokens: ParseInlineTokensFn
   readonly pPreToken?: MarkdownToken
   readonly raw?: string
+  /** Unescaped asterisks in `raw`, counted on first use. */
+  rawAsteriskCount?: number
   readonly requireClosingStrong?: boolean
   readonly result: ParsedNode[]
   tokens: MarkdownToken[]

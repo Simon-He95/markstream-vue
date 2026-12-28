@@ -7,7 +7,7 @@ import { extendHtmlBlockCloseToLineEnding } from '../html/source-scanner'
 import { parseFenceToken } from '../inline-parsers/fence-parser'
 import { createLinkifyDemotionContextTracker } from '../linkifyHeuristics'
 import { applyNodeSourceMap, applyNodeSourceMapRange, createSourceMapFromOffsets } from '../node-source-map'
-import { isParseContext } from '../parse-context'
+import { isParseContext, withAsteriskMask } from '../parse-context'
 import { parseBlockquote } from './blockquote-parser'
 import { parseCodeBlock } from './code-block-parser'
 import { parseDefinitionList } from './definition-list-parser'
@@ -109,7 +109,7 @@ function parseVmrContainer(
         const childrenArr = (contentToken.children as MarkdownToken[]) || []
         const paragraphNode = {
           type: 'paragraph',
-          children: parseInlineTokens(childrenArr || [], undefined, undefined, linkifyContext.options()),
+          children: parseInlineTokens(childrenArr || [], undefined, undefined, withAsteriskMask(linkifyContext.options(), String(contentToken.content ?? ''))),
           raw: String(contentToken.content ?? ''),
         } as ParsedNode
         if (options?.includeSourceMap)

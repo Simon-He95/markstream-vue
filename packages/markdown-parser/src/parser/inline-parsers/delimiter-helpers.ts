@@ -4,8 +4,12 @@ import { ESCAPABLE_PUNCTUATION } from './literal-text-helpers'
 const WHITESPACE_RE = /\s/u
 const ASCII_PUNCTUATION_RE = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/
 const UNICODE_PUNCTUATION_RE = /\p{P}/u
+const SYMBOL_RE = /[\p{S}\p{Cs}]/u
 const CJK_OPENING_PUNCTUATION_RE = /^[\x22\x27《「『【〔〖〘〚〈（［｛“‘﹁﹃﹙﹛﹝]$/u
 const CJK_CLOSING_PUNCTUATION_RE = /^[\x22\x27》」』】〕〗〙〛〉）］｝”’﹂﹄﹚﹜﹞]$/u
+
+/** A run of this many asterisks is usually a masked value, such as `PIN: ****`. */
+export const MIN_MASK_LENGTH = 4
 
 export function countUnescapedAsterisks(str: string): number {
   let count = 0
@@ -159,27 +163,86 @@ function isEmphasisCloseDelimiter(content: string, index: number) {
   return !(isPunctuationChar(prev) && !isCjkClosingPunctuation(prev, next) && !!next && !isWhitespaceChar(next) && !isPunctuationChar(next))
 }
 
+/** `\*` and references such as `&#42;`, `&#x2a;` or `&ast;` give an asterisk that is text. */
+const LITERAL_ASTERISK_SOURCE_RE = /\\\*|&(?:#0{0,5}42|#[xX]0{0,4}2[aA]|(?:mid)?ast);/
+
+interface EmphasisClose {
+  index: number
+  sawInvalidClose: boolean
+}
+
+/**
+ * A mask must not change which asterisk closes emphasis before it. Returns the
+ * close that is found without the mask rules, if it comes before any mask.
+ */
+function findCloseBeforeMask(rawContent: string, content: string, startContentIndex: number): EmphasisClose | undefined {
+  // Without references and escapes both lookups see the same text.
+  if (!/[&\\]/.test(rawContent))
+    return undefined
+
+  const close = findNextUnescapedEmphasisClose(rawContent, content, startContentIndex)
+  if (close.index === -1 || content[close.index] !== '*')
+    return undefined
+
+  const maskIndex = content.indexOf('*'.repeat(MIN_MASK_LENGTH), startContentIndex)
+  return maskIndex === -1 || close.index < maskIndex ? close : undefined
+}
+
+/** Count the single asterisks between `start` and `end` that open emphasis and do not close there. */
+function countOpenEmphasis(content: string, start: number, end: number) {
+  let open = 0
+  for (let index = content.indexOf('*', start); index !== -1 && index < end; index = content.indexOf('*', index + 1)) {
+    if (content[index + 1] === '*')
+      return 0
+    if (open && isEmphasisCloseDelimiter(content, index))
+      open--
+    else if (isEmphasisOpenDelimiter(content, index))
+      open++
+  }
+  return open
+}
+
 export function findNextUnescapedEmphasisClose(
   rawContent: string | undefined,
   content: string,
   startContentIndex = 0,
-) {
+  hasMask = false,
+): EmphasisClose {
+  // References change the length of the source, so a mask is looked up in the
+  // text, unless only the source shows which asterisks are literal.
+  const usesSource = !!rawContent
+    && (!hasMask || content[startContentIndex - 1] !== '*' || LITERAL_ASTERISK_SOURCE_RE.test(rawContent))
+  if (hasMask && rawContent && !usesSource) {
+    const close = findCloseBeforeMask(rawContent, content, startContentIndex)
+    if (close)
+      return close
+  }
   let searchIndex = startContentIndex
   let sawInvalidClose = false
 
   while (searchIndex < content.length) {
-    const closeIndex = rawContent
+    const closeIndex = usesSource
       ? findNextUnescapedAsterisk(rawContent, searchIndex)
       : content.indexOf('*', searchIndex)
 
     if (closeIndex === -1)
       break
 
-    if (isEmphasisCloseDelimiter(content, closeIndex))
+    const mask = hasMask ? getAsteriskRunInfo(content, closeIndex) : undefined
+    const isMask = !!mask && mask.len >= MIN_MASK_LENGTH
+    if (isMask) {
+      if (canMaskClose(mask) && canPairAsteriskRuns(getAsteriskRunInfo(content, startContentIndex - 1), mask)) {
+        // The first asterisks close the emphasis inside this one.
+        const inner = rawContent && LITERAL_ASTERISK_SOURCE_RE.test(rawContent) ? 0 : countOpenEmphasis(content, startContentIndex, closeIndex)
+        return { index: closeIndex + (inner < mask.len ? inner : 0), sawInvalidClose }
+      }
+    }
+    else if (isEmphasisCloseDelimiter(content, closeIndex)) {
       return { index: closeIndex, sawInvalidClose }
+    }
 
     sawInvalidClose = true
-    searchIndex = closeIndex + 1
+    searchIndex = closeIndex + (isMask ? mask.len : 1)
   }
 
   return { index: -1, sawInvalidClose }
@@ -205,14 +268,32 @@ function isStrongCloseDelimiter(content: string, index: number) {
   return !(isPunctuationChar(prev) && !isCjkClosingPunctuation(prev, next) && !!next && !isWhitespaceChar(next) && !isPunctuationChar(next))
 }
 
-export function findNextStrongClose(content: string, startContentIndex = 0) {
-  let searchIndex = startContentIndex
+/**
+ * Find the `**` that closes the strong span opened at `openIndex`. With a mask on
+ * either side the whole run decides, as in CommonMark: a mask does not close
+ * itself, and the last two asterisks of ` ****` cannot close.
+ */
+export function findNextStrongClose(content: string, openIndex: number, hasMask = false) {
+  const open = hasMask ? getAsteriskRunInfo(content, openIndex) : undefined
+  let searchIndex = openIndex + (open && open.len >= MIN_MASK_LENGTH ? open.len : 2)
   let sawInvalidClose = false
 
   while (searchIndex < content.length) {
     const closeIndex = content.indexOf('**', searchIndex)
     if (closeIndex === -1)
       break
+
+    if (open) {
+      const run = getAsteriskRunInfo(content, closeIndex)
+      if (open.len >= MIN_MASK_LENGTH || run.len >= MIN_MASK_LENGTH) {
+        if (canMaskClose(run) && canPairAsteriskRuns(open, run))
+          return { index: closeIndex, sawInvalidClose }
+        if (!isSeparateMask(run))
+          sawInvalidClose = true
+        searchIndex = closeIndex + run.len
+        continue
+      }
+    }
 
     if (isStrongCloseDelimiter(content, closeIndex))
       return { index: closeIndex, sawInvalidClose }
@@ -251,6 +332,47 @@ export function getAsteriskRunInfo(content: string, start: number) {
     next,
     intraword: isWordChar(prev) && isWordChar(next),
   }
+}
+
+type AsteriskRunInfo = ReturnType<typeof getAsteriskRunInfo>
+
+/** CommonMark counts symbols such as `¥` as punctuation too. Half of a surrogate pair is most likely an emoji. */
+function isPunctuationOrSymbol(ch?: string) {
+  return isPunctuationChar(ch) || (!!ch && SYMBOL_RE.test(ch))
+}
+
+/** Whether a mask, or a run that would close one, can close as a whole. */
+function canMaskClose({ len, prev, next }: AsteriskRunInfo) {
+  if (!prev || isWhitespaceChar(prev))
+    return false
+
+  // `**“text”**text` closes in CJK text, but `****"****1234` is two masks.
+  const closesCjkText = len < MIN_MASK_LENGTH && isCjkClosingPunctuation(prev, next)
+  return !(isPunctuationOrSymbol(prev) && !closesCjkText && !!next && !isWhitespaceChar(next) && !isPunctuationOrSymbol(next))
+}
+
+/** Whether a mask can open as a whole. */
+export function canMaskOpen({ prev, next }: AsteriskRunInfo) {
+  return !!next && !isWhitespaceChar(next)
+    && !(isPunctuationOrSymbol(next) && !!prev && !isWhitespaceChar(prev) && !isPunctuationOrSymbol(prev))
+}
+
+/** CommonMark: a run with text, or with punctuation, on both sides can both open and close. */
+function isTwoSidedAsteriskRun({ prev, next }: AsteriskRunInfo) {
+  return !!prev && !isWhitespaceChar(prev) && !!next && !isWhitespaceChar(next)
+    && isPunctuationOrSymbol(prev) === isPunctuationOrSymbol(next)
+}
+
+/** CommonMark: with a run that can both open and close, the lengths must not add up to a multiple of 3. */
+function canPairAsteriskRuns(open: AsteriskRunInfo, close: AsteriskRunInfo) {
+  return (open.len + close.len) % 3 !== 0
+    || open.len % 3 === 0
+    || (!isTwoSidedAsteriskRun(open) && !isTwoSidedAsteriskRun(close))
+}
+
+/** Whether nothing follows this mask that it could open. */
+export function isSeparateMask({ len, next }: AsteriskRunInfo) {
+  return len >= MIN_MASK_LENGTH && (!next || isWhitespaceChar(next))
 }
 
 export function findLiteralIntrawordAsteriskRunPairEnd(content: string) {

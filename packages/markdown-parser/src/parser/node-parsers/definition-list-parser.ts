@@ -7,6 +7,7 @@ import type {
 } from '../../types'
 import type { ParseInlineTokensFn } from '../inline-parsers/inline-parser-types'
 import { createLinkifyDemotionContextTracker } from '../linkifyHeuristics'
+import { withAsteriskMask } from '../parse-context'
 
 export function parseDefinitionList(
   tokens: MarkdownToken[],
@@ -24,7 +25,7 @@ export function parseDefinitionList(
     if (tokens[j].type === 'dt_open') {
       // Process term
       const termToken = tokens[j + 1]
-      termNodes = parseInlineTokens(termToken.children || [], undefined, undefined, linkifyContext.options())
+      termNodes = parseInlineTokens(termToken.children || [], undefined, undefined, withAsteriskMask(linkifyContext.options(), String(termToken.content ?? '')))
       linkifyContext.remember(termNodes.map(term => term.raw).join(''))
       j += 3 // Skip dt_open, inline, dt_close
     }

@@ -1,6 +1,7 @@
 import type { MarkdownToken, ParsedNode, TextNode } from '../../types'
 import type { InlineParseState } from './inline-parser-state'
 import {
+  canMaskOpen,
   countUnescapedAsterisks,
   createAsteriskSourceMap,
   findLiteralIntrawordAsteriskRunPairEnd,
@@ -11,10 +12,12 @@ import {
   getAsteriskRunInfo,
   hasOnlyEscapedAsterisks,
   isEmphasisOpenDelimiter,
+  isSeparateMask,
   isStrongOpenDelimiter,
   isTripleAsteriskInnerText,
   isWordChar,
   isWordOnly,
+  MIN_MASK_LENGTH,
 } from './delimiter-helpers'
 import { parseEmphasisToken } from './emphasis-parser'
 import {
@@ -50,6 +53,11 @@ function isEscapedAsteriskText(state: InlineParseState) {
   if (state.asteriskSourceMap === undefined)
     state.asteriskSourceMap = createAsteriskSourceMap(state.raw, state.tokens)
   return hasOnlyEscapedAsterisks(state.asteriskSourceMap, state.tokens, state.index)
+}
+
+/** Only text with a mask gets the mask rules. All other text is handled without them. */
+function hasAsteriskMask(state: InlineParseState, content: string) {
+  return !!state.options.hasAsteriskMask && content.includes('****')
 }
 
 function handleEmphasis(state: InlineParseState, content: string, token: MarkdownToken): boolean | string {
@@ -162,14 +170,16 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     // This handles cases like `需方：\*\*\*\*\*\*有限公司`
     if (state.raw) {
       const contentAsteriskCount = (content.match(/\*/g) || []).length
-      const rawAsteriskCount = countUnescapedAsterisks(state.raw)
-      if (contentAsteriskCount > rawAsteriskCount) {
+      state.rawAsteriskCount ??= countUnescapedAsterisks(state.raw)
+      if (contentAsteriskCount > state.rawAsteriskCount) {
         state.pushText(content.slice(beforeText.length), content.slice(beforeText.length))
         state.index++
         return true
       }
     }
     const runInfo = getAsteriskRunInfo(content, openIdx)
+    const hasMask = hasAsteriskMask(state, content)
+    const isMask = hasMask && runInfo.len >= MIN_MASK_LENGTH
     if (runInfo.len >= 3) {
       const closeIndex = findTripleAsteriskClose(content, openIdx + runInfo.len)
       if (closeIndex !== -1) {
@@ -192,7 +202,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
         }
       }
     }
-    if (!isStrongOpenDelimiter(content, openIdx)) {
+    if ((isMask && isSeparateMask(runInfo)) || !isStrongOpenDelimiter(content, openIdx)) {
       let cutEnd = openIdx + runInfo.len
       if (!rawSource?.includes('\\*')) {
         while (cutEnd < content.length) {
@@ -201,6 +211,17 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
             break
           const nextRun = getAsteriskRunInfo(content, nextStar)
           const runEnd = nextStar + nextRun.len
+          // After a mask, go on to the next run that can open a span. The text
+          // before that run stays with it, as it decides whether it can open.
+          if (isMask) {
+            if (nextRun.len > 1
+              ? !isSeparateMask(nextRun) && isStrongOpenDelimiter(content, nextStar)
+              : isEmphasisOpenDelimiter(content, nextStar)) {
+              break
+            }
+            cutEnd = runEnd
+            continue
+          }
           if (state.options?.final !== true && runEnd === content.length) {
             cutEnd = nextStar
             break
@@ -232,11 +253,13 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       state.index++
       return true
     }
-    const close = findNextStrongClose(content, openIdx + 2)
+    const close = findNextStrongClose(content, openIdx, hasMask)
     let inner = ''
     let after = ''
     if (close.index !== -1) {
-      inner = content.slice(openIdx + 2, close.index)
+      // A shorter closing run takes the asterisks next to the text.
+      const extra = isMask ? Math.max(0, runInfo.len - getAsteriskRunInfo(content, close.index).len) : 0
+      inner = content.slice(openIdx + extra + 2, close.index)
       after = content.slice(close.index + 2)
       const closeIdx = close.index
       const closeRunInfo = getAsteriskRunInfo(content, closeIdx)
@@ -252,12 +275,14 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
         state.index++
         return true
       }
+      if (extra)
+        state.pushText(content.slice(openIdx, openIdx + extra), content.slice(openIdx, openIdx + extra))
     }
     else {
       // no closing pair found: decide behavior based on strict option.
       // A final parse is authoritative: an unmatched `**` opener is literal
       // text, matching the emphasis branch below (`state.options?.final`).
-      if (state.requireClosingStrong || close.sawInvalidClose || state.options?.final) {
+      if (isMask || state.requireClosingStrong || close.sawInvalidClose || state.options?.final) {
         state.pushText(content.slice(beforeText.length), content.slice(beforeText.length))
         state.index++
         return true
@@ -334,7 +359,8 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       return true
     }
     const runInfo = getAsteriskRunInfo(content, idx)
-    const close = findNextUnescapedEmphasisClose(rawSource, content, idx + 1)
+    const hasMask = hasAsteriskMask(state, content)
+    const close = findNextUnescapedEmphasisClose(rawSource, content, idx + 1, hasMask)
     const closeIndex = close.index
     const nextInlineToken = state.tokens[state.index + 1]
     if (state.options?.final
@@ -361,7 +387,19 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     state.resetCurrentTextNode()
     state.pushParsed(node)
     if (closeIndex !== -1 && closeIndex < content.length - 1) {
-      const afterContent = content.slice(closeIndex + 1)
+      let after = closeIndex + 1
+      if (hasMask && content[after] === '*') {
+        // What is left of a mask that cannot open is text.
+        let maskStart = closeIndex
+        while (content[maskStart - 1] === '*')
+          maskStart--
+        const mask = getAsteriskRunInfo(content, maskStart)
+        if (mask.len >= MIN_MASK_LENGTH && !canMaskOpen(mask)) {
+          state.pushText(content.slice(after, maskStart + mask.len), content.slice(after, maskStart + mask.len))
+          after = maskStart + mask.len
+        }
+      }
+      const afterContent = content.slice(after)
       if (afterContent)
         return afterContent
     }
@@ -374,13 +412,13 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
 function handleEmphasisBeforeCode(state: InlineParseState, content: string, token: MarkdownToken) {
   const handled = handleEmphasis(state, content, token)
   if (typeof handled === 'string') {
-    handleTextToken(state, { type: 'text', content: handled, raw: handled } as MarkdownToken)
+    handleTextSuffix(state, handled)
     return true
   }
   return handled
 }
 
-function handleInlineCodeContent(state: InlineParseState, content: string, _token: MarkdownToken): boolean {
+function handleInlineCodeContent(state: InlineParseState, content: string, _token: MarkdownToken): boolean | string {
   // Need at least one backtick to consider inline code
   if (!content.includes('`'))
     return false
@@ -460,10 +498,9 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
     code: codeContent,
     raw: String(codeContent ?? ''),
   } as ParsedNode)
-  if (after) {
-    state.dispatchToken({ type: 'text', content: after, raw: after } as unknown as MarkdownToken)
-    state.index--
-  }
+  // The caller continues with the rest, so many code spans do not nest calls.
+  if (after)
+    return after
   state.index++
   return true
 }
@@ -492,15 +529,18 @@ function commitTextNode(state: InlineParseState, content: string, token: Markdow
 }
 
 export function handleTextToken(state: InlineParseState, token: MarkdownToken) {
-  // Each continuation consumes an emphasis delimiter before returning a suffix.
-  let remaining = handleTextTokenPart(state, token)
-  while (remaining !== undefined) {
-    const suffix = remaining
-    remaining = handleTextTokenPart(state, { type: 'text', content: suffix, raw: suffix } as MarkdownToken)
-  }
+  handleTextSuffix(state, handleTextTokenPart(state, token))
 }
 
-function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): string | undefined {
+/** Handle what is left of a text token after a part of it was emitted. */
+function handleTextSuffix(state: InlineParseState, suffix: string | undefined) {
+  // Each continuation consumes a delimiter before returning a suffix.
+  let remaining = suffix
+  while (remaining !== undefined)
+    remaining = handleTextTokenPart(state, { type: 'text', content: remaining, raw: remaining } as MarkdownToken, true)
+}
+
+function handleTextTokenPart(state: InlineParseState, token: MarkdownToken, isSuffix = false): string | undefined {
   // 合并连续的 text 节点
   let rawContent = String(token.content ?? '')
   const rawMarkerFlags = getInlineTextMarkerFlags(rawContent)
@@ -546,7 +586,10 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   }
   let trailingTextStart = state.result.length
   let trailingTextContent = ''
-  for (let index = state.result.length - 1; index >= 0; index--) {
+  // `**** **** ` is not text that was sent again: after a mask, the rest of a
+  // token may repeat the part before it.
+  const isNewText = isSuffix && state.options.hasAsteriskMask
+  for (let index = isNewText ? -1 : state.result.length - 1; index >= 0; index--) {
     const item = state.result[index]
     if (item.type !== 'text')
       break
@@ -576,7 +619,7 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   // is not final.
   if (state.options?.final !== true
     && (((content === '`' || content === '|' || content === '$') && !hasEscapedMarkup(token, `\\${content}`))
-      || (/^\*+$/.test(content) && !hasEscapedMarkup(token, '\\*')))) {
+      || (/^\*+$/.test(content) && !hasAsteriskMask(state, content) && !hasEscapedMarkup(token, '\\*')))) {
     state.index++
     return
   }
@@ -612,8 +655,11 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   }
   // Use raw token content for inline-code fallback parsing so backslashes
   // inside code spans are preserved (e.g. `\\(...\\)`).
-  if ((markerFlags & INLINE_TEXT_MARKER_BACKTICK) !== 0 && handleInlineCodeContent(state, rawContent, token))
-    return
+  if ((markerFlags & INLINE_TEXT_MARKER_BACKTICK) !== 0) {
+    const handledCode = handleInlineCodeContent(state, rawContent, token)
+    if (handledCode)
+      return typeof handledCode === 'string' ? handledCode : undefined
+  }
   if ((markerFlags & (INLINE_TEXT_MARKER_BANG | INLINE_TEXT_MARKER_OPEN_BRACKET)) === (INLINE_TEXT_MARKER_BANG | INLINE_TEXT_MARKER_OPEN_BRACKET)
     && handleInlineImageContent(state, content)) {
     return

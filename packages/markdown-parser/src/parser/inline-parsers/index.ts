@@ -3,7 +3,7 @@ import type { ParseContext } from '../parse-context'
 import type { InlineParseState } from './inline-parser-state'
 import { resolveLinkMarkup } from '../../plugins/linkTokenMetadata'
 import { inferLinkifyDemotionContext } from '../linkifyHeuristics'
-import { ensureParseContext } from '../parse-context'
+import { ensureParseContext, withAsteriskMask } from '../parse-context'
 import { cloneTokenWithMutableChildren } from '../token-copy'
 import { unwrapFinalLoadingNodes } from './inline-final-cleanup'
 import { dispatchInlineToken } from './inline-token-dispatcher'
@@ -19,7 +19,8 @@ export function parseInlineTokens(
   pPreToken?: MarkdownToken,
   options?: ParseOptions,
 ): ParsedNode[] {
-  const nodes = parseInlineChildren(tokens, raw, pPreToken, options)
+  // Nested parses inherit the mask flag, as their text no longer shows how it was written.
+  const nodes = parseInlineChildren(tokens, raw, pPreToken, raw == null ? options : withAsteriskMask(options, raw))
   // Only the complete inline run knows which siblings belong to the open span.
   if (!options?.final && (raw == null || raw.includes('~~')))
     previewStrikethrough(nodes, raw)

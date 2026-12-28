@@ -42,13 +42,16 @@ describe('trailing mid-state marker stripping', () => {
     expect(nodes[0]).toMatchObject({ type: 'paragraph', raw: source, children: [{ type: 'text', content: source, raw: source }] })
   })
 
-  it('recovers long asterisk runs without exhausting the stack', () => {
+  it.each([false, true])('keeps a long asterisk run literal without creating empty spans (final: %s)', (final) => {
     const source = `Intro ${'*'.repeat(8192)}!`
-    const nodes = parseMarkdownToStructure(source, getMarkdown('long-markers'), { final: true, streamParse: false })
-    expect(nodes[0]).toMatchObject({ type: 'paragraph', raw: source })
-    const children = (nodes[0] as { children: Array<{ type: string, raw?: string }> }).children
-    expect(children.filter(child => child.type === 'strong')).toHaveLength(2048)
-    expect(children.map(child => child.raw).join('')).toBe(source)
+    const nodes = parseMarkdownToStructure(source, getMarkdown('long-markers'), { final })
+    expect(nodes[0]).toMatchObject({ type: 'paragraph', raw: source, children: [{ type: 'text', content: source, raw: source }] })
+  })
+
+  it('recovers many asterisk runs without exhausting the stack', () => {
+    const source = `Intro ${'**** '.repeat(2048)}!`
+    const nodes = parseMarkdownToStructure(source, getMarkdown('many-markers'), { final: true, streamParse: false })
+    expect(nodes[0]).toMatchObject({ type: 'paragraph', raw: source, children: [{ type: 'text', content: source, raw: source }] })
   })
 
   it('still strips streaming mid-state markers in non-final parses', () => {

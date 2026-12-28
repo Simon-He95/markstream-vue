@@ -11,6 +11,7 @@ export interface ParseContext extends ParseOptions {
   detailsFragmentDepth?: number
   disableStreamParse: boolean
   disableStructuredReuse: boolean
+  hasAsteriskMask?: boolean
   insideStrong: boolean
   isFragment: boolean
   linkifyDemotionContext?: LinkifyDemotionContext

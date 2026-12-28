@@ -42,6 +42,24 @@ function parseInlineChildren(
   }
 
   let parseContext = ensureParseContext(options)
+  if (raw?.includes('****')) {
+    // Exclude stars inside code and URLs. A run can span paired delimiters
+    // and the adjacent text left over after pairing.
+    let stars = 0
+    for (const token of tokens) {
+      if (token.type !== 'text' && token.tag !== 'em' && token.tag !== 'strong') {
+        stars = 0
+        continue
+      }
+      const text = (token.type === 'text' ? token.content : token.markup) ?? ''
+      for (let i = 0; i < text.length && stars < 4; i++)
+        stars = text[i] === '*' ? stars + 1 : 0
+      if (stars === 4) {
+        parseContext = { ...parseContext, hasAsteriskMask: true }
+        break
+      }
+    }
+  }
   const inheritedContext = parseContext.linkifyDemotionContext
   const inferredContext = inferLinkifyDemotionContext(raw)
   const linkifyDemotionContext = {
@@ -122,8 +140,16 @@ function parseInlineChildren(
     }
   }
 
+  const maxNesting = parseContext.hasAsteriskMask ? Number(parseContext.markdownIt?.options.maxNesting ?? 100) : Infinity
   while (state.index < state.tokens.length) {
     const token = state.tokens[state.index] as MarkdownToken
+    // A single long closing run can pair thousands of openers in the
+    // tokenizer's delimiter pass, which runs after its nesting check.
+    if (token.level != null && token.level >= maxNesting && token.markup && (token.tag === 'em' || token.tag === 'strong')) {
+      pushText(token.markup)
+      state.index++
+      continue
+    }
     dispatchInlineToken(state, token)
   }
 

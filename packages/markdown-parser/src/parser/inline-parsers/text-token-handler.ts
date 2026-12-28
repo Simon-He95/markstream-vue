@@ -119,6 +119,8 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
   if (isCurrentStreamToken(state, token) && isEscapedAsteriskText(state))
     return false
 
+  // This fallback span is outside the mask, even if a sibling token contained one.
+  const spanOptions = state.options.hasAsteriskMask ? { ...state.options, hasAsteriskMask: false } : state.options
   const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1
     ? state.raw
     : String(token.content ?? '')
@@ -241,7 +243,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
             { type: 'text', tag: '', content: inner, markup: '', info: '', meta: null },
             { type: 'em_close', tag: 'em', content: '', markup: '*', info: '', meta: null },
             { type: 'strong_close', tag: 'strong', content: '', markup: '**', info: '', meta: null },
-          ], 0, state.parseInlineTokens, state.raw, state.options)
+          ], 0, state.parseInlineTokens, state.raw, spanOptions)
           state.resetCurrentTextNode()
           state.pushParsed(node)
           const afterContent = content.slice(closeIndex + 3)
@@ -344,7 +346,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       { type: 'strong_open', tag: 'strong', content: '', markup: '**', info: '', meta: null },
       { type: 'text', tag: '', content: inner, markup: '', info: '', meta: null },
       { type: 'strong_close', tag: 'strong', content: '', markup: '**', info: '', meta: null },
-    ], 0, state.parseInlineTokens, state.raw, state.options)
+    ], 0, state.parseInlineTokens, state.raw, spanOptions)
     state.resetCurrentTextNode()
     state.pushParsed(node)
     if (after)
@@ -417,7 +419,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       { type: 'em_open', tag: 'em', content: '', markup: '*', info: '', meta: null },
       { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: null },
       { type: 'em_close', tag: 'em', content: '', markup: '*', info: '', meta: null },
-    ], 0, state.parseInlineTokens, state.options)
+    ], 0, state.parseInlineTokens, spanOptions)
     state.resetCurrentTextNode()
     state.pushParsed(node)
     if (closeIndex !== -1 && closeIndex < content.length - 1) {

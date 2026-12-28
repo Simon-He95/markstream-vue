@@ -164,6 +164,18 @@ it.each(['R&amp;D', 'A\\!', 'x&#38;y', 'x&amp;y and \\!'])('keeps outer strong a
   }
 })
 
+it.each(['`code`', '<!-- note -->', '[link](https://example.com)', '**other**'])('isolates a mask from a pending span across %s', (middle) => {
+  const stream = getMarkdown('mask-sibling')
+  for (const end of ['*', '*x', '*x***']) {
+    const [p] = parseMarkdownToStructure(`PIN: **** ${middle} **bold ${end}`, stream, { streamParse: true, final: false }) as any[]
+    const strong = p.children.at(-1)
+    expect(strong.type).toBe('strong')
+    expect(strong.children[0].content).toBe('bold ')
+    if (end !== '*')
+      expect(strong.children[1].type).toBe('emphasis')
+  }
+})
+
 describe.each(['&#42;', '&#042;', '&#x2a;', '&#X2A;', '&ast;', '&midast;'])('asterisk written as %s', (reference) => {
   it.each([true, false])('does not close emphasis (final: %s)', (final) => {
     expect(parse(`Mask *!${reference} end`, final)).toEqual([['text', 'Mask *!* end']])

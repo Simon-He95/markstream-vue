@@ -614,6 +614,32 @@ describe('parseMarkdownToStructure stream parser integration', () => {
     }
   })
 
+  it.each([
+    ['* first\n* second\n* **', 'bold** item'],
+    ['- first\n- second\n- --', 'text item'],
+    ['paragraph\n***', 'text'],
+    ['> quote\n___', 'more'],
+    ['* first\n* second\n* **', '\n\nNext'],
+  ])('rechecks the block before a trailing rule in a retokenized slice: %j + %j', (pending, continuation) => {
+    const md = getMarkdown('rule-slice')
+    const cold = getMarkdown('rule-slice-cold')
+    const options = { streamParse: true, reuseStableTopLevelNodes: true, final: false }
+    // An open math block switches subsequent appends to the settled-prefix tokenizer.
+    const prefix = 'a\n\nb\n\nc\n\n'
+    parseMarkdownToStructure(prefix, md, options)
+    parseMarkdownToStructure(`${prefix}$$\nx`, md, options)
+    const source = `${prefix}$$\nx\n$$\n\n${pending}`
+    const before = parseMarkdownToStructure(source, md, options)
+    expect(before.at(-1)?.type).toBe('thematic_break')
+
+    const next = source + continuation
+    const streamed = parseMarkdownToStructure(next, md, options)
+    expect(streamed).toEqual(parseMarkdownToStructure(next, cold, { final: false, streamParse: false }))
+    expect(streamed[0]).toBe(before[0])
+    expect(parseMarkdownToStructure(next, md, { ...options, final: true }))
+      .toEqual(parseMarkdownToStructure(next, cold, { final: true, streamParse: false }))
+  })
+
   it('preserves a completed rule and a change of bullet marker', () => {
     const md = getMarkdown('stream-parser-rule-stays-rule')
     const coldMd = getMarkdown('stream-parser-rule-stays-rule-cold')

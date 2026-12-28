@@ -601,9 +601,7 @@ function hasStableStructuredStreamGroupBoundaries(
   groupStarts: number[],
   stableGroupCount: number,
 ) {
-  // Fast path: markdown-it-ts returns the SAME cached token array across
-  // append/tail parses, so array identity proves the entire prefix (including
-  // every group boundary) is byte-for-byte unchanged — O(1) instead of O(groups).
+  // The caller excludes groups touched by in-place tail edits before this fast path.
   if (previous.tokens === tokens)
     return true
 
@@ -818,6 +816,14 @@ export function processTopLevelTokensWithReuse(
   let effectiveStableGroupCount = previous && groups.mixed
     ? Math.min(previous.stableGroupCount, Math.max(0, previous.groupBoundaries.length - 1))
     : previous?.stableGroupCount ?? 0
+
+  // A slice tokenizer can replace a trailing rule in place and merge it into
+  // the preceding block (e.g. `* **` becomes `* **bold**`).
+  if (sameTokenArray && effectiveStableGroupCount > 0
+    && previous.groupBoundaries[effectiveStableGroupCount]?.firstToken?.type === 'hr'
+    && previous.groupBoundaries[effectiveStableGroupCount - 1]?.lastToken !== tokens[previous.groupStarts[effectiveStableGroupCount]! - 1]) {
+    effectiveStableGroupCount--
+  }
 
   if (isShapeReusableFallbackMode && !isIncrementalMode)
     effectiveStableGroupCount = Math.min(effectiveStableGroupCount, Math.max(0, groupStarts.length - 1))

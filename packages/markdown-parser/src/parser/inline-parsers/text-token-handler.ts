@@ -69,14 +69,16 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
   if (hasAsteriskMask(state, content)) {
     // The tokenizer already paired the delimiters. Decoded text can contain
     // escaped stars, so only preview an unfinished span confirmed by the source.
-    const preview = !state.options.final && state.raw?.endsWith(content)
-    const tail = preview && /(?:^|\s)\*{4,}\s/.test(content)
+    const source = state.options.final ? '' : state.raw ?? ''
+    const tail = source && /(?:^|\s)\*{4,}\s/.test(content)
       ? /\s(\*{1,2})([\p{L}\p{N}][^*]*)$/u.exec(content)
       : null
-    const openStrong = preview && /^\*\*[^*\s][^*]*\s\*{4,}(?:\s|$)/.test(content)
+    const openStrong = source.startsWith('**') && /^\*\*[^*\s][^*]*\s\*{4,}(?:\s|$)/.test(content)
     const marker = tail?.[1] ?? (openStrong ? '**' : '')
-    if (marker && (marker === '*' || !state.requireClosingStrong)) {
-      const start = tail ? tail.index + 1 : 0
+    const start = tail ? tail.index + 1 : 0
+    // An entity or escape after the opener changes the length of the visible tail.
+    if (marker && (marker === '*' || !state.requireClosingStrong)
+      && (!tail || source.slice(0, source.lastIndexOf('*') + 1).endsWith(content.slice(0, start + marker.length)))) {
       const inner = content.slice(start + marker.length)
       if (start)
         state.pushText(content.slice(0, start))
@@ -650,7 +652,14 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   // Use raw token content for inline-code fallback parsing so backslashes
   // inside code spans are preserved (e.g. `\\(...\\)`).
   if ((markerFlags & INLINE_TEXT_MARKER_BACKTICK) !== 0) {
-    const handledCode = handleInlineCodeContent(state, rawContent, token)
+    let handledCode = handleInlineCodeContent(state, rawContent, token)
+    // Consume adjacent recovered code spans without rescanning the entire suffix for markers.
+    while (typeof handledCode === 'string' && state.options.hasAsteriskMask && handledCode.includes('`')) {
+      const suffix = handledCode
+      handledCode = handleInlineCodeContent(state, suffix, { type: 'text', content: suffix, raw: suffix } as MarkdownToken)
+      if (!handledCode)
+        return suffix
+    }
     if (handledCode)
       return typeof handledCode === 'string' ? handledCode : undefined
   }

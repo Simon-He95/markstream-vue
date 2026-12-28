@@ -93,6 +93,33 @@ it.each([true, false])('keeps CJK punctuation and strong boundaries around masks
   expect(parse('说明。**ok**** end', final)).toEqual([['text', '说明。'], ['strong', 'ok'], ['text', '** end']])
 })
 
+it.each([
+  ['价格**￥50**元', '￥50'],
+  ['示例**"中文"**。', '"中文"'],
+  ['说明**：重点**。', '：重点'],
+  ['**快。**Pi', '快。'],
+])('does not disturb a closed CJK span in %j when appending stars', (start, bold) => {
+  for (const tail of [' PIN: ****', ' `****`', ' [site](https://example.com/****)']) {
+    const stream = getMarkdown('mask-cjk')
+    for (let i = 0; i <= tail.length; i++) {
+      const source = start + tail.slice(0, i)
+      const [p] = parseMarkdownToStructure(source, stream, { final: false, streamParse: true }) as any[]
+      expect(p.children.find((node: any) => node.type === 'strong')?.children[0].content, source).toBe(bold)
+    }
+    expect(parse(start + tail, true)).toContainEqual(['strong', bold])
+  }
+})
+
+it.each(['&amp;', '\\!'])('keeps the pending strong type while decoding %s after a mask', (suffix) => {
+  const start = 'PIN: **** and **bold'
+  const stream = getMarkdown('mask-preview')
+  for (let i = 0; i <= suffix.length; i++) {
+    const [p] = parseMarkdownToStructure(start + suffix.slice(0, i), stream, { final: false, streamParse: true }) as any[]
+    expect(p.children.at(-1).type).toBe('strong')
+  }
+  expect(parse(start + suffix, false)).toEqual(parse(`${start + suffix}**`, true))
+})
+
 describe.each(['&#42;', '&#042;', '&#x2a;', '&#X2A;', '&ast;', '&midast;'])('asterisk written as %s', (reference) => {
   it.each([true, false])('does not close emphasis (final: %s)', (final) => {
     expect(parse(`Mask *!${reference} end`, final)).toEqual([['text', 'Mask *!* end']])

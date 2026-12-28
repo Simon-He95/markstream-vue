@@ -388,30 +388,39 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
   // `md.inline.State` as of 1.1.3, which is what the plugin subclasses. Install it before
   // anything reads tokens.
   if (opts.cjkFriendly ?? true) {
-    const inline = md.inline as unknown as InstanceType<typeof MarkdownIt>['inline']
-    const standardScan = inline.State.prototype.scanDelims
     md.use(markdownItCjkFriendly)
-    // The plugin creates a new state class for this MarkdownIt instance.
-    const proto = inline.State.prototype
-    const cjkScan = proto.scanDelims
-    proto.scanDelims = function (this: typeof proto & { hasMask?: boolean }, start, canSplitWord) {
-      const run = cjkScan.call(this, start, canSplitWord)
-      if (!run?.can_open || !run.can_close || run.length < 2 || this.src.charAt(start) !== '*'
-        || !(this.hasMask ??= this.src.includes('****'))) {
-        return run
-      }
+    const inline = md.inline as unknown as InstanceType<typeof MarkdownIt>['inline']
+    inline.ruler2.before('balance_pairs', 'mask_delimiters', ({ delimiters, tokens }) => {
+      if (delimiters.length < 4 || !delimiters.some(d => d.marker === 42 && d.length >= 4))
+        return
 
-      // A two-sided delimiter can prevent a valid match under the rule of three.
-      // Use the original direction for a long run and the pair that closes it.
-      const standard = standardScan.call(this, start, canSplitWord)
-      const end = start + run.length
-      if (run.length >= 4 || (standard?.can_close && !standard.can_open && !/[\p{Ps}\p{Pi}]/u.test(this.src.charAt(end))))
-        return standard
-      const next = this.src.indexOf('*', end)
-      if (next !== -1 && this.src.slice(next, next + 4) === '****' && !/\s/.test(this.src.charAt(next - 1)))
-        return standard
-      return run
-    }
+      // CJK punctuation can make a run both open and close. Narrow it only
+      // when the rule of three would block a match with the adjacent run.
+      for (let i = 0; i < delimiters.length; i++) {
+        const run = delimiters[i]
+        if (run.marker !== 42 || !run.open || !run.close || run.length < 2)
+          continue
+        const end = i + run.length
+        const prev = delimiters[i - 1]
+        const next = delimiters[end]
+        const left = tokens[run.token - 1]
+        const right = tokens[run.token + run.length]
+        const before = (left?.markup || left?.content)?.at(-1)
+        const after = (right?.markup || right?.content)?.[0]
+        const punctuation = /[\p{P}\p{S}]/u
+        if (prev?.marker === 42 && prev.open && !prev.close && (prev.length + run.length) % 3 === 0
+          && after && punctuation.test(after) && before && !punctuation.test(before)) {
+          for (let j = i; j < end; j++)
+            delimiters[j].open = false
+        }
+        else if (next?.marker === 42 && next.close && next.length >= 4 && (next.length + run.length) % 3 === 0
+          && before && punctuation.test(before) && after && !punctuation.test(after)) {
+          for (let j = i; j < end; j++)
+            delimiters[j].close = false
+        }
+        i = end - 1
+      }
+    })
   }
 
   if (opts.enableMath ?? true) {

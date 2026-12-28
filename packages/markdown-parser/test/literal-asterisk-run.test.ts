@@ -180,6 +180,49 @@ describe('emphasis that is closed before a mask', () => {
   })
 })
 
+describe('escaped asterisks in emphasis that a mask closes', () => {
+  const text = (content: string) => ({ type: 'text', content })
+  const emphasis = (...children: unknown[]) => ({ type: 'emphasis', children })
+  const note = { type: 'strong', children: [text('Note')] }
+
+  it.each([
+    ['*x \\*中*****.', [emphasis(text('x *中')), text('****.')]],
+    ['*x *中*****.', [emphasis(text('x '), emphasis(text('中'))), text('***.')]],
+    ['*x \\*a *中*****.', [emphasis(text('x *a '), emphasis(text('中'))), text('***.')]],
+    ['*x\\* a*****.', [emphasis(text('x* a')), text('****.')]],
+    ['\\*a *中*****.', [text('*a '), emphasis(text('中')), text('****.')]],
+    ['**** \\*', [text('**** *')]],
+    ['*a* *x \\*中*****.', [emphasis(text('a')), text(' '), emphasis(text('x *中')), text('****.')]],
+  ])('keeps the nodes of %j, also after formatted text', (source, expected) => {
+    for (const [input, nodes] of [
+      [source, expected],
+      [`**Note**: ${source}`, [note, text(': '), ...expected]],
+    ] as [string, any[]][]) {
+      // Text nodes next to each other are one node.
+      const merged = nodes.reduce<any[]>((all, node) => {
+        const last = all.at(-1)
+        if (last?.type === 'text' && node.type === 'text')
+          all[all.length - 1] = text(last.content + node.content)
+        else
+          all.push(node)
+        return all
+      }, [])
+      const simplify = (node: any): any => node.children
+        ? { type: node.type, children: node.children.map(simplify) }
+        : { type: node.type, content: node.content }
+      const stream = getMarkdown(`escaped-asterisk-${input}`)
+      for (let end = 1; end < input.length; end++)
+        parseMarkdownToStructure(input.slice(0, end), stream, { final: false, streamParse: true })
+      for (const final of [false, true]) {
+        const [paragraph] = parseMarkdownToStructure(input, stream, { final, streamParse: true }) as any[]
+        expect(paragraph.children.map(simplify)).toEqual(merged)
+      }
+      const [paragraph] = parseMarkdownToStructure(input, getMarkdown('escaped-asterisk'), { final: true }) as any[]
+      expect(paragraph.children.map(simplify)).toEqual(merged)
+    }
+  })
+})
+
 describe.each([true, false])('repeated asterisk runs after formatted text (final: %s)', (final) => {
   it.each([
     ['**Card:** **** **** **** 1234', ['strong', 'Card:']],

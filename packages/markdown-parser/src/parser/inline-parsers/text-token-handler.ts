@@ -18,6 +18,8 @@ import {
   isWordChar,
   isWordOnly,
   MIN_MASK_LENGTH,
+  restoreAsteriskEscapes,
+  sliceEscapedSource,
 } from './delimiter-helpers'
 import { parseEmphasisToken } from './emphasis-parser'
 import {
@@ -49,10 +51,14 @@ function isCurrentStreamToken(state: InlineParseState, token: MarkdownToken) {
   return token === state.tokens[state.index]
 }
 
-function isEscapedAsteriskText(state: InlineParseState) {
+function getAsteriskSourceMap(state: InlineParseState) {
   if (state.asteriskSourceMap === undefined)
     state.asteriskSourceMap = createAsteriskSourceMap(state.raw, state.tokens)
-  return hasOnlyEscapedAsterisks(state.asteriskSourceMap, state.tokens, state.index)
+  return state.asteriskSourceMap
+}
+
+function isEscapedAsteriskText(state: InlineParseState) {
+  return hasOnlyEscapedAsterisks(getAsteriskSourceMap(state), state.tokens, state.index)
 }
 
 /** Only text with a mask gets the mask rules. All other text is handled without them. */
@@ -67,9 +73,20 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
   if (isCurrentStreamToken(state, token) && isEscapedAsteriskText(state))
     return false
 
-  const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1
+  const hasMask = hasAsteriskMask(state, content)
+  // What is left after a mask still needs its escapes.
+  const escapedSource = hasAsteriskMask(state, String(state.tokens[state.index]?.content ?? ''))
+    ? restoreAsteriskEscapes(getAsteriskSourceMap(state), state.tokens, state.index, content)
+    : undefined
+  if (escapedSource && content.endsWith('*') && findNextUnescapedAsterisk(escapedSource) === -1) {
+    // The last asterisk is text, not a marker that is still being typed.
+    state.pushText(content, content)
+    state.index++
+    return true
+  }
+  const rawSource = escapedSource ?? (isCurrentStreamToken(state, token) && state.tokens.length === 1
     ? state.raw
-    : String(token.content ?? '')
+    : String(token.content ?? ''))
   const markerCandidates: Array<{
     type: 'strong' | 'emphasis'
     index: number
@@ -178,7 +195,6 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       }
     }
     const runInfo = getAsteriskRunInfo(content, openIdx)
-    const hasMask = hasAsteriskMask(state, content)
     const isMask = hasMask && runInfo.len >= MIN_MASK_LENGTH
     if (runInfo.len >= 3) {
       const closeIndex = findTripleAsteriskClose(content, openIdx + runInfo.len)
@@ -359,7 +375,6 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       return true
     }
     const runInfo = getAsteriskRunInfo(content, idx)
-    const hasMask = hasAsteriskMask(state, content)
     const close = findNextUnescapedEmphasisClose(rawSource, content, idx + 1, hasMask)
     const closeIndex = close.index
     const nextInlineToken = state.tokens[state.index + 1]
@@ -379,11 +394,15 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     const emphasisContent = closeIndex > -1
       ? content.slice(idx + 1, closeIndex)
       : content.slice(idx + 1)
+    // The nested parse needs the source too, to tell `\*` from an asterisk.
+    const emphasisSource = escapedSource
+      ? sliceEscapedSource(escapedSource, idx + 1, idx + 1 + emphasisContent.length)
+      : undefined
     const { node } = parseEmphasisToken([
       { type: 'em_open', tag: 'em', content: '', markup: '*', info: '', meta: null },
       { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: null },
       { type: 'em_close', tag: 'em', content: '', markup: '*', info: '', meta: null },
-    ], 0, state.parseInlineTokens, state.options)
+    ], 0, state.parseInlineTokens, state.options, emphasisSource?.includes('\\*') ? emphasisSource : undefined)
     state.resetCurrentTextNode()
     state.pushParsed(node)
     if (closeIndex !== -1 && closeIndex < content.length - 1) {

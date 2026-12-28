@@ -8,6 +8,7 @@ export function parseEmphasisToken(
   startIndex: number,
   parseInlineTokens: ParseInlineTokensFn,
   options?: ParseOptions,
+  innerRaw?: string,
 ): {
   node: EmphasisNode
   nextIndex: number
@@ -31,7 +32,7 @@ export function parseEmphasisToken(
   )
 
   // Parse inner tokens to handle nested elements
-  const children = parseInlineTokens(innerTokens, undefined, undefined, options)
+  const children = parseInlineTokens(innerTokens, innerRaw, undefined, options)
 
   const node: EmphasisNode = {
     type: 'emphasis',

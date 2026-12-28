@@ -90,6 +90,32 @@ export function hasOnlyEscapedAsterisks(map: AsteriskSourceMap | null, tokens: M
   return own.length > 0 && own.every(Boolean)
 }
 
+/**
+ * `content` is the text token at `index`, or what is left of it. Returns it with
+ * a backslash before each asterisk that is written as `\*` in the source, and
+ * before each backslash. Returns undefined when the source is not known.
+ */
+export function restoreAsteriskEscapes(map: AsteriskSourceMap | null, tokens: MarkdownToken[], index: number, content: string): string | undefined {
+  const tokenContent = tokens[index]?.content
+  if (!map || typeof tokenContent !== 'string' || !tokenContent.endsWith(content))
+    return undefined
+
+  let asterisk = map.starts[index] + countAsterisks(tokenContent) - countAsterisks(content)
+  return content.replace(/[\\*]/g, char => char === '\\' || map.escaped[asterisk++] ? `\\${char}` : char)
+}
+
+/** The part of a source from `restoreAsteriskEscapes` that belongs to `start`..`end` of its text. */
+export function sliceEscapedSource(source: string, start: number, end: number) {
+  let sourceStart = 0
+  let sourceIndex = 0
+  for (let index = 0; index < end; index++) {
+    if (index === start)
+      sourceStart = sourceIndex
+    sourceIndex += source[sourceIndex] === '\\' ? 2 : 1
+  }
+  return source.slice(sourceStart, sourceIndex)
+}
+
 export function findNextUnescapedAsterisk(rawContent: string | undefined, startContentIndex = 0): number {
   if (!rawContent)
     return -1
@@ -166,6 +192,8 @@ function isEmphasisCloseDelimiter(content: string, index: number) {
 /** `\*` and references such as `&#42;`, `&#x2a;` or `&ast;` give an asterisk that is text. */
 const LITERAL_ASTERISK_SOURCE_RE = /\\\*|&(?:#0{0,5}42|#[xX]0{0,4}2[aA]|(?:mid)?ast);/
 
+const ASTERISK_REFERENCE_RE = /&(?:#0{0,5}42|#[xX]0{0,4}2[aA]|(?:mid)?ast);/
+
 interface EmphasisClose {
   index: number
   sawInvalidClose: boolean
@@ -188,11 +216,17 @@ function findCloseBeforeMask(rawContent: string, content: string, startContentIn
   return maskIndex === -1 || close.index < maskIndex ? close : undefined
 }
 
-/** Count the single asterisks between `start` and `end` that open emphasis and do not close there. */
-function countOpenEmphasis(content: string, start: number, end: number) {
+/**
+ * Count the single asterisks between `start` and `end` that open emphasis and do
+ * not close there. With `rawContent`, asterisks written as `\*` are left out.
+ */
+function countOpenEmphasis(rawContent: string | undefined, content: string, start: number, end: number) {
+  const next = (from: number) => rawContent ? findNextUnescapedAsterisk(rawContent, from) : content.indexOf('*', from)
   let open = 0
-  for (let index = content.indexOf('*', start); index !== -1 && index < end; index = content.indexOf('*', index + 1)) {
-    if (content[index + 1] === '*')
+  let following = -1
+  for (let index = next(start); index !== -1 && index < end; index = following) {
+    following = next(index + 1)
+    if (following === index + 1)
       return 0
     if (open && isEmphasisCloseDelimiter(content, index))
       open--
@@ -233,7 +267,9 @@ export function findNextUnescapedEmphasisClose(
     if (isMask) {
       if (canMaskClose(mask) && canPairAsteriskRuns(getAsteriskRunInfo(content, startContentIndex - 1), mask)) {
         // The first asterisks close the emphasis inside this one.
-        const inner = rawContent && LITERAL_ASTERISK_SOURCE_RE.test(rawContent) ? 0 : countOpenEmphasis(content, startContentIndex, closeIndex)
+        const inner = rawContent && ASTERISK_REFERENCE_RE.test(rawContent)
+          ? 0
+          : countOpenEmphasis(rawContent?.includes('\\*') ? rawContent : undefined, content, startContentIndex, closeIndex)
         return { index: closeIndex + (inner < mask.len ? inner : 0), sawInvalidClose }
       }
     }

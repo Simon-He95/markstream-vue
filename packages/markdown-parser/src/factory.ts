@@ -390,12 +390,16 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
   if (opts.cjkFriendly ?? true) {
     md.use(markdownItCjkFriendly)
     const inline = md.inline as unknown as InstanceType<typeof MarkdownIt>['inline']
-    inline.ruler2.before('balance_pairs', 'mask_delimiters', ({ delimiters, tokens }) => {
+    const balance = inline.ruler2.at('balance_pairs')!.fn
+    inline.ruler2.before('balance_pairs', 'mask_delimiters', (state) => {
+      const { delimiters, tokens } = state
       if (delimiters.length < 4 || !delimiters.some(d => d.marker === 42 && d.length >= 4))
         return
 
       // CJK punctuation can make a run both open and close. Narrow it only
       // when the rule of three would block a match with the adjacent run.
+      let paired: typeof delimiters | undefined
+      const punctuation = /[\p{P}\p{S}]/u
       for (let i = 0; i < delimiters.length; i++) {
         const run = delimiters[i]
         if (run.marker !== 42 || !run.open || !run.close || run.length < 2)
@@ -407,16 +411,20 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
         const right = tokens[run.token + run.length]
         const before = (left?.markup || left?.content)?.at(-1)
         const after = (right?.markup || right?.content)?.[0]
-        const punctuation = /[\p{P}\p{S}]/u
-        if (prev?.marker === 42 && prev.open && !prev.close && (prev.length + run.length) % 3 === 0
-          && after && punctuation.test(after) && before && !punctuation.test(before)) {
-          for (let j = i; j < end; j++)
-            delimiters[j].open = false
-        }
-        else if (next?.marker === 42 && next.close && next.length >= 4 && (next.length + run.length) % 3 === 0
-          && before && punctuation.test(before) && after && !punctuation.test(after)) {
-          for (let j = i; j < end; j++)
-            delimiters[j].close = false
+        const closeOnly = prev?.marker === 42 && prev.open && !prev.close && (prev.length + run.length) % 3 === 0
+          && after && punctuation.test(after) && before && !punctuation.test(before)
+        const openOnly = next?.marker === 42 && next.close && next.length >= 4 && (next.length + run.length) % 3 === 0
+          && before && punctuation.test(before) && after && !punctuation.test(after)
+        if (closeOnly || openOnly) {
+          // Preserve existing pairs, including strong nested inside emphasis.
+          if (!paired) {
+            paired = delimiters.map(d => ({ ...d }))
+            balance(Object.assign(Object.create(state), { delimiters: paired, tokens_meta: [] }))
+          }
+          if (paired[i].open && paired[end - 1].close) {
+            for (let j = i; j < end; j++)
+              delimiters[j][closeOnly ? 'open' : 'close'] = false
+          }
         }
         i = end - 1
       }

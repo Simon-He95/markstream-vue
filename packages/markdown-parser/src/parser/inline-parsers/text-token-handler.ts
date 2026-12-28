@@ -70,15 +70,16 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     // The tokenizer already paired the delimiters. Decoded text can contain
     // escaped stars, so only preview an unfinished span confirmed by the source.
     const source = state.options.final ? '' : state.raw ?? ''
-    const tail = source && /(?:^|\s)\*{4,}\s/.test(content)
+    const tail = source && /^(?:[^*]*\s)?\*{4,}\s/.test(content)
       ? /\s(\*{1,2})([\p{L}\p{N}][^*]*)$/u.exec(content)
       : null
     const openStrong = source.startsWith('**') && /^\*\*[^*\s][^*]*\s\*{4,}(?:\s|$)/.test(content)
     const marker = tail?.[1] ?? (openStrong ? '**' : '')
     const start = tail ? tail.index + 1 : 0
-    // An entity or escape after the opener changes the length of the visible tail.
-    if (marker && (marker === '*' || !state.requireClosingStrong)
-      && (!tail || source.slice(0, source.lastIndexOf('*') + 1).endsWith(content.slice(0, start + marker.length)))) {
+    // Entities can shift either side of the opener, and later tokens can contain stars.
+    const mask = tail && /(?:^|\s)\*{4,}(?=\s)/.exec(source)
+    const typed = mask && source.includes(tail[0].slice(0, marker.length + 2), mask.index + mask[0].length)
+    if ((openStrong || typed) && (marker === '*' || !state.requireClosingStrong)) {
       const inner = content.slice(start + marker.length)
       if (start)
         state.pushText(content.slice(0, start))

@@ -118,6 +118,21 @@ it.each(['&amp;', '\\!'])('keeps the pending strong type while decoding %s after
     expect(p.children.at(-1).type).toBe('strong')
   }
   expect(parse(start + suffix, false)).toEqual(parse(`${start + suffix}**`, true))
+  expect(parse(`PIN: **** ${suffix} **next`, false).at(-1)).toEqual(['strong', 'next'])
+})
+
+it.each(['*价格**￥50**元*', '*价格**￥50***', '*说明**「A」**。*'])('preserves nested CJK pairs in %s before a mask', (start) => {
+  const stream = getMarkdown('nested-cjk-mask')
+  const first = (source: string, final: boolean) => (parseMarkdownToStructure(source, stream, { streamParse: true, final })[0] as any).children[0]
+  const before = first(start, false)
+  expect(before.children[1].type).toBe('strong')
+  expect(first(`${start} PIN: ***`, false)).toEqual(before)
+  expect(first(`${start} PIN: ****`, false)).toEqual(before)
+  expect(first(`${start} PIN: ****`, true)).toEqual(before)
+})
+
+it.each(['[x](x*)', '`*`', '*x*'])('keeps a pending strong before %s', (suffix) => {
+  expect(parse(`PIN: **** **bold ${suffix}`, false)[1]).toEqual(['strong', 'bold '])
 })
 
 describe.each(['&#42;', '&#042;', '&#x2a;', '&#X2A;', '&ast;', '&midast;'])('asterisk written as %s', (reference) => {

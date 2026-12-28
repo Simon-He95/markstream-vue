@@ -77,10 +77,21 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       if (mask) {
         const start = end + opener.index + 1
         const suffix = content.slice(start)
-        // A nested opener must also be present in the source. A single opener
-        // can be followed by decoded entities or escapes in its body.
-        const check = suffix.includes('*', opener[1].length) ? suffix : suffix.slice(0, opener[1].length + 1)
-        if (source.includes(opener[0][0] + check, mask.index + mask[0].length)) {
+        const markerLength = opener[1].length
+        const at = source.indexOf(opener[0] + suffix[markerLength], mask.index + mask[0].length)
+        const nested = suffix.indexOf('*', markerLength)
+        let typed = at !== -1
+        if (typed && nested !== -1) {
+          // Compare the body up to the next source star. Decoding the star
+          // itself would let an escape or character reference open a span.
+          const from = at + opener[0].length
+          const to = source.indexOf('*', from)
+          const raw = source.slice(from, to)
+          const body = suffix.slice(markerLength, nested)
+          const unescape = state.options.markdownIt?.utils.unescapeAll
+          typed = to !== -1 && (raw === body || (typeof unescape === 'function' && unescape(raw) === body))
+        }
+        if (typed) {
           const tail = { type: 'text', content: suffix, raw: suffix } as MarkdownToken
           const options = { ...state.options, hasAsteriskMask: false }
           const nodes = state.parseInlineTokens([tail], suffix, undefined, options)

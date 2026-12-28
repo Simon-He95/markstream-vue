@@ -152,6 +152,18 @@ it('keeps decoded asterisks literal in a preview after a mask', () => {
   expect(parse('PIN: **** *italic **', false)).toEqual([['text', 'PIN: **** '], ['emphasis', 'italic ']])
 })
 
+it.each(['R&amp;D', 'A\\!', 'x&#38;y', 'x&amp;y and \\!'])('keeps outer strong around %s while nested emphasis opens', (body) => {
+  for (const prefix of ['PIN: **** ', '**Card:** **** ']) {
+    const stream = getMarkdown('mask-nested-entity')
+    for (const suffix of ['', '*', '*x']) {
+      const [p] = parseMarkdownToStructure(`${prefix}**${body} ${suffix}`, stream, { final: false, streamParse: true }) as any[]
+      expect(p.children.at(-1).type).toBe('strong')
+      if (suffix === '*x')
+        expect(p.children.at(-1).children.at(-1).type).toBe('emphasis')
+    }
+  }
+})
+
 describe.each(['&#42;', '&#042;', '&#x2a;', '&#X2A;', '&ast;', '&midast;'])('asterisk written as %s', (reference) => {
   it.each([true, false])('does not close emphasis (final: %s)', (final) => {
     expect(parse(`Mask *!${reference} end`, final)).toEqual([['text', 'Mask *!* end']])

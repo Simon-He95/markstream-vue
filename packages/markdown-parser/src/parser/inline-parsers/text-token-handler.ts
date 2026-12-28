@@ -525,10 +525,13 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
     rawContent = rawContent.slice(3)
     content = content.slice(3)
   }
-  // While streaming, a lone `<` or a `1` that starts a line can still turn into a
-  // tag or an ordered list. In a final parse they are real characters.
+  // While streaming, a lone `<` at the end or a `1` that starts a line can still
+  // turn into a tag or an ordered list. In a final parse they are real characters.
+  const nextToken = state.tokens[state.index + 1]
+  const isTypedTagStart = token.content === '<'
+    && (!nextToken || nextToken.type === 'label_close' || nextToken.markup === 'linkify')
   if (state.options?.final !== true
-    && (token.content === '<' || (content === '1' && state.tokens[state.index - 1]?.tag === 'br'))) {
+    && (isTypedTagStart || (content === '1' && state.tokens[state.index - 1]?.tag === 'br'))) {
     state.index++
     return
   }
@@ -567,7 +570,6 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
       state.currentTextNode = state.result[state.result.length - 1] as TextNode
     }
   }
-  const nextToken = state.tokens[state.index + 1]
   // A text token made up exclusively of inline markers is a mid-state artifact
   // while streaming (the user is still typing `***`, `` ` `` or `$x$`), so the
   // streaming path keeps dropping it. A final parse is authoritative: the

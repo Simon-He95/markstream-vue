@@ -51,6 +51,13 @@ export function dispatchInlineToken(state: InlineParseState, token: MarkdownToke
       state.index++
       break
     case 'html_inline': {
+      // A complete comment is invisible in CommonMark and in browsers. It has no
+      // tag name, so parsing it as HTML would display it as inline code.
+      const html = String(token.content ?? '')
+      if (html.startsWith('<!--') && html.endsWith('-->')) {
+        state.index++
+        break
+      }
       const [node, index] = parseHtmlInlineCodeToken(token, state.tokens, state.index, state.parseInlineTokens, state.raw, state.pPreToken, state.options)
       state.pushParsed(node)
       state.index = index

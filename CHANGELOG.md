@@ -1,9 +1,18 @@
-## [2.0.43](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.42...markstream-vue@2.0.43) (2026-12-26)
+## [2.0.43](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.42...markstream-vue@2.0.43) (2026-12-28)
 
 ### Fixes
 
 - Keep an unclosed inline code span literal in final parses, so a trailing backtick run is rendered as text instead of being dropped when the stream finishes. This release includes `stream-markdown-parser@1.2.41`. ([#891](https://github.com/Simon-He95/markstream-vue/pull/891))
+- Preserve literal brackets, comparison signs and number-only lines when a stream ends. Keep text after nested links, comparisons and colons in admonitions. Hide complete inline HTML comments outside code. ([#893](https://github.com/Simon-He95/markstream-vue/pull/893), [#896](https://github.com/Simon-He95/markstream-vue/pull/896), [#900](https://github.com/Simon-He95/markstream-vue/pull/900), [#902](https://github.com/Simon-He95/markstream-vue/pull/902), [#905](https://github.com/Simon-He95/markstream-vue/pull/905))
+- Preserve asterisk masks such as `PIN: ****` alongside escaped stars, nested emphasis and CJK punctuation. ([#904](https://github.com/Simon-He95/markstream-vue/pull/904))
+- Keep list text that resembles a task marker and recognize checked items with tab-separated labels. ([#892](https://github.com/Simon-He95/markstream-vue/pull/892))
+- Keep streamed list items visible when a partial thematic break such as `* **` turns into bold list text.
+- Align task checkboxes in Solid, reveal code highlighting while streaming and resize folded diffs. In Angular, apply the last code or diff update received during editor setup. ([#898](https://github.com/Simon-He95/markstream-vue/pull/898), [#899](https://github.com/Simon-He95/markstream-vue/pull/899))
 - Correct the unreachable security contact email in `SECURITY.md`.
+
+### Performance
+
+- Reuse unchanged Vue task items as a list grows during streaming. ([#897](https://github.com/Simon-He95/markstream-vue/pull/897))
 
 ## [2.0.41](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.40...markstream-vue@2.0.41) (2026-12-21)
 

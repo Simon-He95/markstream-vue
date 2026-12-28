@@ -42,6 +42,8 @@ function parseInlineChildren(
   }
 
   let parseContext = ensureParseContext(options)
+  if (raw?.includes('****'))
+    parseContext = { ...parseContext, hasAsteriskMask: true }
   const inheritedContext = parseContext.linkifyDemotionContext
   const inferredContext = inferLinkifyDemotionContext(raw)
   const linkifyDemotionContext = {
@@ -122,8 +124,16 @@ function parseInlineChildren(
     }
   }
 
+  const maxNesting = parseContext.hasAsteriskMask ? Number(parseContext.markdownIt?.options.maxNesting ?? 100) : Infinity
   while (state.index < state.tokens.length) {
     const token = state.tokens[state.index] as MarkdownToken
+    // A single long closing run can pair thousands of openers in the
+    // tokenizer's delimiter pass, which runs after its nesting check.
+    if (token.level != null && token.level >= maxNesting && token.markup && (token.tag === 'em' || token.tag === 'strong')) {
+      pushText(token.markup)
+      state.index++
+      continue
+    }
     dispatchInlineToken(state, token)
   }
 

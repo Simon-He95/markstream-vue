@@ -387,8 +387,32 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
   // (through the same `scanDelims` seam) GFM strikethrough; markdown-it-ts exposes
   // `md.inline.State` as of 1.1.3, which is what the plugin subclasses. Install it before
   // anything reads tokens.
-  if (opts.cjkFriendly ?? true)
+  if (opts.cjkFriendly ?? true) {
+    const inline = md.inline as unknown as InstanceType<typeof MarkdownIt>['inline']
+    const standardScan = inline.State.prototype.scanDelims
     md.use(markdownItCjkFriendly)
+    // The plugin creates a new state class for this MarkdownIt instance.
+    const proto = inline.State.prototype
+    const cjkScan = proto.scanDelims
+    proto.scanDelims = function (this: typeof proto & { hasMask?: boolean }, start, canSplitWord) {
+      const run = cjkScan.call(this, start, canSplitWord)
+      if (!run?.can_open || !run.can_close || run.length < 2 || this.src.charAt(start) !== '*'
+        || !(this.hasMask ??= this.src.includes('****'))) {
+        return run
+      }
+
+      // A two-sided delimiter can prevent a valid match under the rule of three.
+      // Use the original direction for a long run and the pair that closes it.
+      const standard = standardScan.call(this, start, canSplitWord)
+      const end = start + run.length
+      if (run.length >= 4 || (standard?.can_close && !standard.can_open && !/[\p{Ps}\p{Pi}]/u.test(this.src.charAt(end))))
+        return standard
+      const next = this.src.indexOf('*', end)
+      if (next !== -1 && this.src.slice(next, next + 4) === '****' && !/\s/.test(this.src.charAt(next - 1)))
+        return standard
+      return run
+    }
+  }
 
   if (opts.enableMath ?? true) {
     const mergedMathOptions: MathOptions = { ...(getDefaultMathOptions() ?? {}), ...(opts.mathOptions ?? {}) }

@@ -52,9 +52,46 @@ function isEscapedAsteriskText(state: InlineParseState) {
   return hasOnlyEscapedAsterisks(state.asteriskSourceMap, state.tokens, state.index)
 }
 
+function hasAsteriskMask(state: InlineParseState, content: string) {
+  if (state.raw == null)
+    return state.options.hasAsteriskMask || content.includes('****')
+  if (!state.options.hasAsteriskMask)
+    return false
+  // Pairing may have consumed part of a run at either edge of this token.
+  return content.includes('****')
+    || (content.startsWith('*') && state.tokens[state.index - 1]?.markup?.startsWith('*'))
+    || (content.endsWith('*') && state.tokens[state.index + 1]?.markup?.startsWith('*'))
+}
+
 function handleEmphasis(state: InlineParseState, content: string, token: MarkdownToken): boolean | string {
   if (!content.includes('*'))
     return false
+  if (hasAsteriskMask(state, content)) {
+    // The tokenizer already paired the delimiters. Decoded text can contain
+    // escaped stars, so only preview an unfinished span confirmed by the source.
+    const preview = !state.options.final && state.raw?.endsWith(content)
+    const tail = preview && /(?:^|\s)\*{4,}\s/.test(content)
+      ? /\s(\*{1,2})([\p{L}\p{N}][^*]*)$/u.exec(content)
+      : null
+    const openStrong = preview && /^\*\*[^*\s][^*]*\s\*{4,}(?:\s|$)/.test(content)
+    const marker = tail?.[1] ?? (openStrong ? '**' : '')
+    if (marker && (marker === '*' || !state.requireClosingStrong)) {
+      const start = tail ? tail.index + 1 : 0
+      const inner = content.slice(start + marker.length)
+      if (start)
+        state.pushText(content.slice(0, start))
+      state.pushParsed({
+        type: marker === '*' ? 'emphasis' : 'strong',
+        children: [{ type: 'text', content: inner, raw: inner }],
+        raw: content.slice(start),
+      })
+    }
+    else {
+      state.pushText(content)
+    }
+    state.index++
+    return true
+  }
   // `\*` is literal text, also when the run has other inline tokens.
   if (isCurrentStreamToken(state, token) && isEscapedAsteriskText(state))
     return false
@@ -380,7 +417,7 @@ function handleEmphasisBeforeCode(state: InlineParseState, content: string, toke
   return handled
 }
 
-function handleInlineCodeContent(state: InlineParseState, content: string, _token: MarkdownToken): boolean {
+function handleInlineCodeContent(state: InlineParseState, content: string, _token: MarkdownToken): boolean | string {
   // Need at least one backtick to consider inline code
   if (!content.includes('`'))
     return false
@@ -460,10 +497,8 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
     code: codeContent,
     raw: String(codeContent ?? ''),
   } as ParsedNode)
-  if (after) {
-    state.dispatchToken({ type: 'text', content: after, raw: after } as unknown as MarkdownToken)
-    state.index--
-  }
+  if (after)
+    return after
   state.index++
   return true
 }
@@ -492,7 +527,7 @@ function commitTextNode(state: InlineParseState, content: string, token: Markdow
 }
 
 export function handleTextToken(state: InlineParseState, token: MarkdownToken) {
-  // Each continuation consumes an emphasis delimiter before returning a suffix.
+  // Each continuation consumes an inline delimiter before returning a suffix.
   let remaining = handleTextTokenPart(state, token)
   while (remaining !== undefined) {
     const suffix = remaining
@@ -578,7 +613,7 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   // is not final.
   if (state.options?.final !== true
     && (((content === '`' || content === '|' || content === '$') && !hasEscapedMarkup(token, `\\${content}`))
-      || (/^\*+$/.test(content) && !hasEscapedMarkup(token, '\\*')))) {
+      || (/^\*+$/.test(content) && !hasAsteriskMask(state, content) && !hasEscapedMarkup(token, '\\*')))) {
     state.index++
     return
   }
@@ -614,8 +649,11 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   }
   // Use raw token content for inline-code fallback parsing so backslashes
   // inside code spans are preserved (e.g. `\\(...\\)`).
-  if ((markerFlags & INLINE_TEXT_MARKER_BACKTICK) !== 0 && handleInlineCodeContent(state, rawContent, token))
-    return
+  if ((markerFlags & INLINE_TEXT_MARKER_BACKTICK) !== 0) {
+    const handledCode = handleInlineCodeContent(state, rawContent, token)
+    if (handledCode)
+      return typeof handledCode === 'string' ? handledCode : undefined
+  }
   if ((markerFlags & (INLINE_TEXT_MARKER_BANG | INLINE_TEXT_MARKER_OPEN_BRACKET)) === (INLINE_TEXT_MARKER_BANG | INLINE_TEXT_MARKER_OPEN_BRACKET)
     && handleInlineImageContent(state, content)) {
     return

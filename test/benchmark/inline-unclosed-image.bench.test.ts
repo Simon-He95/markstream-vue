@@ -66,24 +66,21 @@ function bestOf(input: string, final: boolean, runs = 3) {
 }
 
 /**
- * `smallInputs` hold the same characters as `largeInput`, so a linear scan costs
- * the same on both sides and a quadratic one costs ~4x more.
- *
- * Each side is sampled on its own and the two smallest samples are compared. A
- * busy runner only ever adds time, so a minimum converges on the real cost; a
- * ratio taken inside one repetition needs *both* sides to escape contention in
- * that same repetition, which a shared runner cannot promise. That is why this
- * measured 2.25 for a linear parse on a loaded Ubuntu job while the same code
- * measures ~1.1 when sampled this way.
+ * Compare independent minima so the two sizes need not escape CI contention
+ * in the same round. Alternate the order to spread short load spikes across sizes.
  */
-function equalVolumeRatio(smallInputs: string[], largeInput: string, final: boolean, runs = 9) {
-  const parseAll = (inputs: string[]) => {
-    for (const input of inputs)
+function measureScaling(smallInputs: string[], largeInput: string, final: boolean, runs = 9) {
+  // A stream caches its last source. Sharing it across sizes would time
+  // an append or reset instead of the same warmed parse on each side.
+  const largeMd = final ? md : getMarkdown('inline-unclosed-image-bench-large')
+  const parseSmall = () => {
+    for (const input of smallInputs)
       parseMarkdownToStructure(input, md, { final })
   }
-  const measure = (inputs: string[]) => {
+  const parseLarge = () => parseMarkdownToStructure(largeInput, largeMd, { final })
+  const measure = (parse: () => void) => {
     const start = performance.now()
-    parseAll(inputs)
+    parse()
     return performance.now() - start
   }
 
@@ -91,22 +88,20 @@ function equalVolumeRatio(smallInputs: string[], largeInput: string, final: bool
   // timing: the first timed repetition would otherwise pay for making the hot
   // loops optimized, which skewed an early quadratic measurement to ~1x.
   for (let pass = 0; pass < 2; pass++) {
-    parseAll(smallInputs)
-    parseAll([largeInput])
+    parseSmall()
+    parseLarge()
   }
 
   let smallMs = Number.POSITIVE_INFINITY
   let largeMs = Number.POSITIVE_INFINITY
   for (let run = 0; run < runs; run++) {
-    // Alternate the order: one side never systematically pays for the heap
-    // growth or the CPU ramp of the repetition before it.
     if (run % 2 === 0) {
-      smallMs = Math.min(smallMs, measure(smallInputs))
-      largeMs = Math.min(largeMs, measure([largeInput]))
+      smallMs = Math.min(smallMs, measure(parseSmall))
+      largeMs = Math.min(largeMs, measure(parseLarge))
     }
     else {
-      largeMs = Math.min(largeMs, measure([largeInput]))
-      smallMs = Math.min(smallMs, measure(smallInputs))
+      largeMs = Math.min(largeMs, measure(parseLarge))
+      smallMs = Math.min(smallMs, measure(parseSmall))
     }
   }
   return { ratio: largeMs / Math.max(0.001, smallMs), smallMs, largeMs }
@@ -154,13 +149,11 @@ describe('unclosed image destinations — final parse', () => {
     // threshold below is calibrated against what it measures.
     const small = 1600
     const smallInputs = [0, 1, 2, 3].map(seed => makeTargets(small, seed))
-    const final = equalVolumeRatio(smallInputs, makeTargets(small * 4), true)
+    const final = measureScaling(smallInputs, makeTargets(small * 4), true)
 
     // Streaming is measured on a bigger pair: its absolute times are small, so
     // a ratio at the sizes above is mostly noise there.
-    const streamSmallMs = bestOf(makeTargets(3200), false)
-    const streamLargeMs = bestOf(makeTargets(12_800), false)
-    const streamRatio = streamLargeMs / Math.max(0.001, streamSmallMs)
+    const stream = measureScaling([makeTargets(3200)], makeTargets(12_800), false)
 
     // Logged only: the token rewrite still grows faster than linear at this size
     // (it splices a growing token array once per folded link), which is a
@@ -171,7 +164,7 @@ describe('unclosed image destinations — final parse', () => {
       `[unclosed-image-bench] final ${small}x4=${final.smallMs.toFixed(1)}ms ${small * 4}=${final.largeMs.toFixed(1)}ms ratio=${final.ratio.toFixed(2)}x (equal volume)`,
     )
     console.log(
-      `[unclosed-image-bench] stream 3200=${streamSmallMs.toFixed(1)}ms 12800=${streamLargeMs.toFixed(1)}ms ratio=${streamRatio.toFixed(2)}x (4x input)`,
+      `[unclosed-image-bench] stream 3200=${stream.smallMs.toFixed(1)}ms 12800=${stream.largeMs.toFixed(1)}ms ratio=${stream.ratio.toFixed(2)}x (4x input)`,
     )
     console.log(`[unclosed-image-bench] final ${small * 8}=${tailMs.toFixed(1)}ms (logged only)`)
 
@@ -180,6 +173,6 @@ describe('unclosed image destinations — final parse', () => {
     // windows), so 3.0 keeps ~44% headroom above the slowest observed CI run
     // while still failing the quadratic curve by a wide margin.
     expect(final.ratio).toBeLessThan(3)
-    expect(streamRatio).toBeLessThan(8)
+    expect(stream.ratio).toBeLessThan(8)
   }, 120_000)
 })

@@ -70,24 +70,33 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     // The tokenizer already paired the delimiters. Decoded text can contain
     // escaped stars, so only preview an unfinished span confirmed by the source.
     const source = state.options.final ? '' : state.raw ?? ''
-    const tail = source && /^(?:[^*]*\s)?\*{4,}\s/.test(content)
-      ? /\s(\*{1,2})([\p{L}\p{N}][^*]*)$/u.exec(content)
-      : null
-    const openStrong = source.startsWith('**') && /^\*\*[^*\s][^*]*\s\*{4,}(?:\s|$)/.test(content)
-    const marker = tail?.[1] ?? (openStrong ? '**' : '')
-    const start = tail ? tail.index + 1 : 0
-    // Entities can shift either side of the opener, and later tokens can contain stars.
-    const mask = tail && /(?:^|\s)\*{4,}(?=\s)/.exec(source)
-    const typed = mask && source.includes(tail[0].slice(0, marker.length + 2), mask.index + mask[0].length)
-    if ((openStrong || typed) && (marker === '*' || !state.requireClosingStrong)) {
-      const inner = content.slice(start + marker.length)
-      if (start)
-        state.pushText(content.slice(0, start))
-      state.pushParsed({
-        type: marker === '*' ? 'emphasis' : 'strong',
-        children: [{ type: 'text', content: inner, raw: inner }],
-        raw: content.slice(start),
-      })
+    if (source && /^(?:[^*]*\s)?\*{4,}\s/.test(content)) {
+      const end = content.lastIndexOf('****') + 4
+      const opener = /\s(\*{1,2})(?=[\p{L}\p{N}])/u.exec(content.slice(end))
+      const mask = opener && /(?:^|\s)\*{4,}(?=\s)/.exec(source)
+      if (mask) {
+        const start = end + opener.index + 1
+        const suffix = content.slice(start)
+        // A nested opener must also be present in the source. A single opener
+        // can be followed by decoded entities or escapes in its body.
+        const check = suffix.includes('*', opener[1].length) ? suffix : suffix.slice(0, opener[1].length + 1)
+        if (source.includes(opener[0][0] + check, mask.index + mask[0].length)) {
+          const tail = { type: 'text', content: suffix, raw: suffix } as MarkdownToken
+          const options = { ...state.options, hasAsteriskMask: false }
+          const nodes = state.parseInlineTokens([tail], suffix, undefined, options)
+          if (nodes[0]?.type === 'strong' || nodes[0]?.type === 'emphasis') {
+            state.pushText(content.slice(0, start))
+            for (const node of nodes)
+              state.pushParsed(node)
+            state.index++
+            return true
+          }
+        }
+      }
+    }
+    if (!state.requireClosingStrong && source.startsWith('**') && /^\*\*[^*\s][^*]*\s\*{4,}(?:\s|$)/.test(content)) {
+      const inner = content.slice(2)
+      state.pushParsed({ type: 'strong', children: [{ type: 'text', content: inner, raw: inner }], raw: content })
     }
     else {
       state.pushText(content)

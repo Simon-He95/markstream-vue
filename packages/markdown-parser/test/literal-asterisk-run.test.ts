@@ -135,6 +135,23 @@ it.each(['[x](x*)', '`*`', '*x*'])('keeps a pending strong before %s', (suffix) 
   expect(parse(`PIN: **** **bold ${suffix}`, false)[1]).toEqual(['strong', 'bold '])
 })
 
+it.each(['PIN: **** ', 'PIN: **** &amp; ', '**Card:** **** ', '`Card` **** ', 'Card **** **** **** 1234 '])('keeps the outer preview while typing a nested span after %s', (prefix) => {
+  const stream = getMarkdown('nested-mask-preview')
+  for (const suffix of ['**bold ', '**bold *', '**bold *x', '**bold *x*', '**bold *x***']) {
+    const [p] = parseMarkdownToStructure(prefix + suffix, stream, { final: false, streamParse: true }) as any[]
+    const strong = p.children.find((n: any) => n.type === 'strong' && n.children[0]?.content?.startsWith('bold'))
+    expect(strong, suffix).toBeDefined()
+    if (suffix === '**bold *x')
+      expect(strong.children[1].type).toBe('emphasis')
+  }
+})
+
+it('keeps decoded asterisks literal in a preview after a mask', () => {
+  for (const escape of ['\\*', '&#42;'])
+    expect(parse(`PIN: **** **bold ${escape}next`, false)).toEqual([['text', 'PIN: **** **bold *next']])
+  expect(parse('PIN: **** *italic **', false)).toEqual([['text', 'PIN: **** '], ['emphasis', 'italic ']])
+})
+
 describe.each(['&#42;', '&#042;', '&#x2a;', '&#X2A;', '&ast;', '&midast;'])('asterisk written as %s', (reference) => {
   it.each([true, false])('does not close emphasis (final: %s)', (final) => {
     expect(parse(`Mask *!${reference} end`, final)).toEqual([['text', 'Mask *!* end']])

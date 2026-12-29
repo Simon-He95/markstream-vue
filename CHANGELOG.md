@@ -1,3 +1,10 @@
+## [2.0.44](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.43...markstream-vue@2.0.44) (2026-12-29)
+
+### Fixes
+
+- Preserve literal URL characters in autolink and bare URL labels. This release includes `stream-markdown-parser@1.2.42`. ([#906](https://github.com/Simon-He95/markstream-vue/pull/906))
+- Preserve line breaks in image alt text. ([#907](https://github.com/Simon-He95/markstream-vue/pull/907))
+
 ## [2.0.43](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.42...markstream-vue@2.0.43) (2026-12-28)
 
 ### Fixes

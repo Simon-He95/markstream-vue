@@ -1,5 +1,6 @@
 import type { MarkdownToken, ParsedNode, TextNode } from '../../types'
 import type { InlineParseState } from './inline-parser-state'
+import { getOpenBacktick } from '../../plugins/literalBackticks'
 import {
   countUnescapedAsterisks,
   createAsteriskSourceMap,
@@ -120,7 +121,10 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     return false
 
   // This fallback span is outside the mask, even if a sibling token contained one.
-  const spanOptions = state.options.hasAsteriskMask ? { ...state.options, hasAsteriskMask: false } : state.options
+  const hasLiteralBackticks = state.options.hasLiteralBackticks || getOpenBacktick(state.tokens[state.index]) !== undefined
+  const spanOptions = state.options.hasAsteriskMask || hasLiteralBackticks
+    ? { ...state.options, hasAsteriskMask: false, hasLiteralBackticks }
+    : state.options
   const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1
     ? state.raw
     : String(token.content ?? '')
@@ -447,6 +451,13 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
   if (!content.includes('`'))
     return false
   const findFirstUnescapedBacktick = (src: string) => {
+    // The tokenizer knows which backticks are escaped. What is left of the
+    // token around an open code span has only literal ones.
+    const open = getOpenBacktick(state.tokens[state.index])
+    if (open)
+      return isCurrentStreamToken(state, _token) && open.content.endsWith(src) ? Math.max(open.index - open.content.length + src.length, -1) : -1
+    if (state.options.hasLiteralBackticks)
+      return -1
     for (let idx = 0; idx < src.length; idx++) {
       if (src[idx] !== '`')
         continue

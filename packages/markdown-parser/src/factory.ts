@@ -16,6 +16,7 @@ import { applyFixListItem } from './plugins/fixListItem'
 import { applyFixStrongTokens } from './plugins/fixStrongTokens'
 import { applyFixTableTokens } from './plugins/fixTableTokens'
 import { registerCacheStableLinkValidator } from './plugins/linkTokenMetadata'
+import { applyLiteralBackticks } from './plugins/literalBackticks'
 import { applyMath } from './plugins/math'
 import { applyRenderRules } from './renderers'
 
@@ -380,6 +381,8 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
   applyInlineLinkifyHtmlTagGuard(md, opts.customHtmlTags)
 
   applyLinkifyCandidateFilter(md)
+
+  applyLiteralBackticks(md)
 
   // CJK text has no spaces around its punctuation, which is exactly where CommonMark's
   // flanking rules drop `**`/`*` pairs (`**快。**Pi`, `说明**「A」**。和**「B」**。`).

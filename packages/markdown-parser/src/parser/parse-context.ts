@@ -12,6 +12,8 @@ export interface ParseContext extends ParseOptions {
   disableStreamParse: boolean
   disableStructuredReuse: boolean
   hasAsteriskMask?: boolean
+  /** The text is part of a token whose backticks are already resolved. */
+  hasLiteralBackticks?: boolean
   insideStrong: boolean
   isFragment: boolean
   linkifyDemotionContext?: LinkifyDemotionContext

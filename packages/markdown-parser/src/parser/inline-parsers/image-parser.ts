@@ -1,6 +1,9 @@
 import type { ImageNode, MarkdownToken } from '../../types'
 
 function stringifyAltToken(token: MarkdownToken): string {
+  if (token.type === 'softbreak' || token.type === 'hardbreak')
+    return '\n'
+
   if (token.type === 'math_inline') {
     if (token.raw)
       return String(token.raw)

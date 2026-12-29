@@ -79,8 +79,18 @@ export function parseLinkToken(
     childTokens[childTokens.length - 1] = adjustedLastLinkToken
   }
 
+  // The label of an autolink or bare URL is the URL itself, which markdown-it
+  // hands over as one literal text token. Re-reading it as inline markdown would
+  // drop `*` or backticks from the URL the reader sees.
+  const isUrlLabel = (openToken.markup === 'autolink' || openToken.markup === 'linkify')
+    && childTokens.length === 1
+    && childTokens[0].type === 'text'
+  const urlLabel = isUrlLabel ? String(childTokens[0].content ?? '') : ''
+
   // Parse the collected tokens as inline content
-  const children = parseInlineTokens(childTokens, undefined, undefined, options)
+  const children = isUrlLabel
+    ? [{ type: 'text' as const, content: urlLabel, raw: urlLabel }]
+    : parseInlineTokens(childTokens, undefined, undefined, options)
   const linkText = children
     .map((node) => {
       const nodeAny = node as unknown as { content?: string, raw?: string }

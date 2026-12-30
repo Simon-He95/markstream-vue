@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { getMergedNodeComponents, useCustomNodeComponents } from '../../utils/nodeComponents'
 import EmojiNode from '../EmojiNode'
+import EmphasisNode from '../EmphasisNode'
 import FootnoteReferenceNode from '../FootnoteReferenceNode'
 import HighlightNode from '../HighlightNode'
 import HtmlInlineNode from '../HtmlInlineNode'
@@ -43,6 +44,7 @@ const nodeComponents = computed(() =>
     link: LinkNode,
     html_inline: HtmlInlineNode,
     strong: StrongNode,
+    emphasis: EmphasisNode,
     strikethrough: StrikethroughNode,
     highlight: HighlightNode,
     insert: InsertNode,

@@ -6,6 +6,7 @@ interface OpenBacktick {
   content: string
   /** Index of the first backtick that can open a code span, or -1. */
   index: number
+  preview?: string
 }
 
 const META_KEY = 'markstreamOpenBacktick'
@@ -24,20 +25,34 @@ export function applyLiteralBackticks(md: MarkdownIt) {
       for (let start = 0; start < children.length; start++) {
         let content = ''
         let index = -1
+        let preview = ''
+        let literalAfterOpener = false
         let hasLiteral = false
         let end = start
         for (; children[end]?.type === 'text' || children[end]?.type === 'text_special'; end++) {
           const token = children[end]
-          if (isLiteralBacktick(token))
+          const literal = isLiteralBacktick(token)
+          if (literal) {
             hasLiteral = true
-          else if (index === -1 && token.content.includes('`'))
-            index = content.length + token.content.indexOf('`')
+            literalAfterOpener = index !== -1
+          }
+          if (index !== -1) {
+            preview += token.type === 'text_special' ? token.markup : token.content
+          }
+          else if (!literal && token.content.includes('`')) {
+            const offset = token.content.indexOf('`')
+            index = content.length + offset
+            preview = token.content.slice(offset)
+          }
           content += token.content
         }
-        // `text_join` keeps the last token of the run.
         if (hasLiteral) {
+          const open: OpenBacktick = { content, index }
+          if (literalAfterOpener)
+            open.preview = preview
+          // `text_join` keeps the last token of the run.
           const last = children[end - 1]
-          last.meta = { ...last.meta, [META_KEY]: { content, index } satisfies OpenBacktick }
+          last.meta = { ...last.meta, [META_KEY]: open }
         }
         start = end
       }

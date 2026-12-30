@@ -89,3 +89,27 @@ describe('unescaped backtick after an escaped one', () => {
     expect(run([token], 'Use `open')).toEqual(run([{ ...token }], 'Use `open'))
   })
 })
+
+describe('literal backticks after an unmatched opener', () => {
+  it('keeps an unmatched double run literal until both closing ticks arrive', () => {
+    const source = 'Use ``x\\`\\` here'
+    for (const final of [false, true]) {
+      expect(parse(source, final)).toEqual([['text', 'Use ``x`` here']])
+      expect(parse(`${source}\``, final)).toEqual([['text', 'Use ``x`` here`']])
+      expect(parse(`${source}\`\``, final)).toEqual([['text', 'Use '], ['inline_code', 'x\\`\\` here']])
+      expect(parse(`${source} **bold**`, final)).toEqual([['text', 'Use ``x`` here '], ['strong', [['text', 'bold']]]])
+    }
+  })
+
+  it.each(['x&#96; here', '&#x60; &amp; here', 'x&grave; here'])('preserves the source of %s during preview', (body) => {
+    for (let i = 1; i <= body.length; i++) {
+      const prefix = body.slice(0, i).trimEnd()
+      expect(parse(`Use \`${prefix}`, false)).toEqual([['text', 'Use '], ['inline_code', prefix]])
+    }
+    expect(parse(`Use \`${body}\``, true)).toEqual([['text', 'Use '], ['inline_code', body]])
+  })
+
+  it('decodes the entity as text when the stream ends without a closer', () => {
+    expect(parse('Use `x&#96; here', true)).toEqual([['text', 'Use `x` here']])
+  })
+})

@@ -14,6 +14,7 @@ import { MathInlineNodeAsync } from '../NodeRenderer/asyncComponent'
 import ReferenceNode from '../ReferenceNode'
 import StrikethroughNode from '../StrikethroughNode'
 import StrongNode from '../StrongNode'
+import SubscriptNode from '../SubscriptNode'
 import SuperscriptNode from '../SuperscriptNode'
 import TextNode from '../TextNode'
 
@@ -46,6 +47,7 @@ const nodeComponents = computed(() => ({
   strikethrough: StrikethroughNode,
   highlight: HighlightNode,
   insert: InsertNode,
+  subscript: SubscriptNode,
   superscript: SuperscriptNode,
   emoji: EmojiNode,
   math_inline: MathInlineNodeAsync,

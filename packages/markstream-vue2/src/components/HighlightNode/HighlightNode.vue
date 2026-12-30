@@ -3,6 +3,7 @@ import { getCustomNodeComponents } from '../../utils/nodeComponents'
 import EmojiNode from '../EmojiNode'
 import EmphasisNode from '../EmphasisNode'
 import FootnoteReferenceNode from '../FootnoteReferenceNode'
+import HighlightNode from '../HighlightNode'
 import HtmlInlineNode from '../HtmlInlineNode'
 import InlineCodeNode from '../InlineCodeNode'
 import InsertNode from '../InsertNode'
@@ -42,6 +43,7 @@ const nodeComponents = {
   strong: StrongNode,
   emphasis: EmphasisNode,
   strikethrough: StrikethroughNode,
+  highlight: HighlightNode,
   insert: InsertNode,
   subscript: SubscriptNode,
   superscript: SuperscriptNode,

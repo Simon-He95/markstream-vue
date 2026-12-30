@@ -7,6 +7,7 @@ import FootnoteReferenceNode from '../FootnoteReferenceNode'
 import HighlightNode from '../HighlightNode'
 import HtmlInlineNode from '../HtmlInlineNode'
 import InlineCodeNode from '../InlineCodeNode'
+import InsertNode from '../InsertNode'
 import LinkNode from '../LinkNode'
 import NodeChildRenderer from '../NodeChildRenderer'
 import { MathInlineNodeAsync } from '../NodeRenderer/asyncComponent'
@@ -45,6 +46,7 @@ const nodeComponents = computed(() => ({
   emphasis: EmphasisNode,
   strikethrough: StrikethroughNode,
   highlight: HighlightNode,
+  insert: InsertNode,
   subscript: SubscriptNode,
   superscript: SuperscriptNode,
   emoji: EmojiNode,

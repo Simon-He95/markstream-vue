@@ -12,6 +12,7 @@ import LinkNode from '../LinkNode'
 import NodeChildRenderer from '../NodeChildRenderer'
 import { MathInlineNodeAsync } from '../NodeRenderer/asyncComponent'
 import ReferenceNode from '../ReferenceNode'
+import StrikethroughNode from '../StrikethroughNode'
 import StrongNode from '../StrongNode'
 import SubscriptNode from '../SubscriptNode'
 import SuperscriptNode from '../SuperscriptNode'
@@ -44,6 +45,7 @@ const nodeComponents = computed(() =>
     html_inline: HtmlInlineNode,
     strong: StrongNode,
     emphasis: EmphasisNode,
+    strikethrough: StrikethroughNode,
     highlight: HighlightNode,
     insert: InsertNode,
     subscript: SubscriptNode,

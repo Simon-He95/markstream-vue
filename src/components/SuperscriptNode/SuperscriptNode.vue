@@ -15,6 +15,7 @@ import ReferenceNode from '../ReferenceNode'
 import StrikethroughNode from '../StrikethroughNode'
 import StrongNode from '../StrongNode'
 import SubscriptNode from '../SubscriptNode'
+import SuperscriptNode from '../SuperscriptNode'
 import TextNode from '../TextNode'
 
 interface NodeChild {
@@ -48,6 +49,7 @@ const nodeComponents = computed(() => ({
   highlight: HighlightNode,
   insert: InsertNode,
   subscript: SubscriptNode,
+  superscript: SuperscriptNode,
   emoji: EmojiNode,
   math_inline: MathInlineNodeAsync,
   reference: ReferenceNode,

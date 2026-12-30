@@ -9,6 +9,7 @@ const cases = [
   'The Alaska round trip is roughly $210 + $98 = $308. Cheaper than $460.',
   'A $10,000 deposit at 4%: $A = P(1 + r)^t$ grows to about $12,209.',
   'Basic is $5/month ($50/year), Team is $20/mo–$49/mo.',
+  '$1/month or $1/10M tokens.',
   'Input is $0.15/1M tokens, salaries are $120k / year, rent is $500+/month.',
   '基础版 $20/月，$200/年、$30/人。',
 ]

@@ -67,7 +67,7 @@ export default defineConfig(({ mode }) => {
           drop_console: false,
           drop_debugger: true,
           pure_funcs: ['console.log'],
-          passes: 2,
+          passes: 3,
         },
         mangle: {
           safari10: true,

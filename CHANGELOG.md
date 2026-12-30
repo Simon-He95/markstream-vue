@@ -1,3 +1,12 @@
+## [2.0.45](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.44...markstream-vue@2.0.45) (2026-12-30)
+
+### Fixes
+
+- Preserve escaped backticks and prevent literal backticks from closing streaming code previews. This release includes `stream-markdown-parser@1.2.43`. ([#895](https://github.com/Simon-He95/markstream-vue/pull/895)) ([#909](https://github.com/Simon-He95/markstream-vue/pull/909))
+- Parse and render nested inline spans of the same type correctly. ([#910](https://github.com/Simon-He95/markstream-vue/pull/910)) ([#912](https://github.com/Simon-He95/markstream-vue/pull/912))
+- Keep bracketed URLs and ISO dates on their own lines as text. ([#911](https://github.com/Simon-He95/markstream-vue/pull/911))
+- Prevent edits to stale code blocks after preparation. ([#908](https://github.com/Simon-He95/markstream-vue/pull/908))
+
 ## [2.0.44](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.43...markstream-vue@2.0.44) (2026-12-29)
 
 ### Fixes

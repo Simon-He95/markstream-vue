@@ -60,4 +60,29 @@ e^x = 1 + x + \\frac{x^2}{2}
     const nodes = parseMarkdownToStructure(markdown, md, { final: true })
     expect(nodes.some(n => n.type === 'math_block')).toBe(false)
   })
+
+  it.each([
+    'https://example.com/a_b',
+    'http://example.com/?q=1',
+    'www.example.com/docs',
+    '2025-01-01',
+    '2025-01-01 12:30:45',
+    '2025-01-01T12:30:45.123+08:00',
+  ])('keeps a bracketed %s line as text', (value) => {
+    const md = getMarkdown('bracket-url-date')
+
+    for (const markdown of [`[${value}]`, `[\n${value}\n]`]) {
+      for (const final of [false, true]) {
+        const nodes = parseMarkdownToStructure(markdown, md, { final })
+        expect(nodes.map(node => node.type)).toEqual(['paragraph'])
+      }
+    }
+  })
+
+  it('still parses a bracketed subtraction as math', () => {
+    const md = getMarkdown('bracket-subtraction')
+    const nodes = parseMarkdownToStructure('[2025-1]', md, { final: true })
+
+    expect(nodes.map(node => node.type)).toEqual(['math_block'])
+  })
 })

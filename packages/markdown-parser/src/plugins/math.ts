@@ -294,9 +294,12 @@ export function normalizeStandaloneBackslashT(s: string, opts?: MathOptions) {
   return result
 }
 
+// A bare URL or ISO date/time trips the operator checks in `isMathLike`.
+const BARE_URL_OR_ISO_DATE_RE = /^(?:(?:https?:\/\/|ftp:\/\/|www\.)\S+|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)$/i
+
 function isPlainBracketMathLike(content: string) {
   const stripped = content.trim()
-  if (!isMathLike(stripped))
+  if (BARE_URL_OR_ISO_DATE_RE.test(stripped) || !isMathLike(stripped))
     return false
 
   // Avoid false positives for JSON / structured data inside brackets.

@@ -48,7 +48,6 @@ export function parseStrongToken(
     tokens,
     startIndex,
     'strong_close',
-    'strong_open',
   )
 
   // Parse inner tokens to handle nested elements

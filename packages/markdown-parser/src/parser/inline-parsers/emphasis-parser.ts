@@ -1,5 +1,4 @@
-import type { EmphasisNode, MarkdownToken } from '../../types'
-import type { ParseContext } from '../parse-context'
+import type { EmphasisNode, MarkdownToken, ParseOptions } from '../../types'
 import type { ParseInlineTokensFn } from './inline-parser-types'
 import { simpleTextNode } from './text-parser'
 import { collectDelimitedInlineTokens } from './token-range'
@@ -8,7 +7,7 @@ export function parseEmphasisToken(
   tokens: MarkdownToken[],
   startIndex: number,
   parseInlineTokens: ParseInlineTokensFn,
-  options?: ParseContext,
+  options?: ParseOptions,
 ): {
   node: EmphasisNode
   nextIndex: number
@@ -27,7 +26,6 @@ export function parseEmphasisToken(
     tokens,
     startIndex,
     'em_close',
-    options?.hasAsteriskMask ? 'em_open' : undefined,
     true,
   )
 

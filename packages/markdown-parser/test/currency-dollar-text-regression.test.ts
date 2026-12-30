@@ -30,4 +30,15 @@ describe('currency dollar text regression', () => {
       markup: '$',
     })
   })
+
+  it('waits for the word after a slash before showing loading math', () => {
+    const math = (markdown: string) =>
+      collect(parseMarkdownToStructure(markdown, getMarkdown('currency-dollar-slash')) as any, 'math_inline')
+
+    expect(math('$5/m')).toHaveLength(0)
+    expect(math('$5/x + 1')).toMatchObject([{ content: '5/x + 1', loading: true }])
+    expect(math('$3/4 = 0.75')).toMatchObject([{ content: '3/4 = 0.75', loading: true }])
+    expect(math('$1/n')).toMatchObject([{ content: '1/n', loading: true }])
+    expect(math('$5/month$')).toMatchObject([{ content: '5/month', loading: false }])
+  })
 })

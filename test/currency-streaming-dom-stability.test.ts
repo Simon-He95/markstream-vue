@@ -19,6 +19,7 @@ describe.each([false, true])('currency streaming DOM stability (smooth=%s)', (sm
     'The October range is **$130–$375**, so you are above the market.',
     'The Alaska round trip is roughly $210 + $98 = $308. Cheaper than $460.',
     'A $10,000 deposit at 4%: $A = P(1 + r)^t$ grows to about $12,209.',
+    'Basic is $5/month ($50/year), Team is $20/mo–$49/mo.',
   ])('keeps streamed prices and settled elements stable: %s', async (content) => {
     const frames = new Map<number, FrameRequestCallback>()
     let frameId = 0

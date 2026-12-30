@@ -450,10 +450,10 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
   // Need at least one backtick to consider inline code
   if (!content.includes('`'))
     return false
+  const open = getOpenBacktick(state.tokens[state.index])
   const findFirstUnescapedBacktick = (src: string) => {
     // The tokenizer knows which backticks are escaped. What is left of the
     // token around an open code span has only literal ones.
-    const open = getOpenBacktick(state.tokens[state.index])
     if (open)
       return isCurrentStreamToken(state, _token) && open.content.endsWith(src) ? Math.max(open.index - open.content.length + src.length, -1) : -1
     if (state.options.hasLiteralBackticks)
@@ -473,15 +473,19 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
   if (codeStart === -1)
     return false
 
-  // Determine the length of the opening backtick run (supports ``code``)
-  let runLen = 1
-  for (let k = codeStart + 1; k < content.length && content[k] === '`'; k++)
-    runLen++
+  // markdown-it already emitted matched spans as code_inline. Decoded literals
+  // cannot close this opener or extend its delimiter run.
+  const preview = open?.preview
+  if (preview && (state.options.final || preview.startsWith('``')))
+    return false
 
-  // Find a matching closing run of the same length
-  const closingSeq = '`'.repeat(runLen)
-  const searchFrom = codeStart + runLen
-  const codeEnd = content.indexOf(closingSeq, searchFrom)
+  let runLen = 1
+  let codeEnd = -1
+  if (!preview) {
+    for (let k = codeStart + 1; k < content.length && content[k] === '`'; k++)
+      runLen++
+    codeEnd = content.indexOf('`'.repeat(runLen), codeStart + runLen)
+  }
   // If no matching closing run is found within this token stream, treat as mid-state.
   if (codeEnd === -1) {
     // A final parse is authoritative: an unclosed backtick run is literal text.
@@ -493,7 +497,7 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
     if (runLen === 1) {
       // beforeText 可能包含 strong/emphasis，需要递归处理
       const beforeText = content.slice(0, codeStart)
-      const codeContent = content.slice(codeStart + 1)
+      const codeContent = preview?.slice(1) ?? content.slice(codeStart + 1)
       if (beforeText) {
         const handled = handleEmphasisBeforeCode(state, beforeText, _token)
         if (!handled)

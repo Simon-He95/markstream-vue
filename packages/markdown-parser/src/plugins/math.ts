@@ -1022,7 +1022,7 @@ export function getTolerantMathBlockBoundaryStreamKey(
 // The unit of a price: `$5/month`, `$20/月`, `$100K+/year`, `$0.15/1M tokens`.
 // A single letter can be a variable, as in `$1/n$`.
 const PRICE_UNIT_RE = /^[KMB]?\+?\s*\/\s*(?:\p{L}{2}|\p{Lo}|10*[KMB]\b)/iu
-const UNFINISHED_PRICE_UNIT_RE = /^[KMB]?\+?\s*\/\s*[\p{L}\p{N}]*$/iu
+const UNFINISHED_PRICE_UNIT_RE = /^[KMB]?\+?\s*\/\s*(?:\p{L}|10*)?$/iu
 
 function isLikelyCurrencyAmountStart(content: string, closed = false) {
   // A separate explicit formula must not supply TeX markers to a price span.
@@ -1037,9 +1037,8 @@ function isLikelyCurrencyAmountStart(content: string, closed = false) {
   // `$` opens the next price.
   if (PRICE_UNIT_RE.test(rest))
     return !closed || /[\p{Ps}\p{Pd}，、]$/u.test(rest)
-  // Wait for the whole word: `$5/m` can become `$5/month`. After a plain `1` a
-  // formula is more likely (`$1/n$`, `$1/2$`).
-  if (!closed && amount[0] !== '1' && UNFINISHED_PRICE_UNIT_RE.test(rest))
+  // Wait for a possible unit even after $1: $1/m can become $1/month or $1/m$.
+  if (!closed && UNFINISHED_PRICE_UNIT_RE.test(rest))
     return true
   // An unfinished numeric operator can still be a price followed by another
   // price. Wait for an operand before promoting it to loading math.

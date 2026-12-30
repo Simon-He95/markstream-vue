@@ -132,6 +132,20 @@ export interface CreateCodeBlockEditingApiOptions extends ResolveCodeBlockEditin
   getDisplayCode: () => string
 }
 
+function getEditableSurface(options: ResolveCodeBlockEditingSurfaceOptions) {
+  if (options.isUnmounted?.())
+    throw new Error(CODE_BLOCK_EDITING_ERRORS.mounted)
+  if (options.isFallback?.())
+    throw new Error(CODE_BLOCK_EDITING_ERRORS.enhancedRuntime)
+  if (options.isLoading?.())
+    throw new Error(CODE_BLOCK_EDITING_ERRORS.loading)
+
+  const surface = options.getSurface()
+  if (!surface)
+    throw new Error(CODE_BLOCK_EDITING_ERRORS.notReady)
+  return surface
+}
+
 export async function resolveEditableCodeBlockSurface(
   options: ResolveCodeBlockEditingSurfaceOptions,
 ): Promise<StreamDiffsSurfaceLike> {
@@ -143,18 +157,10 @@ export async function resolveEditableCodeBlockSurface(
   if (!options.isLoading?.())
     await options.ensureSurface?.()
 
-  if (options.isUnmounted?.())
-    throw new Error(CODE_BLOCK_EDITING_ERRORS.mounted)
-  if (options.isFallback?.())
-    throw new Error(CODE_BLOCK_EDITING_ERRORS.enhancedRuntime)
-  if (options.isLoading?.())
-    throw new Error(CODE_BLOCK_EDITING_ERRORS.loading)
-
-  const surface = options.getSurface()
-  if (!surface)
-    throw new Error(CODE_BLOCK_EDITING_ERRORS.notReady)
-
+  const surface = getEditableSurface(options)
   await prepareCodeBlockSurfaceForEditing(surface)
+  if (getEditableSurface(options) !== surface)
+    throw new Error(CODE_BLOCK_EDITING_ERRORS.notReady)
   return surface
 }
 

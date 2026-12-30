@@ -91,6 +91,33 @@ describe('code block editing helpers', () => {
     })).rejects.toThrow(CODE_BLOCK_EDITING_ERRORS.loading)
   })
 
+  it.each([
+    ['unmounted', CODE_BLOCK_EDITING_ERRORS.mounted],
+    ['fallback', CODE_BLOCK_EDITING_ERRORS.enhancedRuntime],
+    ['loading', CODE_BLOCK_EDITING_ERRORS.loading],
+    ['replaced', CODE_BLOCK_EDITING_ERRORS.notReady],
+  ])('does not start editing when the block becomes %s during preparation', async (change, error) => {
+    let prepared = false
+    const surface: StreamDiffsSurfaceLike = {
+      isReadyToEdit: () => false,
+      prepareForEditing: async () => {
+        await Promise.resolve()
+        prepared = true
+      },
+      startEditing: vi.fn(async () => ({ getText: () => '' })),
+    }
+    const api = createCodeBlockEditingApi({
+      getSurface: () => prepared && change === 'replaced' ? {} : surface,
+      getDisplayCode: () => '',
+      isUnmounted: () => prepared && change === 'unmounted',
+      isFallback: () => prepared && change === 'fallback',
+      isLoading: () => prepared && change === 'loading',
+    })
+
+    await expect(api.startEditing()).rejects.toThrow(error)
+    expect(surface.startEditing).not.toHaveBeenCalled()
+  })
+
   it('creates one stable API contract over a surface', async () => {
     const editor = { getText: () => 'editor' }
     const surface: StreamDiffsSurfaceLike = {

@@ -292,6 +292,48 @@ function applyInlineLinkifyHtmlTagGuard(md: MarkdownItInstance, customHtmlTags?:
   })
 }
 
+/**
+ * A bare URL consumes a `~~` that directly follows it, so `~~https://…~~` loses
+ * its closing marker and the marker ends up in the href. When a strikethrough is
+ * still open, hand the `~~` back to the tokenizer, as GFM autolinks do.
+ */
+function applyInlineLinkifyStrikethroughCloser(md: MarkdownItInstance) {
+  const ruler = md.inline.ruler as InlineRulerWithNamedRules
+  const original = ruler.getNamedRules?.().find(rule => rule.name === 'linkify')?.fn
+  if (typeof original !== 'function')
+    return
+
+  ruler.at('linkify', (...args: any[]) => {
+    const matched = original(...args)
+    const [state, silent] = args
+    if (!matched || silent)
+      return matched
+
+    const linkText = state.tokens[state.tokens.length - 2]
+    const linkOpen = state.tokens[state.tokens.length - 3]
+    if (linkOpen?.type !== 'link_open' || !linkText.content.endsWith('~~'))
+      return matched
+
+    let openCount = 0
+    for (const delimiter of state.delimiters) {
+      if (delimiter.marker !== 126) // ~
+        continue
+      if (delimiter.close && openCount > 0)
+        openCount--
+      else if (delimiter.open)
+        openCount++
+    }
+    if (openCount === 0)
+      return matched
+
+    linkText.content = linkText.content.slice(0, -2)
+    const href = linkOpen.attrs.find((attr: [string, string]) => attr[0] === 'href')
+    href[1] = href[1].slice(0, -2)
+    state.pos -= 2
+    return matched
+  })
+}
+
 function applyInlineUrlValidation(md: MarkdownItInstance) {
   const ruler = md.inline.ruler as InlineRulerWithNamedRules
   const rules = ruler.getNamedRules?.()
@@ -379,6 +421,8 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
   applyInlineUrlValidation(md)
 
   applyInlineLinkifyHtmlTagGuard(md, opts.customHtmlTags)
+
+  applyInlineLinkifyStrikethroughCloser(md)
 
   applyLinkifyCandidateFilter(md)
 

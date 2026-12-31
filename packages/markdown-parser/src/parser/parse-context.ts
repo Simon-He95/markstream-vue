@@ -12,6 +12,8 @@ export interface ParseContext extends ParseOptions {
   disableStreamParse: boolean
   disableStructuredReuse: boolean
   hasAsteriskMask?: boolean
+  /** The text is part of a token and has no asterisk that can be a delimiter. */
+  hasLiteralAsterisks?: boolean
   /** The text is part of a token whose backticks are already resolved. */
   hasLiteralBackticks?: boolean
   insideStrong: boolean

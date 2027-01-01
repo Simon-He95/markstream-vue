@@ -56,4 +56,22 @@ describe('inline `text_special` tokens', () => {
 
     expect(text).toBe('Before \\[brackets] and \\*.')
   })
+
+  it.each([
+    // Inside another node, or next to one
+    ['**C:\\\\\\_cache**', 'C:\\_cache'],
+    ['[C:\\\\\\_cache](https://example.com)', 'C:\\_cache'],
+    ['~~C:\\\\\\_cache~~', 'C:\\_cache'],
+    ['*note*: type \\\\\\* for a star', 'note: type \\* for a star'],
+    // Alone in the paragraph, with a backslash somewhere in the text
+    ['C:\\temp \\#1', 'C:\\temp #1'],
+    ['C:\\temp \\> \\"log\\"', 'C:\\temp > "log"'],
+    ['C:\\temp AT&amp;T', 'C:\\temp AT&T'],
+  ])('resolves escapes once: %s', (markdown, expected) => {
+    for (const final of [true, false]) {
+      const nodes = parseMarkdownToStructure(markdown, getMarkdown('text_special-once'), { final })
+      const text = (node: any): string => node.children?.map(text).join('') ?? node.content
+      expect(nodes.map(text).join('')).toBe(expected)
+    }
+  })
 })

@@ -44,4 +44,17 @@ describe('currency dollar text regression', () => {
     expect(math('$2/3')).toMatchObject([{ content: '2/3', loading: true }])
     expect(math('$5/month$')).toMatchObject([{ content: '5/month', loading: false }])
   })
+
+  it('reads $3-2 as a price range until it is a formula', () => {
+    const math = (markdown: string) =>
+      collect(parseMarkdownToStructure(markdown, getMarkdown('currency-dollar-range')) as any, 'math_inline')
+
+    expect(math('$3-2')).toHaveLength(0)
+    expect(math('$3-2 = 1')).toMatchObject([{ content: '3-2 = 1', loading: true }])
+    expect(math('$3-2x')).toMatchObject([{ content: '3-2x', loading: true }])
+    expect(math('$3-2$')).toMatchObject([{ content: '3-2', loading: false }])
+    expect(math('$10 - 3')).toMatchObject([{ content: '10 - 3', loading: true }])
+    expect(math('$5+3')).toMatchObject([{ content: '5+3', loading: true }])
+    expect(math('| Plan | Price |\n|---|---|\n| Basic | $5-10 |\n| Pro |')).toHaveLength(0)
+  })
 })

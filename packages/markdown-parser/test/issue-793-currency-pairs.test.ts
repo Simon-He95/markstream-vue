@@ -12,6 +12,9 @@ const cases = [
   '$1/month or $1/10M tokens.',
   'Input is $0.15/1M tokens, salaries are $120k / year, rent is $500+/month.',
   '基础版 $20/月，$200/年、$30/人。',
+  'Basic is $20-30 ($200 a year), Pro is $50-70k/year, Team is $1.5M-2M.',
+  'Revenue grew from $3.2B (2025) to $4.1B, or $80K–$95K and $100+ per user.',
+  '价格 $5-10，$20-30/月，$5-10。',
 ]
 
 describe.each([false, true])('issue #793 currency pairs (strict=%s)', (strictDelimiters) => {

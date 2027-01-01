@@ -1037,6 +1037,8 @@ export function getTolerantMathBlockBoundaryStreamKey(
 // The unit of a price: `$5/month`, `$20/月`, `$100K+/year`, `$0.15/1M tokens`.
 // A single letter can be a variable, as in `$1/n$`.
 const PRICE_UNIT_RE = /^[KMB]?\+?\s*\/\s*(?:\p{L}{2}|\p{Lo}|10*[KMB]\b)/iu
+// The rest of an amount: `$20-30`, `$1.5M-2M`, `$3.2B (2025)`, `$100+ a month`.
+const PRICE_REST_RE = /^[KMB]?(?:-\d+(?:,\d{3})*(?:\.\d+)?[KMB]?)?\+?(?![\p{L}\p{N}])/iu
 const UNFINISHED_PRICE_UNIT_RE = /^[KMB]?\+?\s*\/\s*(?:\p{L}|10*)?$/iu
 
 function isLikelyCurrencyAmountStart(content: string, closed = false) {
@@ -1045,13 +1047,17 @@ function isLikelyCurrencyAmountStart(content: string, closed = false) {
   const amount = stripped.match(/^\d+(?:,\d{3})*(?:\.\d+)?/)
   if (!amount || /[\\^{}_]/.test(stripped))
     return false
-  const rest = stripped.slice(amount[0].length)
+  let rest = stripped.slice(amount[0].length)
+  // In `$80K–$95K` or `$5/month ($60/year)`, the second `$` opens the next price.
+  const beforeNextPrice = /[\p{Ps}\p{Pd}，、]$/u.test(rest)
+  // `$3-2` is a price until ` = 1` or the closing `$` shows a formula.
+  if (!closed || beforeNextPrice)
+    rest = rest.replace(PRICE_REST_RE, '')
   if (!rest.trim())
     return !closed
-  // `$5/month$` is an explicit formula, but in `$5/month ($60/year)` the second
-  // `$` opens the next price.
+  // `$5/month$` is an explicit formula.
   if (PRICE_UNIT_RE.test(rest))
-    return !closed || /[\p{Ps}\p{Pd}，、]$/u.test(rest)
+    return !closed || beforeNextPrice
   // Wait for a possible unit even after $1: $1/m can become $1/month or $1/m$.
   if (!closed && UNFINISHED_PRICE_UNIT_RE.test(rest))
     return true
@@ -1059,7 +1065,7 @@ function isLikelyCurrencyAmountStart(content: string, closed = false) {
   // price. Wait for an operand before promoting it to loading math.
   if (/^\s*[+\-*/=<>]/.test(rest))
     return /^[\s+\-*/=<>]+$/.test(rest) || rest.startsWith('**')
-  return /^[)\s,.!?;:~～–—]/.test(rest)
+  return /^[)\s,.!?;:~～–—，。]/.test(rest)
 }
 
 function isLikelyPlaceholderDollar(content: string) {

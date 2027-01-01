@@ -51,6 +51,12 @@ export function isMarkdownLinkBeforeLinkifiedUrl(state: InlineParseState, conten
     && String(state.tokens[state.index + 4]?.content ?? '').startsWith(')')
 }
 
+function hasLiteralLinkLabel(token: MarkdownToken | undefined) {
+  const text = token?.content
+  return token?.type === 'text' && text?.endsWith('](')
+    && text.includes('[') && !getDelimiterText(token, text).includes('[')
+}
+
 export function handleLinkOpen(state: InlineParseState, token: MarkdownToken) {
   if (recoverMarkdownImageFromLoadingImageTailLinkOpen(state, token))
     return
@@ -80,8 +86,9 @@ export function handleLinkOpen(state: InlineParseState, token: MarkdownToken) {
     return
   }
 
+  const literalLabel = hasLiteralLinkLabel(state.tokens[linkStartIndex - 1])
   const hasSingleTextChild = node.children.length === 1 && node.children[0]?.type === 'text'
-  if (node.loading && state.raw && node.text === node.href && hasSingleTextChild) {
+  if (!literalLabel && node.loading && state.raw && node.text === node.href && hasSingleTextChild) {
     const recoveredLabel = recoverTrailingMarkdownLinkLabel(state.raw, node.href)
     if (recoveredLabel) {
       node.text = recoveredLabel
@@ -106,7 +113,7 @@ export function handleLinkOpen(state: InlineParseState, token: MarkdownToken) {
   // tokenizer emitted a link_open without an href (partial tokenizers
   // may do this), prefer the parseLinkToken's initial loading value
   // (which defaults to true for mid-state links).
-  if (state.raw && hrefStr) {
+  if (!literalLabel && state.raw && hrefStr) {
     // More robust: locate the first "](" after the link text and see if
     // there's a matching ')' that closes the href. This avoids false
     // positives when other parentheses appear elsewhere in the source.
@@ -136,7 +143,7 @@ export function handleLinkOpen(state: InlineParseState, token: MarkdownToken) {
     return
   }
 
-  if (recoverMarkdownLinkFromTrailingText(state, node as unknown as MarkdownToken))
+  if (!literalLabel && recoverMarkdownLinkFromTrailingText(state, node as unknown as MarkdownToken))
     return
 
   state.pushParsed(node)
@@ -609,23 +616,15 @@ function shouldTreatLinkOpenAsTextInEscapedOuterImageTail(state: InlineParseStat
 
 export function handleInlineLinkContent(state: InlineParseState, content: string, _token: MarkdownToken): boolean {
   const syntax = getDelimiterText(state.tokens[state.index], content)
-  const linkStart = syntax.indexOf('[')
-  if (linkStart === -1)
+  const firstBracket = syntax.indexOf('[')
+  if (firstBracket === -1)
     return false
 
-  let textNodeContent = content.slice(0, linkStart)
-  const linkEnd = content.indexOf('](', linkStart)
+  const linkEnd = content.indexOf('](', firstBracket)
   if (linkEnd !== -1) {
     const textToken = state.tokens[state.index + 2]
+    const linkStart = syntax.lastIndexOf('[', linkEnd)
     let text = content.slice(linkStart + 1, linkEnd)
-    const nestedStart = syntax.indexOf('[', linkStart + 1)
-    if (nestedStart !== -1 && nestedStart < linkEnd) {
-      const secondLinkStart = nestedStart - linkStart - 1
-      // adjust original linkStart and text
-      textNodeContent += content.slice(0, linkStart + secondLinkStart + 1)
-      const newLinkStart = linkStart + secondLinkStart + 1
-      text = content.slice(newLinkStart + 1, linkEnd)
-    }
     const nextToken = state.tokens[state.index + 1]
     if (content.endsWith('](') && nextToken?.type === 'link_open' && textToken) {
       const last = state.tokens[state.index + 4]
@@ -651,7 +650,7 @@ export function handleInlineLinkContent(state: InlineParseState, content: string
         }
       }
 
-      pushInlineTextContent(state, textNodeContent, _token)
+      pushInlineTextContent(state, content.slice(0, linkStart), _token)
       const hrefFromToken = String(textToken.content ?? '')
       if (state.options?.validateLink && !state.options.validateLink(hrefFromToken)) {
         // Keep the source instead of the label alone; the closing paren is
@@ -690,16 +689,19 @@ export function handleInlineLinkContent(state: InlineParseState, content: string
     // both cheaper and exact.
     if (href && state.options?.validateLink && !state.options.validateLink(href))
       return false
-    let emphasisMatch = textNodeContent.match(/\*+$/)
-    if (emphasisMatch) {
-      textNodeContent = textNodeContent.replace(/\*+$/, '')
-    }
-    pushInlineTextContent(state, textNodeContent, _token)
-    if (!emphasisMatch)
-      emphasisMatch = text.match(/^\*+/)
-    if (!state.requireClosingStrong && emphasisMatch) {
-      const type = emphasisMatch[0].length
-      text = text.replace(/^\*+/, '').replace(/\*+$/, '')
+    let prefixEnd = linkStart
+    while (syntax[prefixEnd - 1] === '*')
+      prefixEnd--
+    let labelStart = linkStart + 1
+    while (syntax[labelStart] === '*')
+      labelStart++
+    const type = linkStart - prefixEnd || labelStart - linkStart - 1
+    pushInlineTextContent(state, content.slice(0, prefixEnd), _token)
+    if (!state.requireClosingStrong && type) {
+      let labelEnd = linkEnd
+      while (syntax[labelEnd - 1] === '*')
+        labelEnd--
+      text = content.slice(labelStart, labelEnd)
       const newTokens = []
       if (type === 1) {
         newTokens.push({ type: 'em_open', tag: 'em', nesting: 1 })
@@ -884,7 +886,7 @@ export function handleFallbackToken(state: InlineParseState, token: MarkdownToke
   else if (recoverMarkdownImageFromTrailingBang(state, token)) {
     state.index++
   }
-  else if (recoverMarkdownLinkFromTrailingText(state, token)) {
+  else if (!hasLiteralLinkLabel(state.tokens[state.index - 1]) && recoverMarkdownLinkFromTrailingText(state, token)) {
     state.index++
   }
   else {

@@ -100,6 +100,52 @@ describe('inline previews after text decoding', () => {
     ] }])
   })
 
+  it.each(['\\*', '&#42;'])('keeps %s visible beside a pending emphasis marker', (star) => {
+    for (const prefix of ['', 'x ']) {
+      const parse = createStream()
+      expect(parse(`${prefix}${star}*`)).toMatchObject([{ children: [{ type: 'text', content: `${prefix}*` }] }])
+      expect(parse(`${prefix}${star}*he`)).toMatchObject([{ children: [
+        { type: 'text', content: `${prefix}*` },
+        { type: 'emphasis', children: [{ content: 'he' }] },
+      ] }])
+      expect(parse(`${prefix}${star}*`, true)).toMatchObject([{ children: [{ content: `${prefix}**` }] }])
+    }
+  })
+
+  it.each([['*', 'emphasis'], ['**', 'strong']])('keeps decoded brackets literal in a pending %s span', (marker, type) => {
+    expect(createStream()(`${marker}see &#91;doc](url)`)).toMatchObject([{ children: [
+      { type, children: [{ type: 'text', content: 'see [doc](url)' }] },
+    ] }])
+  })
+
+  it('keeps literal stars before and inside a pending link', () => {
+    expect(createStream()('AT&amp;T \\*[&#42;doc](url')).toMatchObject([{ children: [
+      { type: 'text', content: 'AT&T *' },
+      { type: 'link', text: '*doc', loading: true },
+    ] }])
+  })
+
+  it('emits the prefix only once when a literal bracket precedes multiple labels', () => {
+    expect(createStream()('x \\[note] [one] [two] [doc](url')).toMatchObject([{ children: [
+      { type: 'text', content: 'x [note] [one] [two] ' },
+      { type: 'link', text: 'doc', loading: true },
+    ] }])
+  })
+
+  it.each(['\\[', '&#91;'])('keeps %s literal when the URL is automatically linked', (bracket) => {
+    const parse = createStream()
+    for (const tail of ['', ')']) {
+      const source = `x ${bracket}doc](https://example.com${tail}`
+      const nodes = parse(source)
+      expect(nodes).toMatchObject([{ children: [
+        { type: 'text', content: 'x [doc](' },
+        { type: 'link', text: 'https://example.com', loading: false },
+        ...(tail ? [{ type: 'text', content: tail }] : []),
+      ] }])
+      expect(nodes).toEqual(createStream()(source, true))
+    }
+  })
+
   it('still previews a real link after a literal bracket', () => {
     expect(createStream()('C:\\temp &#91;note] [doc](url')).toMatchObject([{ children: [
       { type: 'text', content: 'C:\\temp [note] ' },

@@ -350,7 +350,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     }
     const { node } = parseStrongToken([
       { type: 'strong_open', tag: 'strong', content: '', markup: '**', info: '', meta: null },
-      { type: 'text', tag: '', content: inner, markup: '', info: '', meta: null },
+      { type: 'text', tag: '', content: inner, markup: '', info: '', meta: state.tokens[state.index].meta },
       { type: 'strong_close', tag: 'strong', content: '', markup: '**', info: '', meta: null },
     ], 0, state.parseInlineTokens, state.raw, spanOptions)
     state.resetCurrentTextNode()
@@ -425,7 +425,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       spanOptions = { ...spanOptions, hasLiteralAsterisks: true }
     const { node } = parseEmphasisToken([
       { type: 'em_open', tag: 'em', content: '', markup: '*', info: '', meta: null },
-      { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: null },
+      { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: state.tokens[state.index].meta },
       { type: 'em_close', tag: 'em', content: '', markup: '*', info: '', meta: null },
     ], 0, state.parseInlineTokens, spanOptions)
     state.resetCurrentTextNode()
@@ -649,7 +649,11 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   // is not final.
   if (state.options?.final !== true
     && (((content === '`' || content === '|' || content === '$') && !hasEscapedMarkup(token, `\\${content}`))
-      || (/^\*+$/.test(content) && !hasAsteriskMask(state, content) && !hasEscapedMarkup(token, '\\*') && !isLiteralAsteriskText(state, content)))) {
+      || (/^\*+$/.test(content)
+        && !hasAsteriskMask(state, content)
+        && !hasEscapedMarkup(token, '\\*')
+        && !state.options.hasLiteralAsterisks
+        && getDelimiterText(state.tokens[state.index], content) === content))) {
     state.index++
     return
   }

@@ -1,4 +1,5 @@
 import type { MarkdownToken } from '../../types'
+import { getDelimiterText } from '../../plugins/literalAsterisks'
 
 export const ESCAPED_PUNCTUATION_RE = /\\([\\()[\]`$|*_\-!])/g
 export const ESCAPABLE_PUNCTUATION = new Set(['\\', '(', ')', '[', ']', '`', '$', '|', '*', '_', '-', '!'])
@@ -128,8 +129,13 @@ export function stripTrailingMidStateMarker(content: string, token: MarkdownToke
   if ((markerFlags & INLINE_TEXT_MARKER_OPEN_PAREN) !== 0 && nextContent.endsWith('(') && !hasEscapedMarkup(token, '\\(') && !rawTokenContent.endsWith('\\('))
     nextContent = nextContent.slice(0, -1)
 
-  if ((markerFlags & INLINE_TEXT_MARKER_ASTERISK) !== 0 && /\*+$/.test(nextContent) && !hasEscapedMarkup(token, '\\*') && !rawTokenContent.endsWith('\\*'))
-    nextContent = nextContent.replace(/\*+$/, '')
+  if ((markerFlags & INLINE_TEXT_MARKER_ASTERISK) !== 0 && nextContent.endsWith('*') && !hasEscapedMarkup(token, '\\*') && !rawTokenContent.endsWith('\\*')) {
+    const syntax = getDelimiterText(token, nextContent)
+    let end = syntax.length
+    while (syntax[end - 1] === '*')
+      end--
+    nextContent = nextContent.slice(0, end)
+  }
 
   return nextContent
 }

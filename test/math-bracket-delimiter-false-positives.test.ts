@@ -79,6 +79,31 @@ e^x = 1 + x + \\frac{x^2}{2}
     }
   })
 
+  it.each([
+    'REDACTED',
+    'Yes/No',
+    'City, State/Province',
+    'Insert date/time here',
+    'Photo (left)',
+    'نام/نام خانوادگی',
+  ])('keeps the bracketed words %s as text', (value) => {
+    const md = getMarkdown('bracket-words')
+
+    for (const markdown of [`[${value}]`, `[\n${value}\n]`, `- [${value}]`]) {
+      for (const final of [false, true]) {
+        const nodes = parseMarkdownToStructure(markdown, md, { final })
+        expect(JSON.stringify(nodes)).not.toContain('"math_block"')
+      }
+    }
+  })
+
+  it.each(['x', 'H_2O', 'dy/dx', 'sin x / cos x', 'PV/nRT', 'NaCl', 'speed = distance / time'])('still parses the bracketed formula %s as math', (value) => {
+    const md = getMarkdown('bracket-formula')
+    const nodes = parseMarkdownToStructure(`[${value}]`, md, { final: true })
+
+    expect(nodes.map(node => node.type)).toEqual(['math_block'])
+  })
+
   it('still parses a bracketed subtraction as math', () => {
     const md = getMarkdown('bracket-subtraction')
     const nodes = parseMarkdownToStructure('[2025-1]', md, { final: true })

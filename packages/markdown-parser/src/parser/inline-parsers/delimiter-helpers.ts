@@ -175,6 +175,12 @@ export function findNextUnescapedEmphasisClose(
     if (closeIndex === -1)
       break
 
+    // `**` inside a word cannot close a single `*`, as in `2*3**4`.
+    if (content[closeIndex + 1] === '*' && isWordChar(content[closeIndex - 1]) && isWordChar(content[closeIndex + 2])) {
+      searchIndex = closeIndex + 2
+      continue
+    }
+
     if (isEmphasisCloseDelimiter(content, closeIndex))
       return { index: closeIndex, sawInvalidClose }
 

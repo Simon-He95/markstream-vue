@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest'
+import { getMarkdown, parseMarkdownToStructure } from '../src'
+
+function show(node: any): string {
+  if (node.type === 'text')
+    return node.content
+  return `<${node.type}>${node.children?.map(show).join('') ?? node.code}</${node.type}>`
+}
+
+function parse(markdown: string, final: boolean) {
+  const nodes = parseMarkdownToStructure(markdown, getMarkdown('intraword-strong-run'), { final }) as any[]
+  return nodes.flatMap(node => node.children).map(show).join('')
+}
+
+describe('`**` inside a word does not close a single `*`', () => {
+  for (const final of [true, false]) {
+    it.each([
+      ['x = 2*3**2 + 1', 'x = 2*3**2 + 1'],
+      ['area = pi*r**2', 'area = pi*r**2'],
+      ['**2*3** is less than 2*3**2', '<strong>2*3</strong> is less than 2*3**2'],
+      ['*2**3 is 8*', '<emphasis>2**3 is 8</emphasis>'],
+      ['2*3 and *four*', '2*3 and <emphasis>four</emphasis>'],
+    ])(`final ${final}: %s`, (markdown, expected) => {
+      expect(parse(markdown, final)).toBe(expected)
+    })
+  }
+
+  it('keeps an open emphasis while streaming', () => {
+    expect(parse('*2**3 is', false)).toBe('<emphasis>2**3 is</emphasis>')
+    expect(parse('*2**3 is', true)).toBe('*2**3 is')
+  })
+})

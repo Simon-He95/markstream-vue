@@ -65,40 +65,6 @@ export function getInlineTextMarkerFlags(content: string) {
   return flags
 }
 
-export function decodeVisibleTextFromRaw(rawText: string) {
-  let output = ''
-  let index = 0
-
-  while (index < rawText.length) {
-    if (rawText[index] !== '\\') {
-      output += rawText[index]
-      index++
-      continue
-    }
-
-    let slashCount = 0
-    while (index + slashCount < rawText.length && rawText[index + slashCount] === '\\')
-      slashCount++
-
-    const nextChar = rawText[index + slashCount]
-    output += '\\'.repeat(Math.floor(slashCount / 2))
-
-    if (slashCount % 2 === 1) {
-      if (nextChar && ESCAPABLE_PUNCTUATION.has(nextChar)) {
-        output += nextChar
-        index += slashCount + 1
-        continue
-      }
-
-      output += '\\'
-    }
-
-    index += slashCount
-  }
-
-  return output
-}
-
 export function getRawIndexForVisibleIndex(rawText: string, visibleIndex: number) {
   let outputIndex = 0
 

@@ -27,13 +27,10 @@ import {
   recoverOuterImageLinkMidStateFromText,
 } from './link-image-recovery'
 import {
-  decodeVisibleTextFromRaw,
-  ESCAPED_PUNCTUATION_RE,
   getInlineTextMarkerFlags,
   hasEscapedMarkup,
   INLINE_CANDIDATE_MARKERS,
   INLINE_TEXT_MARKER_ASTERISK,
-  INLINE_TEXT_MARKER_BACKSLASH,
   INLINE_TEXT_MARKER_BACKTICK,
   INLINE_TEXT_MARKER_BANG,
   INLINE_TEXT_MARKER_CLOSE_BRACKET,
@@ -588,19 +585,9 @@ export function handleTextToken(state: InlineParseState, token: MarkdownToken) {
 function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): string | undefined {
   // 合并连续的 text 节点
   let rawContent = String(token.content ?? '')
-  const rawMarkerFlags = getInlineTextMarkerFlags(rawContent)
-  const rawHasBackslash = (rawMarkerFlags & INLINE_TEXT_MARKER_BACKSLASH) !== 0
-  const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1 && rawHasBackslash && typeof state.raw === 'string'
-    ? String(state.raw)
-    : ''
-  let content = rawSource
-    ? decodeVisibleTextFromRaw(rawSource)
-    : rawHasBackslash
-      ? rawContent.replace(ESCAPED_PUNCTUATION_RE, '$1')
-      : rawContent
-  const markerFlags = content === rawContent
-    ? rawMarkerFlags
-    : getInlineTextMarkerFlags(content)
+  // markdown-it has resolved the escapes already. A backslash left here is text.
+  let content = rawContent
+  const markerFlags = getInlineTextMarkerFlags(content)
   // The task plugin accepts space and NBSP only. Keep the original token for
   // escape handling when the marker and its tab-separated label share a token.
   if ((markerFlags & INLINE_TEXT_MARKER_OPEN_BRACKET) !== 0

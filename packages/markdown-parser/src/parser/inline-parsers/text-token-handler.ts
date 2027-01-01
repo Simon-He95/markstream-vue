@@ -451,6 +451,19 @@ function handleEmphasisBeforeCode(state: InlineParseState, content: string, toke
   return handled
 }
 
+/** Only a run of the same length closes a code span: `` `a`` `` is still open. */
+function findBacktickRun(content: string, length: number, from: number) {
+  for (let start = content.indexOf('`', from); start !== -1;) {
+    let end = start + 1
+    while (content[end] === '`')
+      end++
+    if (end - start === length)
+      return start
+    start = content.indexOf('`', end)
+  }
+  return -1
+}
+
 function handleInlineCodeContent(state: InlineParseState, content: string, _token: MarkdownToken): boolean | string {
   // Need at least one backtick to consider inline code
   if (!content.includes('`'))
@@ -489,7 +502,7 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
   if (!preview) {
     for (let k = codeStart + 1; k < content.length && content[k] === '`'; k++)
       runLen++
-    codeEnd = content.indexOf('`'.repeat(runLen), codeStart + runLen)
+    codeEnd = findBacktickRun(content, runLen, codeStart + runLen)
   }
   // If no matching closing run is found within this token stream, treat as mid-state.
   if (codeEnd === -1) {

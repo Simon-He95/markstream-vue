@@ -1,3 +1,12 @@
+## [2.0.46](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.45...markstream-vue@2.0.46) (2027-01-01)
+
+### Fixes
+
+- Keep prices such as `$5/month` and ranges such as `$20-30` as text while streaming. This release includes `stream-markdown-parser@1.2.44`. ([#913](https://github.com/Simon-He95/markstream-vue/pull/913)) ([#914](https://github.com/Simon-He95/markstream-vue/pull/914)) ([#918](https://github.com/Simon-He95/markstream-vue/pull/918))
+- Keep closing strikethrough markers out of bare URLs. ([#915](https://github.com/Simon-He95/markstream-vue/pull/915))
+- Preserve escaped asterisks in bold text, links, and other inline spans. ([#916](https://github.com/Simon-He95/markstream-vue/pull/916))
+- Treat bracketed words as text rather than math. ([#917](https://github.com/Simon-He95/markstream-vue/pull/917))
+
 ## [2.0.45](https://github.com/Simon-He95/markstream-vue/compare/markstream-vue@2.0.44...markstream-vue@2.0.45) (2026-12-30)
 
 ### Fixes

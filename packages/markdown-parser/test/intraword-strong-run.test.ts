@@ -29,4 +29,23 @@ describe('`**` inside a word does not close a single `*`', () => {
     expect(parse('*2**3 is', false)).toBe('<emphasis>2**3 is</emphasis>')
     expect(parse('*2**3 is', true)).toBe('*2**3 is')
   })
+
+  it.each([
+    ['2*3**2 **bold**', '2*3**2 ', '2*3**2 <strong>bold</strong>'],
+    ['*a ** b* c', null, '<emphasis>a ** b</emphasis> c'],
+  ])('streams %s one character at a time', (markdown, stable, expected) => {
+    const md = getMarkdown('intraword-strong-run-stream')
+    const options = { final: false, streamParse: true, reuseStableTopLevelNodes: true } as const
+    const frames = Array.from(markdown, (_, i) => {
+      const nodes = parseMarkdownToStructure(markdown.slice(0, i + 1), md, options) as any[]
+      return nodes.flatMap(node => node.children ?? []).map(show).join('')
+    })
+    // Once the exponent is there, the formula stays text in every frame.
+    if (stable) {
+      for (const frame of frames.slice(stable.length))
+        expect(frame.startsWith(stable)).toBe(true)
+    }
+    expect(frames.at(-1)).toBe(expected)
+    expect(parse(markdown, true)).toBe(expected)
+  })
 })

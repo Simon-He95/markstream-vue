@@ -1,22 +1,21 @@
 import type { MarkdownToken, ParsedNode, TextNode } from '../../types'
 import type { InlineParseState } from './inline-parser-state'
-import { hasOnlyLiteralAsterisks } from '../../plugins/literalAsterisks'
+import { getDelimiterText, hasOnlyLiteralAsterisks } from '../../plugins/literalAsterisks'
 import { getOpenBacktick } from '../../plugins/literalBackticks'
 import {
   countUnescapedAsterisks,
   createAsteriskSourceMap,
   findLiteralIntrawordAsteriskRunPairEnd,
   findNextStrongClose,
-  findNextUnescapedAsterisk,
   findNextUnescapedEmphasisClose,
   findTripleAsteriskClose,
   getAsteriskRunInfo,
-  hasOnlyEscapedAsterisks,
   isEmphasisOpenDelimiter,
   isStrongOpenDelimiter,
   isTripleAsteriskInnerText,
   isWordChar,
   isWordOnly,
+  maskEscapedAsterisks,
 } from './delimiter-helpers'
 import { parseEmphasisToken } from './emphasis-parser'
 import {
@@ -46,10 +45,13 @@ function isCurrentStreamToken(state: InlineParseState, token: MarkdownToken) {
   return token === state.tokens[state.index]
 }
 
-function isEscapedAsteriskText(state: InlineParseState) {
+function getAsteriskSyntax(state: InlineParseState, token: MarkdownToken, content: string) {
+  const syntax = getDelimiterText(state.tokens[state.index], content)
+  if (syntax !== content || !isCurrentStreamToken(state, token))
+    return syntax
   if (state.asteriskSourceMap === undefined)
     state.asteriskSourceMap = createAsteriskSourceMap(state.raw, state.tokens)
-  return hasOnlyEscapedAsterisks(state.asteriskSourceMap, state.tokens, state.index)
+  return state.asteriskSourceMap ? maskEscapedAsterisks(state.asteriskSourceMap, state.index, content) : content
 }
 
 function isLiteralAsteriskText(state: InlineParseState, content: string) {
@@ -120,7 +122,8 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     return true
   }
   // `\*` is literal text, also when the run has other inline tokens.
-  if (isCurrentStreamToken(state, token) && isEscapedAsteriskText(state))
+  const syntax = getAsteriskSyntax(state, token, content)
+  if (syntax !== content && !syntax.includes('*'))
     return false
 
   // This fallback span is outside the mask, even if a sibling token contained one.
@@ -144,15 +147,11 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     state.index++
     return true
   }
-  const strongIndex = content.indexOf('**')
+  const strongIndex = syntax.indexOf('**')
   if (strongIndex !== -1)
     markerCandidates.push({ type: 'strong', index: strongIndex })
   if (/\*[^*]/.test(content)) {
-    const idx = rawSource
-      ? findNextUnescapedAsterisk(rawSource, 0)
-      : content.indexOf('*')
-    if (rawSource && idx === -1)
-      return false
+    const idx = syntax.indexOf('*')
     if (idx !== -1)
       markerCandidates.push({ type: 'emphasis', index: idx })
   }
@@ -351,7 +350,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     }
     const { node } = parseStrongToken([
       { type: 'strong_open', tag: 'strong', content: '', markup: '**', info: '', meta: null },
-      { type: 'text', tag: '', content: inner, markup: '', info: '', meta: null },
+      { type: 'text', tag: '', content: inner, markup: '', info: '', meta: state.tokens[state.index].meta },
       { type: 'strong_close', tag: 'strong', content: '', markup: '**', info: '', meta: null },
     ], 0, state.parseInlineTokens, state.raw, spanOptions)
     state.resetCurrentTextNode()
@@ -403,7 +402,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       return true
     }
     const runInfo = getAsteriskRunInfo(content, idx)
-    const close = findNextUnescapedEmphasisClose(rawSource, content, idx + 1)
+    const close = findNextUnescapedEmphasisClose(syntax, content, idx + 1)
     const closeIndex = close.index
     const nextInlineToken = state.tokens[state.index + 1]
     if (state.options?.final
@@ -421,12 +420,13 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     }
     const emphasisContent = closeIndex > -1
       ? content.slice(idx + 1, closeIndex)
-      : content.slice(idx + 1)
+      // Hold back a `**` typed after a space until it shows what it opens.
+      : content.slice(idx + 1, /\s\*\*$/.test(syntax) ? -2 : undefined)
     if (closeIndex === -1 && hasOnlyLiteralAsterisks(state.tokens[state.index], emphasisContent))
       spanOptions = { ...spanOptions, hasLiteralAsterisks: true }
     const { node } = parseEmphasisToken([
       { type: 'em_open', tag: 'em', content: '', markup: '*', info: '', meta: null },
-      { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: null },
+      { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: state.tokens[state.index].meta },
       { type: 'em_close', tag: 'em', content: '', markup: '*', info: '', meta: null },
     ], 0, state.parseInlineTokens, spanOptions)
     state.resetCurrentTextNode()
@@ -650,7 +650,11 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   // is not final.
   if (state.options?.final !== true
     && (((content === '`' || content === '|' || content === '$') && !hasEscapedMarkup(token, `\\${content}`))
-      || (/^\*+$/.test(content) && !hasAsteriskMask(state, content) && !hasEscapedMarkup(token, '\\*')))) {
+      || (/^\*+$/.test(content)
+        && !hasAsteriskMask(state, content)
+        && !hasEscapedMarkup(token, '\\*')
+        && !state.options.hasLiteralAsterisks
+        && getDelimiterText(state.tokens[state.index], content) === content))) {
     state.index++
     return
   }
@@ -679,7 +683,7 @@ function handleTextTokenPart(state: InlineParseState, token: MarkdownToken): str
   const preToken = state.tokens[state.index - 1]
   // Same for a lone bracket: it can only be an unfinished link while streaming.
   if (state.options?.final !== true
-    && (((markerFlags & INLINE_TEXT_MARKER_OPEN_BRACKET) !== 0 && content === '[' && !nextToken?.markup?.includes('*') && !hasEscapedMarkup(token, '\\['))
+    && (((markerFlags & INLINE_TEXT_MARKER_OPEN_BRACKET) !== 0 && content === '[' && !nextToken?.markup?.includes('*') && !hasEscapedMarkup(token, '\\[') && getDelimiterText(token, content) === '[')
       || ((markerFlags & INLINE_TEXT_MARKER_CLOSE_BRACKET) !== 0 && content === ']' && !preToken?.markup?.includes('*') && !hasEscapedMarkup(token, '\\]')))) {
     state.index++
     return

@@ -1,5 +1,4 @@
 import type { MarkdownToken } from '../../types'
-import { ESCAPABLE_PUNCTUATION } from './literal-text-helpers'
 
 const WHITESPACE_RE = /\s/u
 const ASCII_PUNCTUATION_RE = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/
@@ -76,45 +75,10 @@ export function createAsteriskSourceMap(raw: string | undefined, tokens: Markdow
   return total === escaped.length ? { escaped, starts } : null
 }
 
-/** Whether every asterisk of the text token at `index` is written as `\*` in the source. */
-export function hasOnlyEscapedAsterisks(map: AsteriskSourceMap | null, tokens: MarkdownToken[], index: number): boolean {
-  if (!map)
-    return false
-
-  const start = map.starts[index]
-  const own = map.escaped.slice(start, start + countAsterisks(tokens[index]?.content))
-  return own.length > 0 && own.every(Boolean)
-}
-
-export function findNextUnescapedAsterisk(rawContent: string | undefined, startContentIndex = 0): number {
-  if (!rawContent)
-    return -1
-
-  let contentIndex = 0
-
-  for (let rawIndex = 0; rawIndex < rawContent.length; rawIndex++) {
-    const char = rawContent[rawIndex]
-    const nextChar = rawContent[rawIndex + 1]
-
-    if (char === '\\' && nextChar && ESCAPABLE_PUNCTUATION.has(nextChar)) {
-      if (nextChar === '*' && contentIndex >= startContentIndex) {
-        contentIndex++
-        rawIndex++
-        continue
-      }
-
-      contentIndex++
-      rawIndex++
-      continue
-    }
-
-    if (char === '*' && contentIndex >= startContentIndex)
-      return contentIndex
-
-    contentIndex++
-  }
-
-  return -1
+/** Hand-written tokens may lack text_special metadata. Match stars by ordinal, not raw offset. */
+export function maskEscapedAsterisks(map: AsteriskSourceMap, index: number, content: string) {
+  let ordinal = map.starts[index]
+  return content.replace(/\*/g, () => map.escaped[ordinal++] ? ' ' : '*')
 }
 
 function isWhitespaceChar(ch?: string) {
@@ -160,32 +124,36 @@ function isEmphasisCloseDelimiter(content: string, index: number) {
 }
 
 export function findNextUnescapedEmphasisClose(
-  rawContent: string | undefined,
+  syntax: string,
   content: string,
   startContentIndex = 0,
 ) {
   let searchIndex = startContentIndex
   let sawInvalidClose = false
+  let nestedOpen = false
 
   while (searchIndex < content.length) {
-    const closeIndex = rawContent
-      ? findNextUnescapedAsterisk(rawContent, searchIndex)
-      : content.indexOf('*', searchIndex)
-
+    const closeIndex = syntax.indexOf('*', searchIndex)
     if (closeIndex === -1)
       break
 
-    // `**` inside a word cannot close a single `*`, as in `2*3**4`.
-    if (content[closeIndex + 1] === '*' && isWordChar(content[closeIndex - 1]) && isWordChar(content[closeIndex + 2])) {
-      searchIndex = closeIndex + 2
-      continue
+    let runEnd = closeIndex + 1
+    while (syntax[runEnd] === '*')
+      runEnd++
+    // Look at a run as a whole: `**` inside a word cannot close a single `*`, as
+    // in `2*3**4`, and no star of a run after a space can.
+    const isIntraword = runEnd - closeIndex === 2 && isWordChar(content[closeIndex - 1]) && isWordChar(content[runEnd])
+
+    if (!isIntraword && isEmphasisCloseDelimiter(content, closeIndex)) {
+      // In '*outer *inner**' the first closing star belongs to the inner span.
+      const nestedClose = nestedOpen && runEnd - closeIndex > 1
+      return { index: nestedClose ? closeIndex + 1 : closeIndex, sawInvalidClose }
     }
 
-    if (isEmphasisCloseDelimiter(content, closeIndex))
-      return { index: closeIndex, sawInvalidClose }
-
-    sawInvalidClose = true
-    searchIndex = closeIndex + 1
+    nestedOpen = !isIntraword && isEmphasisOpenDelimiter(content, runEnd - 1)
+    // A longer run is not a failed attempt to close: it can still open strong.
+    sawInvalidClose ||= runEnd - closeIndex === 1
+    searchIndex = runEnd
   }
 
   return { index: -1, sawInvalidClose }

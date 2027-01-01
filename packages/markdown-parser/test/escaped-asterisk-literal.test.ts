@@ -42,3 +42,42 @@ describe.each([true, false])('long paragraph with escaped asterisks (final: %s)'
     expect(elapsed, `parsing ${source.length} bytes took ${elapsed.toFixed(1)} ms`).toBeLessThan(1000)
   })
 })
+
+function describeNodes(nodes: any[]): any[] {
+  return nodes.map(node => [node.type, node.content ?? node.code ?? describeNodes(node.children ?? [])])
+}
+
+function parseTree(source: string, final: boolean) {
+  const [block] = parseMarkdownToStructure(source, md, { final }) as any[]
+  return describeNodes(block.children)
+}
+
+describe.each([true, false])('escaped asterisks inside another inline node (final: %s)', (final) => {
+  it.each([
+    ['**SELECT count(\\*) and sum(\\*)**', [['strong', [['text', 'SELECT count(*) and sum(*)']]]]],
+    ['**\\*Required\\***', [['strong', [['text', '*Required*']]]]],
+    ['**\\*\\*a\\*\\*** b', [['strong', [['text', '**a**']]], ['text', ' b']]],
+    ['*\\*a\\* b*', [['emphasis', [['text', '*a* b']]]]],
+    ['~~\\*a\\*~~', [['strikethrough', [['text', '*a*']]]]],
+    ['==\\*a\\*==', [['highlight', [['text', '*a*']]]]],
+    ['[count(\\*) and sum(\\*)](https://example.com)', [['link', [['text', 'count(*) and sum(*)']]]]],
+    ['**[\\*a\\*](https://example.com)**', [['strong', [['link', [['text', '*a*']]]]]]],
+    ['# **\\*a\\***', [['strong', [['text', '*a*']]]]],
+    ['**`f` takes \\*a\\* now**', [['strong', [['inline_code', 'f'], ['text', ' takes *a* now']]]]],
+    ['**a &#42;b&#42;** c', [['strong', [['text', 'a *b*']]], ['text', ' c']]],
+  ])('keeps %j literal', (source, expected) => {
+    expect(parseTree(source, final)).toEqual(expected)
+  })
+
+  it('still parses unescaped emphasis beside escaped asterisks in bold text', () => {
+    expect(parseTree('**\\*a\\* and *b* c**', final))
+      .toEqual([['strong', [['text', '*a* and '], ['emphasis', [['text', 'b']]], ['text', ' c']]]])
+  })
+})
+
+describe('escaped asterisks inside an italic span that is still open', () => {
+  it('previews the span and keeps the escaped pair literal', () => {
+    expect(parseTree('use *a \\*b\\*', false)).toEqual([['text', 'use '], ['emphasis', [['text', 'a *b*']]]])
+    expect(parseTree('use *a \\*b\\* c*', false)).toEqual([['text', 'use '], ['emphasis', [['text', 'a *b* c']]]])
+  })
+})

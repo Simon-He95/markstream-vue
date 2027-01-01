@@ -1,5 +1,6 @@
 import type { MarkdownToken, ParsedNode, TextNode } from '../../types'
 import type { InlineParseState } from './inline-parser-state'
+import { hasOnlyLiteralAsterisks } from '../../plugins/literalAsterisks'
 import { getOpenBacktick } from '../../plugins/literalBackticks'
 import {
   countUnescapedAsterisks,
@@ -31,6 +32,7 @@ import {
   getInlineTextMarkerFlags,
   hasEscapedMarkup,
   INLINE_CANDIDATE_MARKERS,
+  INLINE_TEXT_MARKER_ASTERISK,
   INLINE_TEXT_MARKER_BACKSLASH,
   INLINE_TEXT_MARKER_BACKTICK,
   INLINE_TEXT_MARKER_BANG,
@@ -53,6 +55,10 @@ function isEscapedAsteriskText(state: InlineParseState) {
   return hasOnlyEscapedAsterisks(state.asteriskSourceMap, state.tokens, state.index)
 }
 
+function isLiteralAsteriskText(state: InlineParseState, content: string) {
+  return state.options.hasLiteralAsterisks || hasOnlyLiteralAsterisks(state.tokens[state.index], content)
+}
+
 function hasAsteriskMask(state: InlineParseState, content: string) {
   if (state.raw == null)
     return state.options.hasAsteriskMask || content.includes('****')
@@ -65,7 +71,7 @@ function hasAsteriskMask(state: InlineParseState, content: string) {
 }
 
 function handleEmphasis(state: InlineParseState, content: string, token: MarkdownToken): boolean | string {
-  if (!content.includes('*'))
+  if (!content.includes('*') || isLiteralAsteriskText(state, content))
     return false
   if (hasAsteriskMask(state, content)) {
     // The tokenizer already paired the delimiters. Decoded text can contain
@@ -122,7 +128,7 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
 
   // This fallback span is outside the mask, even if a sibling token contained one.
   const hasLiteralBackticks = state.options.hasLiteralBackticks || getOpenBacktick(state.tokens[state.index]) !== undefined
-  const spanOptions = state.options.hasAsteriskMask || hasLiteralBackticks
+  let spanOptions = state.options.hasAsteriskMask || hasLiteralBackticks
     ? { ...state.options, hasAsteriskMask: false, hasLiteralBackticks }
     : state.options
   const rawSource = isCurrentStreamToken(state, token) && state.tokens.length === 1
@@ -419,6 +425,8 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
     const emphasisContent = closeIndex > -1
       ? content.slice(idx + 1, closeIndex)
       : content.slice(idx + 1)
+    if (closeIndex === -1 && hasOnlyLiteralAsterisks(state.tokens[state.index], emphasisContent))
+      spanOptions = { ...spanOptions, hasLiteralAsterisks: true }
     const { node } = parseEmphasisToken([
       { type: 'em_open', tag: 'em', content: '', markup: '*', info: '', meta: null },
       { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: null },
@@ -545,6 +553,8 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
 
 function commitTextNode(state: InlineParseState, content: string, token: MarkdownToken, preToken?: MarkdownToken, nextToken?: MarkdownToken, markerFlags = getInlineTextMarkerFlags(content)) {
   const textNode = parseTextToken({ ...token, content })
+  if (isLiteralAsteriskText(state, content))
+    markerFlags &= ~INLINE_TEXT_MARKER_ASTERISK
   if (state.currentTextNode) {
     // Merge with the previous text node. The mid-state marker strip only
     // applies to streaming tails; final parses must keep real trailing

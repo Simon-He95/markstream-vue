@@ -16,6 +16,7 @@ import { applyFixListItem } from './plugins/fixListItem'
 import { applyFixStrongTokens } from './plugins/fixStrongTokens'
 import { applyFixTableTokens } from './plugins/fixTableTokens'
 import { registerCacheStableLinkValidator } from './plugins/linkTokenMetadata'
+import { applyLiteralAsterisks } from './plugins/literalAsterisks'
 import { applyLiteralBackticks } from './plugins/literalBackticks'
 import { applyMath } from './plugins/math'
 import { applyRenderRules } from './renderers'
@@ -426,6 +427,7 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
 
   applyLinkifyCandidateFilter(md)
 
+  applyLiteralAsterisks(md)
   applyLiteralBackticks(md)
 
   // CJK text has no spaces around its punctuation, which is exactly where CommonMark's

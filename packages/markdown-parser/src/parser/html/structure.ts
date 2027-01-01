@@ -48,7 +48,7 @@ function isDetailsCloseHtmlBlock(node: ParsedNode): node is HtmlBlockNode {
   return /^\s*<\/details\b/i.test(raw)
 }
 
-function buildDetailsChildParseOptions(options: ParseContext, final: boolean): ParseContext {
+export function buildDetailsChildParseOptions(options: ParseContext, final: boolean): ParseContext {
   const childOptions: ParseOptions = {
     final,
     requireClosingStrong: options.requireClosingStrong,
@@ -359,7 +359,7 @@ function findDetailsRange(
   return undefined
 }
 
-function detailsTokenDepth(raw: string) {
+export function detailsTokenDepth(raw: string) {
   const block = findNextHtmlBlockFromSource(raw, 'details', 0)
   return block?.closed ? 0 : block?.openDepth ?? 1
 }

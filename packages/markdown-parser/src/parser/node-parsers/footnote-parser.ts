@@ -5,6 +5,7 @@ import { parseCommonBlockToken } from './block-token-parser'
 import { parseBlockquote } from './blockquote-parser'
 import { containerTokenHandlers } from './container-token-handlers'
 import { parseList } from './list-parser'
+import { parseNestedHtml } from './nested-html-parser'
 
 export function parseFootnote(
   tokens: MarkdownToken[],
@@ -48,6 +49,13 @@ export function parseFootnote(
     }
 
     const blockOptions = linkifyContext.options()
+    if (child.type === 'inline') {
+      const [htmlNodes, newIndex] = parseNestedHtml(tokens, j, blockOptions, parseInlineTokens)
+      footnoteChildren.push(...htmlNodes)
+      linkifyContext.remember(htmlNodes.map(node => node.raw).join('\n'))
+      j = newIndex
+      continue
+    }
     let block: [ParsedNode, number] | null
     switch (child.type) {
       case 'bullet_list_open':

@@ -1,5 +1,5 @@
 import type { MarkdownIt } from '../markdown-it-types'
-import type { MarkdownNodeSourceMap, ParseOptions } from '../types'
+import type { MarkdownNodeSourceMap, ParsedNode, ParseOptions } from '../types'
 import type { LinkifyDemotionContext } from './linkifyHeuristics'
 import type { ParserRuntime } from './runtime'
 
@@ -22,6 +22,8 @@ export interface ParseContext extends ParseOptions {
   linkifyDemotionResultContexts?: Array<LinkifyDemotionContext | undefined>
   linkifyDemotionSeedContext?: LinkifyDemotionContext
   markdownIt?: MarkdownIt
+  /** Parses Markdown that is part of the document, like the content of an HTML block. */
+  parseFragment?: (fragment: string, options: ParseContext) => ParsedNode[]
   /**
    * Reference definitions of the enclosing document, so that reference links
    * inside a re-parsed HTML wrapper fragment can resolve against them.

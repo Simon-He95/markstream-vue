@@ -5,6 +5,7 @@ import { applyNodeSourceMap } from '../node-source-map'
 import { parseBasicBlockToken } from './block-token-parser'
 import { parseBlockquote } from './blockquote-parser'
 import { parseList } from './list-parser'
+import { parseNestedHtml } from './nested-html-parser'
 
 const CONTAINER_KINDS = new Set(['warning', 'info', 'note', 'tip', 'danger', 'caution'])
 
@@ -124,6 +125,12 @@ export function parseContainer(
         applyNodeSourceMap(blockquoteNode, tokens[j], options)
       children.push(blockquoteNode)
       linkifyContext.remember(blockquoteNode.raw)
+      j = newIndex
+    }
+    else if (tokens[j].type === 'inline') {
+      const [htmlNodes, newIndex] = parseNestedHtml(tokens, j, linkifyContext.options(), parseInlineTokens)
+      children.push(...htmlNodes)
+      linkifyContext.remember(htmlNodes.map(node => node.raw).join('\n'))
       j = newIndex
     }
     else {

@@ -15,6 +15,7 @@ import { cloneTokenWithMutableChildren } from '../token-copy'
 import { parseCommonBlockToken } from './block-token-parser'
 import { parseBlockquote } from './blockquote-parser'
 import { containerTokenHandlers } from './container-token-handlers'
+import { parseNestedHtml } from './nested-html-parser'
 
 function linkifyContextToMask(context?: LinkifyDemotionContext): number {
   if (!context)
@@ -196,6 +197,14 @@ export function parseList(
           const [nestedListNode, newIndex] = parseList(tokens, k, linkifyContext.options(), parseInlineTokens)
           itemChildren.push(nestedListNode)
           rememberChildRaw(nestedListNode.raw)
+          k = newIndex
+        }
+        else if (tokens[k].type === 'inline') {
+          const [htmlNodes, newIndex] = parseNestedHtml(tokens, k, linkifyContext.options(), parseInlineTokens)
+          for (const node of htmlNodes) {
+            itemChildren.push(node)
+            rememberChildRaw(node.raw)
+          }
           k = newIndex
         }
         else {

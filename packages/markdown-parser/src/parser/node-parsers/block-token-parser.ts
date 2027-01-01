@@ -16,6 +16,7 @@ import { parseHeading } from './heading-parser'
 import { parseHtmlBlock } from './html-block-parser'
 import { parseList } from './list-parser'
 import { parseMathBlock } from './math-block-parser'
+import { parseNestedHtml } from './nested-html-parser'
 import { parseTable } from './table-parser'
 import { parseThematicBreak } from './thematic-break-parser'
 
@@ -138,6 +139,12 @@ function parseVmrContainer(
         applyNodeSourceMap(blockquoteNode, tokens[j], options)
       children.push(blockquoteNode)
       linkifyContext.remember(blockquoteNode.raw)
+      j = newIndex
+    }
+    else if (tokens[j].type === 'inline') {
+      const [htmlNodes, newIndex] = parseNestedHtml(tokens, j, linkifyContext.options(), parseInlineTokens)
+      children.push(...htmlNodes)
+      linkifyContext.remember(htmlNodes.map(node => node.raw).join('\n'))
       j = newIndex
     }
     else {

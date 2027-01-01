@@ -27,4 +27,21 @@ describe('a code span closes at a run of the same length', () => {
     expect(parse('Type `a`` b', false)).toBe('Type <inline_code>a`` b</inline_code>')
     expect(parse('Type `a`` b`', false)).toBe('Type <inline_code>a`` b</inline_code>')
   })
+
+  it.each([
+    ['Type ``a``` [doc](url) end', 'Type ``a``` <link>doc</link>', 'Type ``a``` <link>doc</link> end'],
+    ['Type ``a **b** end', 'Type ``a <strong>b</strong>', 'Type ``a <strong>b</strong> end'],
+  ])('keeps what follows an unclosed longer run while streaming: %s', (markdown, stable, expected) => {
+    const md = getMarkdown('code-span-run-length-stream')
+    const options = { final: false, streamParse: true, reuseStableTopLevelNodes: true } as const
+    const frames = Array.from(markdown, (_, i) => {
+      const nodes = parseMarkdownToStructure(markdown.slice(0, i + 1), md, options) as any[]
+      return nodes.flatMap(node => node.children ?? []).map(show).join('')
+    })
+    // From the end of the link or strong span, every frame keeps it.
+    for (const frame of frames.slice(markdown.indexOf(' end') - 1))
+      expect(frame.startsWith(stable)).toBe(true)
+    expect(frames.at(-1)).toBe(expected)
+    expect(parse(markdown, true)).toBe(expected)
+  })
 })

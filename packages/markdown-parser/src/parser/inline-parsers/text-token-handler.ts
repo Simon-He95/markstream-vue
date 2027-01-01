@@ -505,33 +505,22 @@ function handleInlineCodeContent(state: InlineParseState, content: string, _toke
   }
   // If no matching closing run is found within this token stream, treat as mid-state.
   if (codeEnd === -1) {
-    // A final parse is authoritative: an unclosed backtick run is literal text.
-    if (state.options?.final)
+    // An unclosed backtick run is literal text in a final parse. While streaming
+    // only a single backtick previews a code span. A longer run stays text, and
+    // the tokens after it, such as a complete link, are parsed as usual.
+    if (state.options?.final || runLen > 1)
       return false
-    // Mid-state handling: for single backtick, emit an inline_code node so
-    // editors can style it while typing; for multi-backtick runs, keep it as
-    // plain text to avoid over-eager code spans.
-    if (runLen === 1) {
-      // beforeText 可能包含 strong/emphasis，需要递归处理
-      const beforeText = content.slice(0, codeStart)
-      const codeContent = preview?.slice(1) ?? content.slice(codeStart + 1)
-      if (beforeText) {
-        const handled = handleEmphasisBeforeCode(state, beforeText, _token)
-        if (!handled)
-          state.pushText(beforeText, beforeText)
-        else
-          state.index--
-      }
-      state.pushParsed({ type: 'inline_code', code: codeContent, raw: String(codeContent) } as ParsedNode)
-      state.index++
-      return true
+    // beforeText 可能包含 strong/emphasis，需要递归处理
+    const beforeText = content.slice(0, codeStart)
+    const codeContent = preview?.slice(1) ?? content.slice(codeStart + 1)
+    if (beforeText) {
+      const handled = handleEmphasisBeforeCode(state, beforeText, _token)
+      if (!handled)
+        state.pushText(beforeText, beforeText)
+      else
+        state.index--
     }
-    // For `` or longer mid-states, treat as text fallback (non-recursive)
-    let merged = content
-    for (let j = state.index + 1; j < state.tokens.length; j++)
-      merged += String((state.tokens[j].content ?? '') + (state.tokens[j].markup ?? ''))
-    state.index = state.tokens.length - 1
-    state.pushText(merged, merged)
+    state.pushParsed({ type: 'inline_code', code: codeContent, raw: String(codeContent) } as ParsedNode)
     state.index++
     return true
   }

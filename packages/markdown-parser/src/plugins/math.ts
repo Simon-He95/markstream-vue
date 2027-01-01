@@ -297,9 +297,24 @@ export function normalizeStandaloneBackslashT(s: string, opts?: MathOptions) {
 // A bare URL or ISO date/time trips the operator checks in `isMathLike`.
 const BARE_URL_OR_ISO_DATE_RE = /^(?:(?:https?:\/\/|ftp:\/\/|www\.)\S+|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)$/i
 
+// Templates and logs put words in brackets: `[REDACTED]`, `[Yes/No]`.
+const PLAIN_WORDS_RE = /^[\p{L}\p{M}\p{Cf}'’\s/,.&()-]+$/u
+const WORD_SEPARATOR_RE = /[\s/,.&()]+/
+const LONG_WORD_RE = /[\p{Ll}\p{Lo}\p{M}]{3}|^\p{Lu}(?:\p{Ll}{2}|\p{Lu}{2})/u
+const MATH_NAME_RE = /^(?:a?(?:sin|cos|tan)h?|arc(?:sin|cos|tan)|cot|sec|csc|log|exp|sqrt|frac|sum|lim|int|prod|max|min|sup|inf|det|dim|ker|gcd|lcm|mod|sgn|arg|alpha|beta|gamma|delta|epsilon|theta|lambda|sigma|omega|phi|psi|rho|tau|eta)$/i
+
+// Words without a symbol or a one-letter variable are text, not a formula.
+function isPlainWords(content: string) {
+  if (!PLAIN_WORDS_RE.test(content))
+    return false
+  const words = content.split(WORD_SEPARATOR_RE).filter(Boolean)
+  return words.every(word => word.length > 1 && !MATH_NAME_RE.test(word))
+    && words.some(word => LONG_WORD_RE.test(word))
+}
+
 function isPlainBracketMathLike(content: string) {
   const stripped = content.trim()
-  if (BARE_URL_OR_ISO_DATE_RE.test(stripped) || !isMathLike(stripped))
+  if (BARE_URL_OR_ISO_DATE_RE.test(stripped) || isPlainWords(stripped) || !isMathLike(stripped))
     return false
 
   // Avoid false positives for JSON / structured data inside brackets.

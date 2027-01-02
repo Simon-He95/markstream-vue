@@ -131,24 +131,37 @@ export function findNextUnescapedEmphasisClose(
   let searchIndex = startContentIndex
   let sawInvalidClose = false
   let nestedOpen = false
+  let pendingRun = 0
 
   while (searchIndex < content.length) {
     const closeIndex = syntax.indexOf('*', searchIndex)
     if (closeIndex === -1)
       break
 
-    if (isEmphasisCloseDelimiter(content, closeIndex)) {
+    let runEnd = closeIndex + 1
+    while (syntax[runEnd] === '*')
+      runEnd++
+    // Look at a run as a whole: `**` inside a word cannot close a single `*`, as
+    // in `2*3**4`, and no star of a run after a space can.
+    const isIntraword = runEnd - closeIndex === 2 && isWordChar(content[closeIndex - 1]) && isWordChar(content[runEnd])
+
+    if (!isIntraword && isEmphasisCloseDelimiter(content, closeIndex)) {
       // In '*outer *inner**' the first closing star belongs to the inner span.
-      const nestedClose = nestedOpen && syntax[closeIndex + 1] === '*'
-      return { index: nestedClose ? closeIndex + 1 : closeIndex, sawInvalidClose }
+      const nestedClose = nestedOpen && runEnd - closeIndex > 1
+      return { index: nestedClose ? closeIndex + 1 : closeIndex, sawInvalidClose, pendingRun }
     }
 
-    nestedOpen = isEmphasisOpenDelimiter(content, closeIndex)
-    sawInvalidClose = true
-    searchIndex = closeIndex + 1
+    nestedOpen = !isIntraword && isEmphasisOpenDelimiter(content, runEnd - 1)
+    // A longer run is not a failed attempt to close: it can still open strong.
+    // Neither is a run at the end of the text: what it opens may yet be typed.
+    if (runEnd === content.length)
+      pendingRun = runEnd - closeIndex
+    else
+      sawInvalidClose ||= runEnd - closeIndex === 1
+    searchIndex = runEnd
   }
 
-  return { index: -1, sawInvalidClose }
+  return { index: -1, sawInvalidClose, pendingRun }
 }
 
 export function isStrongOpenDelimiter(content: string, index: number) {

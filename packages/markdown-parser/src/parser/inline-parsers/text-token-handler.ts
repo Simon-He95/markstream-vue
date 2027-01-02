@@ -1,6 +1,6 @@
 import type { MarkdownToken, ParsedNode, TextNode } from '../../types'
 import type { InlineParseState } from './inline-parser-state'
-import { getDelimiterText, hasOnlyLiteralAsterisks } from '../../plugins/literalAsterisks'
+import { getDelimiterText, hasOnlyLiteralAsterisks, sliceDelimiterMeta } from '../../plugins/literalAsterisks'
 import { getOpenBacktick } from '../../plugins/literalBackticks'
 import {
   countUnescapedAsterisks,
@@ -413,19 +413,27 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       state.index++
       return true
     }
-    if (closeIndex === -1 && (close.sawInvalidClose || state.options?.final || runInfo.intraword || !isWordChar(content[idx + 1]))) {
+    // Hold back a run typed after a space until it shows what it opens.
+    const isStreamEnd = state.index === state.tokens.length - 1
+    if (closeIndex === -1 && (close.sawInvalidClose || (close.pendingRun === 1 && !isStreamEnd) || state.options?.final || runInfo.intraword || !isWordChar(content[idx + 1]))) {
       state.pushText(content.slice(idx), content.slice(idx))
       state.index++
       return true
     }
-    const emphasisContent = closeIndex > -1
-      ? content.slice(idx + 1, closeIndex)
-      : content.slice(idx + 1)
-    if (closeIndex === -1 && hasOnlyLiteralAsterisks(state.tokens[state.index], emphasisContent))
+    const emphasisEnd = closeIndex > -1 ? closeIndex : content.length - close.pendingRun
+    const emphasisText = {
+      type: 'text',
+      tag: '',
+      content: content.slice(idx + 1, emphasisEnd),
+      markup: '',
+      info: '',
+      meta: sliceDelimiterMeta(state.tokens[state.index], content, idx + 1, emphasisEnd),
+    } as MarkdownToken
+    if (closeIndex === -1 && hasOnlyLiteralAsterisks(emphasisText, emphasisText.content!))
       spanOptions = { ...spanOptions, hasLiteralAsterisks: true }
     const { node } = parseEmphasisToken([
       { type: 'em_open', tag: 'em', content: '', markup: '*', info: '', meta: null },
-      { type: 'text', tag: '', content: emphasisContent, markup: '', info: '', meta: state.tokens[state.index].meta },
+      emphasisText,
       { type: 'em_close', tag: 'em', content: '', markup: '*', info: '', meta: null },
     ], 0, state.parseInlineTokens, spanOptions)
     state.resetCurrentTextNode()

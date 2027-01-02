@@ -76,6 +76,21 @@ export function getDelimiterText(token: MarkdownToken | undefined, text: string)
   return text
 }
 
+/** The token's meta for `text.slice(start, end)`, so that a part from the middle keeps its literal delimiters. */
+export function sliceDelimiterMeta(token: MarkdownToken, text: string, start: number, end: number) {
+  const markers = token.meta?.[META_KEY] as LiteralMarkers | undefined
+  if (!markers)
+    return token.meta
+  const offset = markers.content.endsWith(text)
+    ? markers.content.length - text.length
+    : markers.content.startsWith(text) ? 0 : -1
+  if (offset === -1)
+    return token.meta
+  const syntax = markers.syntax.slice(offset + start, offset + end)
+  const sliced: LiteralMarkers = { content: text.slice(start, end), syntax, index: syntax.lastIndexOf('*') }
+  return { ...token.meta, [META_KEY]: sliced }
+}
+
 /** Whether `text`, the end of the token's content, has only literal asterisks. */
 export function hasOnlyLiteralAsterisks(token: MarkdownToken | undefined, text: string) {
   const open = token?.meta?.[META_KEY] as LiteralMarkers | undefined

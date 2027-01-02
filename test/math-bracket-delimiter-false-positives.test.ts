@@ -86,6 +86,11 @@ e^x = 1 + x + \\frac{x^2}{2}
     'Insert date/time here',
     'Photo (left)',
     'نام/نام خانوادگی',
+    '2-3 sentences about the company',
+    '10+ years of experience',
+    'Step 1/3',
+    'Date: 12/05/2024',
+    'GPT-4 output',
   ])('keeps the bracketed words %s as text', (value) => {
     const md = getMarkdown('bracket-words')
 

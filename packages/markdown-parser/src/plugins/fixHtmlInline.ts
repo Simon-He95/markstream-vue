@@ -316,6 +316,22 @@ function attachCustomHtmlSourceMeta(tokens: MarkdownToken[], customTagSet: Set<s
     setCustomHtmlSourceMeta(frame.token, frame.raw, frame.inner)
 }
 
+/**
+ * Gives a token and what is split off it lines of their own. `before` is the content in front of
+ * the rest. The rest has no lines if the token has more content than lines, as when others were
+ * merged into it.
+ */
+function splitTokenLines(token: MarkdownToken, before: string): [number, number] | undefined {
+  const map = token.map
+  if (!map)
+    return undefined
+  const restLine = map[0] + before.split('\n').length - 1
+  if (restLine >= map[1])
+    return undefined
+  token.map = [map[0], map[0] + before.trimEnd().split('\n').length]
+  return [restLine, map[1]]
+}
+
 function isNonElementHtmlBlock(content: string) {
   return /^\s*<\s*[!?]/.test(content)
 }
@@ -1585,8 +1601,9 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
           if (end && /\/\s*>$/.test(content.slice(0, end))) {
             const tail = content.slice(end).trimStart()
             if (tail.startsWith('<')) {
+              const map = splitTokenLines(t, content.slice(0, content.length - tail.length))
               t.content = content.slice(0, end)
-              toks.splice(i + 1, 0, { type: 'html_block', content: tail } as MarkdownToken)
+              toks.splice(i + 1, 0, { type: 'html_block', content: tail, map } as MarkdownToken)
             }
           }
         }
@@ -1641,9 +1658,10 @@ export function applyFixHtmlInlineTokens(md: MarkdownIt, options: FixHtmlInlineO
 
           // Insert trailing content as a new token if present
           if (afterTrimmed) {
+            const map = splitTokenLines(t, raw.slice(0, raw.length - afterTrimmed.length))
             toks.splice(i + 1, 0, afterTrimmed.startsWith('<')
-              ? ({ type: 'html_block', content: afterTrimmed } as MarkdownToken)
-              : ({ type: 'text', content: afterTrimmed, raw: afterTrimmed } as MarkdownToken))
+              ? ({ type: 'html_block', content: afterTrimmed, map } as MarkdownToken)
+              : ({ type: 'text', content: afterTrimmed, raw: afterTrimmed, map } as MarkdownToken))
           }
         }
         else {

@@ -5,6 +5,7 @@ import { applyNodeSourceMap } from '../node-source-map'
 import { parseCommonBlockToken } from './block-token-parser'
 import { containerTokenHandlers } from './container-token-handlers'
 import { parseList } from './list-parser'
+import { parseNestedHtml } from './nested-html-parser'
 
 export function parseBlockquote(
   tokens: MarkdownToken[],
@@ -46,6 +47,13 @@ export function parseBlockquote(
         const [nestedBlockquote, newIndex] = parseBlockquote(tokens, j, linkifyContext.options(), parseInlineTokens)
         blockquoteChildren.push(nestedBlockquote)
         linkifyContext.remember(nestedBlockquote.raw)
+        j = newIndex
+        break
+      }
+      case 'inline': {
+        const [htmlNodes, newIndex] = parseNestedHtml(tokens, j, linkifyContext.options(), parseInlineTokens)
+        blockquoteChildren.push(...htmlNodes)
+        linkifyContext.remember(htmlNodes.map(node => node.raw).join('\n'))
         j = newIndex
         break
       }

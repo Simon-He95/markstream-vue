@@ -110,6 +110,7 @@ function parseMarkdownWithContext(
   const options: ParseContext = {
     ...inputContext,
     customHtmlBlockCursor: 0,
+    parseFragment: (fragment, fragmentOptions) => parseMarkdownWithContext(fragment, fragmentOptions),
     sourceLineOffsets: undefined,
   }
   const timing = getParseTiming(options)

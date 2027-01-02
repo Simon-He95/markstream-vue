@@ -185,6 +185,8 @@ export function applyContainers(md: MarkdownIt) {
         bMarks: number[]
         tShift: number[]
         eMarks: number[]
+        sCount: number[]
+        getLines: (begin: number, end: number, indent: number, keepLastLF: boolean) => string
         src: string
         env: Record<string, unknown>
         push: (type: string, tag?: string, nesting?: number) => MutableMarkdownToken
@@ -330,12 +332,10 @@ export function applyContainers(md: MarkdownIt) {
 
       // Parse inner content as full block markdown so block-level constructs
       // (especially fenced code blocks) are preserved inside the container.
-      const contentLines: string[] = []
-      for (let i = startLine + 1; i < nextLine; i++) {
-        const sPos = s.bMarks[i] + s.tShift[i]
-        const ePos = s.eMarks[i]
-        contentLines.push(s.src.slice(sPos, ePos))
-      }
+      // Only the indentation of the opening line goes: the rest is part of code, lists and raw HTML.
+      const contentLines = nextLine > startLine + 1
+        ? s.getLines(startLine + 1, nextLine, s.sCount[startLine], false).split('\n')
+        : []
       const hasContent = contentLines.some(line => line.trim().length > 0)
       if (hasContent) {
         // Always end with two newlines to ensure block separation (esp. for lists/paragraphs)

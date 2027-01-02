@@ -48,4 +48,25 @@ describe('`**` inside a word does not close a single `*`', () => {
     expect(frames.at(-1)).toBe(expected)
     expect(parse(markdown, true)).toBe(expected)
   })
+
+  it.each([
+    ['*2**3 is 8 **bold** end*', '*2**3', '<emphasis>2**3 is 8 <strong>bold</strong> end</emphasis>'],
+    ['*a **b** c*', '*a', '<emphasis>a <strong>b</strong> c</emphasis>'],
+  ])('keeps the emphasis of %s in every frame', (markdown, start, expected) => {
+    const md = getMarkdown('intraword-strong-run-pending')
+    for (let end = start.length; end <= markdown.length; end++) {
+      const [paragraph] = parseMarkdownToStructure(markdown.slice(0, end), md, { final: false, streamParse: true, reuseStableTopLevelNodes: true }) as any[]
+      expect(paragraph.children[0].type, markdown.slice(0, end)).toBe('emphasis')
+      // The stars behind a space are no text while it's open what they begin.
+      if (/\s\*+$/.test(markdown.slice(0, end)))
+        expect(show(paragraph.children[0])).not.toMatch(/\*<\/emphasis>$/)
+    }
+    expect(parse(markdown, true)).toBe(expected)
+    expect(parse(markdown, false)).toBe(expected)
+  })
+
+  it('leaves a star with spaces around it as text', () => {
+    expect(parse('*a * b', false)).toBe('*a * b')
+    expect(parse('*a *', true)).toBe('*a *')
+  })
 })

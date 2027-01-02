@@ -131,6 +131,7 @@ export function findNextUnescapedEmphasisClose(
   let searchIndex = startContentIndex
   let sawInvalidClose = false
   let nestedOpen = false
+  let pendingRun = 0
 
   while (searchIndex < content.length) {
     const closeIndex = syntax.indexOf('*', searchIndex)
@@ -147,16 +148,20 @@ export function findNextUnescapedEmphasisClose(
     if (!isIntraword && isEmphasisCloseDelimiter(content, closeIndex)) {
       // In '*outer *inner**' the first closing star belongs to the inner span.
       const nestedClose = nestedOpen && runEnd - closeIndex > 1
-      return { index: nestedClose ? closeIndex + 1 : closeIndex, sawInvalidClose }
+      return { index: nestedClose ? closeIndex + 1 : closeIndex, sawInvalidClose, pendingRun }
     }
 
     nestedOpen = !isIntraword && isEmphasisOpenDelimiter(content, runEnd - 1)
     // A longer run is not a failed attempt to close: it can still open strong.
-    sawInvalidClose ||= runEnd - closeIndex === 1
+    // Neither is a run at the end of the text: what it opens may yet be typed.
+    if (runEnd === content.length)
+      pendingRun = runEnd - closeIndex
+    else
+      sawInvalidClose ||= runEnd - closeIndex === 1
     searchIndex = runEnd
   }
 
-  return { index: -1, sawInvalidClose }
+  return { index: -1, sawInvalidClose, pendingRun }
 }
 
 export function isStrongOpenDelimiter(content: string, index: number) {

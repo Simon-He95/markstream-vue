@@ -413,15 +413,16 @@ function handleEmphasis(state: InlineParseState, content: string, token: Markdow
       state.index++
       return true
     }
-    if (closeIndex === -1 && (close.sawInvalidClose || state.options?.final || runInfo.intraword || !isWordChar(content[idx + 1]))) {
+    // Hold back a run typed after a space until it shows what it opens.
+    const isStreamEnd = state.index === state.tokens.length - 1
+    if (closeIndex === -1 && (close.sawInvalidClose || (close.pendingRun === 1 && !isStreamEnd) || state.options?.final || runInfo.intraword || !isWordChar(content[idx + 1]))) {
       state.pushText(content.slice(idx), content.slice(idx))
       state.index++
       return true
     }
     const emphasisContent = closeIndex > -1
       ? content.slice(idx + 1, closeIndex)
-      // Hold back a `**` typed after a space until it shows what it opens.
-      : content.slice(idx + 1, /\s\*\*$/.test(syntax) ? -2 : undefined)
+      : content.slice(idx + 1, content.length - close.pendingRun)
     if (closeIndex === -1 && hasOnlyLiteralAsterisks(state.tokens[state.index], emphasisContent))
       spanOptions = { ...spanOptions, hasLiteralAsterisks: true }
     const { node } = parseEmphasisToken([

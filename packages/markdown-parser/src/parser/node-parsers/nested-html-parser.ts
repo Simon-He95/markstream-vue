@@ -60,25 +60,75 @@ function getColumn(text: string) {
   return column
 }
 
-// The Markdown of the tokens as it would be outside their parents, or null if it can't be told.
-function getSourceWithoutParents(tokens: MarkdownToken[], start: number, end: number, context: ParseContext) {
-  const offsets = context.sourceLineOffsets
-  const firstLine = tokens[start].map?.[0]
-  if (!offsets || firstLine == null)
-    return null
-  let endLine = firstLine
-  for (let i = start; i < end; i++)
-    endLine = Math.max(endLine, tokens[i].map?.[1] ?? 0)
+function getHtmlLines(tokens: MarkdownToken[]) {
+  return tokens.flatMap(token => String(token.content ?? '').trimEnd().split('\n'))
+}
 
-  const lines = String(context.sourceMarkdown ?? '').slice(offsets[firstLine], offsets[endLine]).split(/\r?\n/)
-  const opening = String(tokens[start].content ?? '').split('\n', 1)[0].trimEnd()
-  const line = lines[0].trimEnd()
+/**
+ * Which lines the tokens stand on. Tags on lines next to each other are one token that gets split:
+ * the first part has the lines of them all, and the others have none.
+ */
+function getHtmlRange(tokens: MarkdownToken[], start: number, end: number) {
+  // The token that has the lines of the first one.
+  let owner = start
+  while (owner > 0 && !tokens[owner].map && tokens[owner].type === 'inline')
+    owner--
+  const ownerMap = tokens[owner].map
+  if (!ownerMap)
+    return null
+
+  // Parts of another token's lines at the start, and at the end.
+  let bodyStart = start
+  if (owner !== start) {
+    while (bodyStart < end && !tokens[bodyStart].map && tokens[bodyStart].type === 'inline')
+      bodyStart++
+  }
+  let bodyEnd = end
+  while (bodyEnd > bodyStart && tokens[bodyEnd - 1].type === 'inline') {
+    bodyEnd--
+    if (tokens[bodyEnd].map)
+      break
+  }
+  const before = getHtmlLines(tokens.slice(start, bodyStart))
+  const after = getHtmlLines(tokens.slice(bodyEnd, end))
+  const firstLine = owner === start ? ownerMap[0] : ownerMap[1]
+  let lastLine = firstLine
+  for (let i = bodyStart; i < bodyEnd; i++)
+    lastLine = Math.max(lastLine, tokens[i].map?.[1] ?? 0)
+  const afterLine = tokens[bodyEnd]?.map?.[0]
+  if (bodyEnd < end && afterLine != null)
+    lastLine = afterLine
+  return {
+    owner,
+    before,
+    after,
+    /** The lines between `before` and `after`. */
+    firstLine,
+    lastLine,
+    startLine: firstLine - before.length,
+    endLine: lastLine + after.length,
+  }
+}
+
+// The Markdown of the tokens as it would be outside their parents, or null if it can't be told.
+function getSourceWithoutParents(tokens: MarkdownToken[], range: NonNullable<ReturnType<typeof getHtmlRange>>, context: ParseContext) {
+  const offsets = context.sourceLineOffsets
+  if (!offsets)
+    return null
+  const source = String(context.sourceMarkdown ?? '')
+  const owner = tokens[range.owner]
+  const opening = String(owner.content ?? '').split('\n', 1)[0].trimEnd()
+  const line = source.slice(offsets[owner.map![0]], offsets[owner.map![0] + 1]).trimEnd()
   if (!line.endsWith(opening))
     return null
   const prefix = line.slice(0, line.length - opening.length)
   const width = getColumn(prefix)
   const quotes = prefix.split('>').length - 1
-  return [opening, ...lines.slice(1).map(text => stripParentPrefix(text, width, quotes))].join('\n')
+  const lines = range.lastLine > range.firstLine
+    ? source.slice(offsets[range.firstLine], offsets[range.lastLine]).replace(/\r?\n$/, '').split(/\r?\n/)
+    : []
+  const body = lines.map((text, i) => i === 0 && range.firstLine === owner.map![0] ? opening : stripParentPrefix(text, width, quotes))
+  return [...range.before, ...body, ...range.after].join('\n')
 }
 
 /**
@@ -99,7 +149,8 @@ export function parseNestedHtml(
   let end = index + 1
   if (context?.parseFragment && (context.detailsFragmentDepth ?? 0) < MAX_FRAGMENT_DEPTH && /^\s*</.test(raw)) {
     const htmlEnd = findHtmlEnd(tokens, index)
-    const source = htmlEnd === end ? raw : getSourceWithoutParents(tokens, index, htmlEnd, context)
+    const range = htmlEnd === end ? null : getHtmlRange(tokens, index, htmlEnd)
+    const source = htmlEnd === end ? raw : range && getSourceWithoutParents(tokens, range, context)
     if (source != null) {
       nodes = context.parseFragment(source, buildDetailsChildParseOptions(context, context.final === true))
       end = htmlEnd
@@ -114,11 +165,12 @@ export function parseNestedHtml(
   }
 
   if (options?.includeSourceMap) {
-    let endLine = Number(token.map?.[1])
-    for (let i = index; i < end; i++)
-      endLine = Math.max(endLine, tokens[i].map?.[1] ?? 0)
-    for (const node of nodes)
-      applyNodeSourceMapRange(node, token, endLine, options)
+    const range = getHtmlRange(tokens, index, end)
+    if (range) {
+      const lines = { ...token, map: [range.startLine, range.endLine] } as MarkdownToken
+      for (const node of nodes)
+        applyNodeSourceMapRange(node, lines, range.endLine, options)
+    }
   }
   return [nodes, end]
 }

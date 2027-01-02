@@ -12,6 +12,9 @@ const HTML = {
   'details with Markdown': '<details open>\n<summary>more **now**</summary>\n\nx **y**\n\n- a\n- b\n\n```js\nif (a)\n  b()\n```\n\n</details>',
   'details in details': '<details>\n<summary>1</summary>\n\n<details>\n<summary>2</summary>\n\nx\n\n</details>\n\ny\n\n</details>',
   'two details': '<details>\n<summary>1</summary>\n\nx\n\n</details>\n\n<details>\n<summary>2</summary>\n\ny\n\n</details>',
+  'two details without a blank line between them': '<details>\n\nx\n\n</details>\n<details>\n<summary>2</summary>\n\ny\n\n</details>',
+  'three details without blank lines between them': '<details>\n\nx\n\n</details>\n<details>\n\ny\n\n</details>\n<details>\n\nz\n\n</details>',
+  'details that end right after the ones in them': '<details>\n<details>\n\nx\n\n</details>\n<details>\n\ny\n\n</details>\n</details>\n\nafter',
   'details between paragraphs': 'before\n\n<details>\n<summary>1</summary>\n\n> x\n\n</details>\n\nafter',
   'details without an end': '<details>\n<summary>1</summary>\n\nx\n\n- y',
 }
@@ -73,6 +76,26 @@ describe('html blocks in other blocks', () => {
     expect(last).toEqual(parseMarkdownToStructure(text, getMarkdown('nested-html-blocks-stream'), { final: true }))
   })
 
+  it.each(['a quote', 'a list item', 'a tip'])('streams details right after others in %s as siblings', (parent) => {
+    const [source, children] = PARENTS[parent]
+    const html = HTML['two details without a blank line between them'].replace('<summary>2</summary>\n', '')
+    const text = source(html)
+    const stream = getMarkdown('nested-html-blocks-siblings')
+    const second = text.lastIndexOf('<details>') + '<details>'.length
+    for (let end = second; end <= text.length; end++) {
+      const nodes = parseMarkdownToStructure(text.slice(0, end), stream, { final: false, streamParse: true, reuseStableTopLevelNodes: true }) as any[]
+      const details = children(nodes)
+      expect(details.map(node => node.tag), text.slice(0, end)).toEqual(['details', 'details'])
+      expect(JSON.stringify(details[0].children)).not.toContain('"content":"y"')
+      if (end > text.lastIndexOf('y'))
+        expect(JSON.stringify(details[1].children)).toContain('"content":"y"')
+      expect(details[0].loading).toBe(false)
+    }
+    const last = children(parseMarkdownToStructure(text, stream, { final: true }) as any[])
+    expect(last.map(node => node.loading)).toEqual([false, false])
+    expect(shape(last)).toBe(shape(parseMarkdownToStructure(html, md, { final: true })))
+  })
+
   describe('with many details that are not closed yet', () => {
     const open = (count: number) => Array.from({ length: count }, (_, i) => `<details>\n\ntext ${i}\n\n`).join('')
 
@@ -115,6 +138,12 @@ describe('html blocks in other blocks', () => {
     expect(details.tag).toBe('details')
     expect(details.sourceMap).toMatchObject({ startLine: 4, endLine: 4 + HTML['details with Markdown'].split('\n').length })
     expect(after.children[0].content).toBe('c')
+  })
+
+  it('maps details right after others to their own lines', () => {
+    const html = HTML['three details without blank lines between them']
+    const [blockquote] = parseMarkdownToStructure(quote(html), md, { final: true, includeSourceMap: true }) as any[]
+    expect(blockquote.children.map((node: any) => [node.sourceMap.startLine, node.sourceMap.endLine])).toEqual([[0, 5], [5, 10], [10, 15]])
   })
 
   it('resolves links that the document defines', () => {

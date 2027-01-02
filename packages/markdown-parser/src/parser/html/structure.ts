@@ -364,6 +364,10 @@ export function detailsTokenDepth(raw: string) {
   return block?.closed ? 0 : block?.openDepth ?? 1
 }
 
+// Each level of details parses what is in it again. For one that isn't closed that is the rest of the
+// source, so deeper ones stay as they are.
+const MAX_DETAILS_LEVELS = 16
+
 export interface DetailsBlockBoundaryRecord {
   preEnd: number
   postEnd: number
@@ -381,10 +385,11 @@ export function combineStructuredDetailsHtmlBlocks(
   final: boolean,
   sourceCursor = 0,
   boundariesOut?: DetailsBlockBoundaryRecord[],
+  level = options.detailsFragmentDepth ?? 0,
 ): [ParsedNode[], number] {
   // Re-parsing a grouped opener restarts markdown-it's nesting budget.
   // Keep deeper tokens intact rather than recursively parsing every suffix.
-  if ((options.detailsFragmentDepth ?? 0) >= 16)
+  if (level >= MAX_DETAILS_LEVELS)
     return [nodes, sourceCursor]
 
   const merged: ParsedNode[] = []
@@ -570,6 +575,8 @@ export function combineStructuredDetailsHtmlBlocks(
       options,
       final,
       openStart + openRaw.length,
+      undefined,
+      level + 1,
     )
     let prefixChildren = buildDetailsPrefixChildren(
       grouped ? source.slice(openStart, closeStart) : effectiveOpenRaw,

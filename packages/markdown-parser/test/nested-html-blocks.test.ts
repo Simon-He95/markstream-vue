@@ -73,6 +73,41 @@ describe('html blocks in other blocks', () => {
     expect(last).toEqual(parseMarkdownToStructure(text, getMarkdown('nested-html-blocks-stream'), { final: true }))
   })
 
+  describe('with many details that are not closed yet', () => {
+    const open = (count: number) => Array.from({ length: count }, (_, i) => `<details>\n\ntext ${i}\n\n`).join('')
+
+    // What markdown-it gets to read for one update, which doesn't depend on the machine.
+    function readFor(source: string) {
+      const stream = getMarkdown('nested-html-blocks-open')
+      const parse = stream.parse.bind(stream)
+      let read = 0
+      stream.parse = (text, env) => {
+        read += text.length
+        return parse(text, env)
+      }
+      for (const end of ['', ' a']) {
+        read = 0
+        parseMarkdownToStructure(source + end, stream, { final: false, streamParse: true, reuseStableTopLevelNodes: true })
+      }
+      return read
+    }
+
+    it.each(['the top level', 'a quote', 'a list item', 'a tip'])('reads no more than twice as much for twice the text in %s', (parent) => {
+      const source = (count: number) => parent === 'the top level' ? open(count) : PARENTS[parent][0](open(count))
+      const small = readFor(source(200))
+      expect(small).toBeGreaterThan(source(200).length)
+      expect(readFor(source(400)) / small).toBeLessThan(2.2)
+    })
+
+    it('keeps all the text in order', () => {
+      const nodes = parseMarkdownToStructure(quote(`${open(40)}end`), md, { final: false }) as any[]
+      const shown: string[] = []
+      const collect = (node: any) => node.type === 'text' ? shown.push(node.content) : node.children?.forEach(collect)
+      nodes.forEach(collect)
+      expect(shown).toEqual([...Array.from({ length: 40 }, (_, i) => `text ${i}`), 'end'])
+    })
+  })
+
   it('maps them to their lines', () => {
     const text = `# a\n\n- b\n\n  ${indent(HTML['details with Markdown'], '  ')}\n\n  c`
     const nodes = parseMarkdownToStructure(text, md, { final: true, includeSourceMap: true }) as any[]

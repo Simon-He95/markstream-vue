@@ -65,6 +65,26 @@ describe('`**` inside a word does not close a single `*`', () => {
     expect(parse(markdown, false)).toBe(expected)
   })
 
+  it.each([
+    ['*see \\[doc](url) **b** end*', '<emphasis>see [doc](url) <strong>b</strong> end</emphasis>'],
+    ['*see &#91;doc](url) **b** end*', '<emphasis>see [doc](url) <strong>b</strong> end</emphasis>'],
+    ['*foo \\*bar\\* **b** end*', '<emphasis>foo *bar* <strong>b</strong> end</emphasis>'],
+    ['Say *foo &#42;bar&#42; **b** end*', 'Say <emphasis>foo *bar* <strong>b</strong> end</emphasis>'],
+  ])('keeps literal delimiters inside the emphasis of %s in every frame', (markdown, expected) => {
+    const md = getMarkdown('intraword-strong-run-literal')
+    for (let end = markdown.indexOf(' **b'); end <= markdown.length; end++) {
+      const prefix = markdown.slice(0, end)
+      const [paragraph] = parseMarkdownToStructure(prefix, md, { final: false, streamParse: true, reuseStableTopLevelNodes: true }) as any[]
+      const emphasis = paragraph.children.find((node: any) => node.type === 'emphasis')
+      // Only the bold word is markup, and only once it's there.
+      const types = emphasis.children.map((node: any) => node.type).join()
+      expect(types, prefix).toMatch(/\*\*b/.test(prefix) ? /^text(,strong(,text)?)?$/ : /^text$/)
+      expect(show(emphasis), prefix).toContain(/\[|&#91;/.test(markdown) ? 'see [doc](url)' : 'foo *bar*')
+    }
+    expect(parse(markdown, true)).toBe(expected)
+    expect(parse(markdown, false)).toBe(expected)
+  })
+
   it('leaves a star with spaces around it as text', () => {
     expect(parse('*a * b', false)).toBe('*a * b')
     expect(parse('*a *', true)).toBe('*a *')

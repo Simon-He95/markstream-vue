@@ -293,12 +293,20 @@ function applyInlineLinkifyHtmlTagGuard(md: MarkdownItInstance, customHtmlTags?:
   })
 }
 
+/** Two-character closers a bare URL can swallow, keyed to their delimiter marker. */
+const BARE_URL_CLOSER_MARKERS: Record<string, number> = {
+  '~~': 126, // strikethrough
+  '==': 61, // highlight
+  '++': 43, // insert
+}
+
 /**
- * A bare URL consumes a `~~` that directly follows it, so `~~https://…~~` loses
- * its closing marker and the marker ends up in the href. When a strikethrough is
- * still open, hand the `~~` back to the tokenizer, as GFM autolinks do.
+ * A bare URL consumes a `~~`, `==` or `++` that directly follows it, so
+ * `~~https://…~~` loses its closing marker and the marker ends up in the href.
+ * When that span is still open, hand the marker back to the tokenizer, as GFM
+ * autolinks do for `~~`.
  */
-function applyInlineLinkifyStrikethroughCloser(md: MarkdownItInstance) {
+function applyInlineLinkifyCloser(md: MarkdownItInstance) {
   const ruler = md.inline.ruler as InlineRulerWithNamedRules
   const original = ruler.getNamedRules?.().find(rule => rule.name === 'linkify')?.fn
   if (typeof original !== 'function')
@@ -312,12 +320,15 @@ function applyInlineLinkifyStrikethroughCloser(md: MarkdownItInstance) {
 
     const linkText = state.tokens[state.tokens.length - 2]
     const linkOpen = state.tokens[state.tokens.length - 3]
-    if (linkOpen?.type !== 'link_open' || !linkText.content.endsWith('~~'))
+    if (linkOpen?.type !== 'link_open')
+      return matched
+    const marker = BARE_URL_CLOSER_MARKERS[linkText.content.slice(-2)]
+    if (marker === undefined)
       return matched
 
     let openCount = 0
     for (const delimiter of state.delimiters) {
-      if (delimiter.marker !== 126) // ~
+      if (delimiter.marker !== marker)
         continue
       if (delimiter.close && openCount > 0)
         openCount--
@@ -423,7 +434,7 @@ export function factory(opts: FactoryOptions = {}): MarkdownItInstance {
 
   applyInlineLinkifyHtmlTagGuard(md, opts.customHtmlTags)
 
-  applyInlineLinkifyStrikethroughCloser(md)
+  applyInlineLinkifyCloser(md)
 
   applyLinkifyCandidateFilter(md)
 

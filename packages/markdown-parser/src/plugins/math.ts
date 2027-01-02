@@ -298,8 +298,11 @@ export function normalizeStandaloneBackslashT(s: string, opts?: MathOptions) {
 const BARE_URL_OR_ISO_DATE_RE = /^(?:(?:https?:\/\/|ftp:\/\/|www\.)\S+|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)$/i
 
 // Templates and logs put words in brackets: `[REDACTED]`, `[Yes/No]`.
-const PLAIN_WORDS_RE = /^[\p{L}\p{M}\p{Cf}'’\s/,.&()-]+$/u
-const WORD_SEPARATOR_RE = /[\s/,.&()]+/
+// Templates add numbers to them: `[2-3 sentences]`, `[10+ years]`.
+const PLAIN_WORDS_RE = /^(?:[\p{L}\p{M}\p{Cf}\d'’\s/,.&():%-]|\d\+(?=\s|$))+$/u
+const WORD_SEPARATOR_RE = /[\s/,.&():]+/
+const NUMBER_RE = /^[\d%+-]*\d[%+]?$/
+const NUMBER_AFFIX_RE = /^(?:\d+-)+|-?\d+$/g
 const LONG_WORD_RE = /[\p{Ll}\p{Lo}\p{M}]{3}|^\p{Lu}(?:\p{Ll}{2}|\p{Lu}{2})/u
 const MATH_NAME_RE = /^(?:a?(?:sin|cos|tan)h?|arc(?:sin|cos|tan)|cot|sec|csc|log|exp|sqrt|frac|sum|lim|int|prod|max|min|sup|inf|det|dim|ker|gcd|lcm|mod|sgn|arg|alpha|beta|gamma|delta|epsilon|theta|lambda|sigma|omega|phi|psi|rho|tau|eta)$/i
 
@@ -308,8 +311,13 @@ function isPlainWords(content: string) {
   if (!PLAIN_WORDS_RE.test(content))
     return false
   const words = content.split(WORD_SEPARATOR_RE).filter(Boolean)
-  return words.every(word => word.length > 1 && !MATH_NAME_RE.test(word))
-    && words.some(word => LONG_WORD_RE.test(word))
+  return words.every((word) => {
+    if (NUMBER_RE.test(word))
+      return true
+    // `Step2`, `GPT-4` and `5-star` are words, `x2` and `3x` are not.
+    const name = word.replace(NUMBER_AFFIX_RE, '')
+    return name.length > (name === word ? 1 : 2) && !/\d/.test(name) && !MATH_NAME_RE.test(name)
+  }) && words.some(word => LONG_WORD_RE.test(word))
 }
 
 function isPlainBracketMathLike(content: string) {
